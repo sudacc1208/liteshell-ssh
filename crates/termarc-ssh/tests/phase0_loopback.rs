@@ -1,0 +1,1441 @@
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use anyhow::Context;
+use rand::rng;
+use russh::{
+    Channel, ChannelId, ChannelMsg, Disconnect,
+    keys::{Algorithm, PrivateKey, PublicKey, PublicKeyOrCertificate},
+    server::{self, Auth, Msg, Server as _, Session},
+};
+use russh_sftp::{
+    client::SftpSession,
+    protocol::{Attrs, Data, File, FileAttributes, Handle, Name, Status, StatusCode, Version},
+};
+use termarc_ssh::{
+    Authentication, DynamicSocksOpenRequest, LocalForwardOpenError, LocalForwardOpenRequest,
+    McpCommandAction, McpCommandRequest, ProbeResult, ProxyJumpHop, RemoteForwardOpenRequest,
+    SftpMutation, SftpMutationError, SftpMutationOutcome, SftpMutationRequest, TerminalOpenError,
+    TerminalOpenRequest, TerminalOutputEvent, execute_mcp_command_action, matches_host_key_pin,
+    mutate_remote_path, open_dynamic_socks, open_local_forward, open_remote_forward, open_terminal,
+    ssh_sha256_fingerprint, test_connection,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
+
+#[derive(Default)]
+struct TestServer {
+    window_changes: Arc<Mutex<Vec<(u32, u32)>>>,
+    authorized_key: Option<PublicKey>,
+    disconnect_on_next_data: Arc<AtomicBool>,
+    command_stdout: Vec<u8>,
+    command_stderr: Vec<u8>,
+    command_exit_status: u32,
+}
+
+impl server::Server for TestServer {
+    type Handler = TestSession;
+
+    fn new_client(&mut self, _: Option<SocketAddr>) -> Self::Handler {
+        TestSession {
+            window_changes: self.window_changes.clone(),
+            authorized_key: self.authorized_key.clone(),
+            disconnect_on_next_data: self.disconnect_on_next_data.clone(),
+            command_stdout: self.command_stdout.clone(),
+            command_stderr: self.command_stderr.clone(),
+            command_exit_status: self.command_exit_status,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Default)]
+struct TestSession {
+    channels: HashMap<ChannelId, Channel<Msg>>,
+    pty_channels: HashSet<ChannelId>,
+    window_changes: Arc<Mutex<Vec<(u32, u32)>>>,
+    authorized_key: Option<PublicKey>,
+    disconnect_on_next_data: Arc<AtomicBool>,
+    command_stdout: Vec<u8>,
+    command_stderr: Vec<u8>,
+    command_exit_status: u32,
+    remote_forward_bind_address: Option<String>,
+    remote_forward_port: Option<u16>,
+    remote_forward_cancel: Option<tokio::sync::watch::Sender<bool>>,
+    remote_forward_closed: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+impl server::Handler for TestSession {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        Ok(if user == "phase0" && password == "phase0-test" {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        public_key: &PublicKey,
+    ) -> Result<Auth, Self::Error> {
+        Ok(
+            if user == "phase0" && self.authorized_key.as_ref() == Some(public_key) {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            },
+        )
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.channels.insert(channel.id(), channel);
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let port = u16::try_from(port_to_connect).map_err(|_| russh::Error::Disconnect)?;
+        let mut target = TcpStream::connect((host_to_connect, port))
+            .await
+            .map_err(|_| russh::Error::Disconnect)?;
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut channel = channel.into_stream();
+            let _ = copy_bidirectional(&mut channel, &mut target).await;
+        });
+        Ok(())
+    }
+
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let Ok(requested_port) = u16::try_from(*port) else {
+            return Ok(false);
+        };
+        let Ok(listener) = TcpListener::bind((address, requested_port)).await else {
+            return Ok(false);
+        };
+        let assigned_port = listener.local_addr()?.port();
+        *port = u32::from(assigned_port);
+        self.remote_forward_bind_address = Some(address.to_owned());
+        self.remote_forward_port = Some(assigned_port);
+        let (cancel, mut cancellation) = tokio::sync::watch::channel(false);
+        self.remote_forward_cancel = Some(cancel);
+        let (closed_sender, closed_receiver) = tokio::sync::oneshot::channel();
+        self.remote_forward_closed = Some(closed_receiver);
+        let handle = session.handle();
+        let connected_address = address.to_owned();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = cancellation.changed() => {
+                        if changed.is_err() || *cancellation.borrow_and_update() {
+                            break;
+                        }
+                    }
+                    accepted = listener.accept() => {
+                        let Ok((mut stream, origin)) = accepted else {
+                            break;
+                        };
+                        let handle = handle.clone();
+                        let connected_address = connected_address.clone();
+                        tokio::spawn(async move {
+                            let Ok(channel) = handle.channel_open_forwarded_tcpip(
+                                connected_address,
+                                u32::from(assigned_port),
+                                origin.ip().to_string(),
+                                u32::from(origin.port()),
+                            ).await else {
+                                return;
+                            };
+                            let mut remote = channel.into_stream();
+                            let _ = copy_bidirectional(&mut stream, &mut remote).await;
+                        });
+                    }
+                }
+            }
+            let _ = closed_sender.send(());
+        });
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        address: &str,
+        port: u32,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        if self.remote_forward_bind_address.as_deref() == Some(address)
+            && self.remote_forward_port == u16::try_from(port).ok()
+        {
+            if let Some(cancel) = self.remote_forward_cancel.take() {
+                let _ = cancel.send(true);
+            }
+            if let Some(closed) = self.remote_forward_closed.take() {
+                let _ = timeout(Duration::from_secs(2), closed).await;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _col_width: u32,
+        _row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.pty_channels.insert(channel);
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        command: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if !matches!(
+            command,
+            b"ps -eo pid,comm,%cpu,%mem --sort=-%cpu | head -n 101" | b"ss -lnt"
+        ) {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
+
+        session.channel_success(channel)?;
+        if !self.command_stdout.is_empty() {
+            session.data(channel, self.command_stdout.clone())?;
+        }
+        if !self.command_stderr.is_empty() {
+            session.extended_data(channel, 1, self.command_stderr.clone())?;
+        }
+        session.exit_status_request(channel, self.command_exit_status)?;
+        session.eof(channel)?;
+        session.close(channel)?;
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if !self.pty_channels.contains(&channel) {
+            return Ok(());
+        }
+        if self.disconnect_on_next_data.swap(false, Ordering::SeqCst) {
+            return Err(russh::Error::Disconnect);
+        }
+
+        let mut response = b"pty-echo:".to_vec();
+        response.extend_from_slice(data);
+        session.data(channel, response)?;
+        Ok(())
+    }
+
+    async fn window_change_request(
+        &mut self,
+        channel: ChannelId,
+        col_width: u32,
+        row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if self.pty_channels.contains(&channel) {
+            self.window_changes
+                .lock()
+                .expect("window change lock is not poisoned")
+                .push((col_width, row_height));
+        }
+        Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if name != "sftp" {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
+
+        let Some(channel_stream) = self.channels.remove(&channel) else {
+            return Err(russh::Error::Disconnect);
+        };
+        session.channel_success(channel)?;
+        russh_sftp::server::run(channel_stream.into_stream(), SftpProbe::default()).await;
+        Ok(())
+    }
+}
+
+struct SftpProbe {
+    root_read: bool,
+    files: HashMap<String, Vec<u8>>,
+    directories: HashSet<String>,
+}
+
+impl Default for SftpProbe {
+    fn default() -> Self {
+        Self {
+            root_read: false,
+            files: HashMap::from([
+                ("/authorized/file.txt".to_owned(), b"authorized".to_vec()),
+                (
+                    "/authorized-neighbor/file.txt".to_owned(),
+                    b"neighbor".to_vec(),
+                ),
+                (
+                    "/authorized/non-empty/child.txt".to_owned(),
+                    b"child".to_vec(),
+                ),
+            ]),
+            directories: HashSet::from([
+                "/".to_owned(),
+                "/authorized".to_owned(),
+                "/authorized/empty".to_owned(),
+                "/authorized/non-empty".to_owned(),
+                "/authorized-neighbor".to_owned(),
+            ]),
+        }
+    }
+}
+
+impl SftpProbe {
+    fn attributes(&self, path: &str) -> Result<FileAttributes, StatusCode> {
+        let mut attributes = FileAttributes::default();
+        if self.directories.contains(path) {
+            attributes.set_dir(true);
+            return Ok(attributes);
+        }
+        if let Some(contents) = self.files.get(path) {
+            attributes.set_regular(true);
+            attributes.size = Some(contents.len() as u64);
+            return Ok(attributes);
+        }
+        Err(StatusCode::NoSuchFile)
+    }
+}
+
+impl russh_sftp::server::Handler for SftpProbe {
+    type Error = StatusCode;
+
+    fn unimplemented(&self) -> Self::Error {
+        StatusCode::OpUnsupported
+    }
+
+    async fn init(
+        &mut self,
+        _version: u32,
+        _extensions: HashMap<String, String>,
+    ) -> Result<Version, Self::Error> {
+        Ok(Version::new())
+    }
+
+    async fn close(&mut self, id: u32, _handle: String) -> Result<Status, Self::Error> {
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".to_owned(),
+            language_tag: "en-US".to_owned(),
+        })
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        filename: String,
+        _pflags: russh_sftp::protocol::OpenFlags,
+        _attrs: FileAttributes,
+    ) -> Result<Handle, Self::Error> {
+        if filename != "/roundtrip.txt" {
+            return Err(StatusCode::NoSuchFile);
+        }
+        self.files.entry(filename.clone()).or_default();
+        Ok(Handle {
+            id,
+            handle: filename,
+        })
+    }
+
+    async fn read(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        len: u32,
+    ) -> Result<Data, Self::Error> {
+        let Some(contents) = self.files.get(&handle) else {
+            return Err(StatusCode::NoSuchFile);
+        };
+        let Ok(start) = usize::try_from(offset) else {
+            return Err(StatusCode::Failure);
+        };
+        if start >= contents.len() {
+            return Err(StatusCode::Eof);
+        }
+        let end = start.saturating_add(len as usize).min(contents.len());
+        Ok(Data {
+            id,
+            data: contents[start..end].to_vec(),
+        })
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, Self::Error> {
+        let Some(contents) = self.files.get_mut(&handle) else {
+            return Err(StatusCode::NoSuchFile);
+        };
+        let Ok(start) = usize::try_from(offset) else {
+            return Err(StatusCode::Failure);
+        };
+        let end = start.saturating_add(data.len());
+        if end > 1024 * 1024 {
+            return Err(StatusCode::Failure);
+        }
+        contents.resize(contents.len().max(end), 0);
+        contents[start..end].copy_from_slice(&data);
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".to_owned(),
+            language_tag: "en-US".to_owned(),
+        })
+    }
+
+    async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
+        Ok(Handle { id, handle: path })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
+        if handle == "/" && !self.root_read {
+            self.root_read = true;
+            return Ok(Name {
+                id,
+                files: vec![File::new("phase0.txt", FileAttributes::default())],
+            });
+        }
+        Err(StatusCode::Eof)
+    }
+
+    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        Ok(Attrs {
+            id,
+            attrs: self.attributes(&path)?,
+        })
+    }
+
+    async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        self.lstat(id, path).await
+    }
+
+    async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
+        if self.files.remove(&filename).is_none() {
+            return Err(StatusCode::NoSuchFile);
+        }
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".to_owned(),
+            language_tag: "en-US".to_owned(),
+        })
+    }
+
+    async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, Self::Error> {
+        if !self.directories.contains(&path) || path == "/" {
+            return Err(StatusCode::NoSuchFile);
+        }
+        let child_prefix = format!("{}/", path.trim_end_matches('/'));
+        if self
+            .files
+            .keys()
+            .any(|file| file.starts_with(&child_prefix))
+            || self
+                .directories
+                .iter()
+                .any(|directory| directory != &path && directory.starts_with(&child_prefix))
+        {
+            return Err(StatusCode::Failure);
+        }
+        self.directories.remove(&path);
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".to_owned(),
+            language_tag: "en-US".to_owned(),
+        })
+    }
+
+    async fn realpath(&mut self, id: u32, _path: String) -> Result<Name, Self::Error> {
+        let path = _path;
+        let canonical = path.split('/').fold(Vec::new(), |mut segments, segment| {
+            match segment {
+                "" | "." => {}
+                ".." => {
+                    segments.pop();
+                }
+                value => segments.push(value),
+            }
+            segments
+        });
+        let canonical = format!("/{}", canonical.join("/"));
+        if !self.directories.contains(&canonical) && !self.files.contains_key(&canonical) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        Ok(Name {
+            id,
+            files: vec![File::dummy(canonical)],
+        })
+    }
+}
+
+async fn mutate_test_path(
+    address: SocketAddr,
+    confirmed_pins: HashMap<String, String>,
+    path: &str,
+    allowed_roots: Vec<String>,
+) -> Result<SftpMutationOutcome, SftpMutationError> {
+    mutate_remote_path(SftpMutationRequest {
+        hostname: "127.0.0.1",
+        port: address.port(),
+        username: "phase0",
+        authentication: Authentication::Password("phase0-test".to_owned()),
+        confirmed_pins,
+        timeout_duration: Duration::from_secs(3),
+        mutation: SftpMutation::DeleteWithinRoots {
+            path: path.to_owned(),
+            allowed_roots,
+        },
+    })
+    .await
+}
+
+struct PinnedHostKey {
+    fingerprint: String,
+}
+
+impl russh::client::Handler for PinnedHostKey {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        offered: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        Ok(matches_host_key_pin(offered, &self.fingerprint))
+    }
+}
+
+async fn spawn_loopback_ssh_server() -> anyhow::Result<(
+    SocketAddr,
+    String,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+)> {
+    let host_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519)?;
+    let fingerprint = ssh_sha256_fingerprint(host_key.public_key());
+    let config = Arc::new(server::Config {
+        keys: vec![host_key],
+        inactivity_timeout: Some(Duration::from_secs(10)),
+        ..Default::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let task = tokio::spawn(async move {
+        let mut server = TestServer::default();
+        server
+            .run_on_socket(config, &listener)
+            .await
+            .map_err(anyhow::Error::from)
+    });
+    Ok((address, fingerprint, task))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn proxy_jump_routes_target_ssh_through_two_pinned_and_authenticated_hops()
+-> anyhow::Result<()> {
+    let (first_address, first_fingerprint, first_server) = spawn_loopback_ssh_server().await?;
+    let (second_address, second_fingerprint, second_server) = spawn_loopback_ssh_server().await?;
+    let (target_address, target_fingerprint, target_server) = spawn_loopback_ssh_server().await?;
+
+    let make_routed_authentication = |second_pin: &str| Authentication::Routed {
+        authentication: Box::new(Authentication::Password("phase0-test".to_owned())),
+        proxy_jumps: vec![
+            ProxyJumpHop {
+                name: "jump-one".to_owned(),
+                hostname: "127.0.0.1".to_owned(),
+                port: first_address.port(),
+                username: "phase0".to_owned(),
+                authentication: Authentication::Password("phase0-test".to_owned()),
+                confirmed_pins: HashMap::from([(
+                    "ssh-ed25519".to_owned(),
+                    first_fingerprint.clone(),
+                )]),
+            },
+            ProxyJumpHop {
+                name: "jump-two".to_owned(),
+                hostname: "127.0.0.1".to_owned(),
+                port: second_address.port(),
+                username: "phase0".to_owned(),
+                authentication: Authentication::Password("phase0-test".to_owned()),
+                confirmed_pins: HashMap::from([("ssh-ed25519".to_owned(), second_pin.to_owned())]),
+            },
+        ],
+    };
+    let target_pin = HashMap::from([("ssh-ed25519".to_owned(), target_fingerprint.clone())]);
+
+    let routed_probe = test_connection(
+        "127.0.0.1",
+        target_address.port(),
+        "phase0",
+        make_routed_authentication(&second_fingerprint),
+        target_pin.clone(),
+        Duration::from_secs(10),
+    )
+    .await;
+
+    let result: anyhow::Result<()> = async {
+        match routed_probe {
+            Ok(ProbeResult::Authenticated) => {
+                let bad_jump_pin = test_connection(
+                    "127.0.0.1",
+                    target_address.port(),
+                    "phase0",
+                    make_routed_authentication("SHA256:wrong-jump-pin"),
+                    target_pin.clone(),
+                    Duration::from_secs(10),
+                )
+                .await;
+                let error = bad_jump_pin
+                    .err()
+                    .context("a changed jump-host key must reject the route")?;
+                anyhow::ensure!(
+                    error.to_string().contains("jump-two"),
+                    "the rejected jump-host error should identify the affected hop: {error:#}"
+                );
+
+                let wrong_target_pin = test_connection(
+                    "127.0.0.1",
+                    target_address.port(),
+                    "phase0",
+                    make_routed_authentication(&second_fingerprint),
+                    HashMap::from([(
+                        "ssh-ed25519".to_owned(),
+                        "SHA256:wrong-target-pin".to_owned(),
+                    )]),
+                    Duration::from_secs(10),
+                )
+                .await?;
+                anyhow::ensure!(
+                    matches!(
+                        wrong_target_pin,
+                        ProbeResult::HostKeyRejected {
+                            expected_fingerprint: Some(ref expected),
+                            ..
+                        } if expected == "SHA256:wrong-target-pin"
+                    ),
+                    "the target key must be checked independently after both jump hops"
+                );
+                Ok(())
+            }
+            other => Err(anyhow::anyhow!(
+                "a pinned two-hop route did not authenticate: {other:?}"
+            )),
+        }
+    }
+    .await;
+
+    first_server.abort();
+    second_server.abort();
+    target_server.abort();
+    let _ = first_server.await;
+    let _ = second_server.await;
+    let _ = target_server.await;
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn russh_pty_sftp_and_termarc_disconnect_work_over_a_pinned_loopback_connection()
+-> anyhow::Result<()> {
+    let host_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519)?;
+    let host_public_key: PublicKey = host_key.public_key().clone();
+    let fingerprint = ssh_sha256_fingerprint(&host_public_key);
+    let config = Arc::new(server::Config {
+        keys: vec![host_key],
+        inactivity_timeout: Some(Duration::from_secs(10)),
+        ..Default::default()
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let user_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519)?;
+    let user_key_contents = user_key
+        .to_openssh(russh::keys::ssh_key::LineEnding::LF)?
+        .to_string();
+    let mut server = TestServer {
+        authorized_key: Some(user_key.public_key().clone()),
+        command_stdout: b"fixture diagnostic output\n".to_vec(),
+        command_stderr: b"fixture diagnostic warning\n".to_vec(),
+        command_exit_status: 23,
+        ..Default::default()
+    };
+    let window_changes = server.window_changes.clone();
+    let disconnect_on_next_data = server.disconnect_on_next_data.clone();
+    let server_future = server.run_on_socket(config, &listener);
+    tokio::pin!(server_future);
+
+    let client_work = async {
+        let untrusted_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519)?;
+        let rejected = russh::client::connect(
+            Arc::new(russh::client::Config::default()),
+            address,
+            PinnedHostKey {
+                fingerprint: ssh_sha256_fingerprint(untrusted_key.public_key()),
+            },
+        )
+        .await;
+        anyhow::ensure!(rejected.is_err(), "an unpinned host key must be rejected");
+
+        let mut session = russh::client::connect(
+            Arc::new(russh::client::Config::default()),
+            address,
+            PinnedHostKey {
+                fingerprint: fingerprint.clone(),
+            },
+        )
+        .await
+        .context("connect with the confirmed host key")?;
+        let auth = session
+            .authenticate_password("phase0", "phase0-test")
+            .await
+            .context("authenticate the loopback SSH user")?;
+        anyhow::ensure!(auth.success(), "test password authentication failed");
+
+        let mut pty = session
+            .channel_open_session()
+            .await
+            .context("open the loopback PTY channel")?;
+        pty.request_pty(true, "xterm-256color", 100, 32, 0, 0, &[])
+            .await
+            .context("request the loopback PTY")?;
+        pty.request_shell(true)
+            .await
+            .context("request the loopback shell")?;
+        pty.window_change(120, 40, 0, 0)
+            .await
+            .context("resize the loopback PTY")?;
+
+        for input in [b"hello\r".as_slice(), b"second line\r".as_slice()] {
+            pty.data(input)
+                .await
+                .context("send data to the loopback PTY")?;
+            let pty_output = timeout(Duration::from_secs(3), async {
+                loop {
+                    if let Some(ChannelMsg::Data { data }) = pty.wait().await {
+                        break data.to_vec();
+                    }
+                }
+            })
+            .await
+            .context("wait for PTY echo")?;
+            let mut expected_output = b"pty-echo:".to_vec();
+            expected_output.extend_from_slice(input);
+            anyhow::ensure!(
+                pty_output == expected_output,
+                "PTY echo did not match: {pty_output:?}"
+            );
+        }
+
+        let sftp_channel = session
+            .channel_open_session()
+            .await
+            .context("open the loopback SFTP channel")?;
+        sftp_channel
+            .request_subsystem(true, "sftp")
+            .await
+            .context("request the SFTP subsystem")?;
+        let sftp = SftpSession::new(sftp_channel.into_stream())
+            .await
+            .context("initialize the SFTP client")?;
+        let mut entries = sftp
+            .read_dir("/")
+            .await
+            .context("list the loopback SFTP directory")?;
+        anyhow::ensure!(
+            entries.any(|entry| entry.file_name() == "phase0.txt"),
+            "SFTP directory listing did not return the probe file"
+        );
+        let upload = b"TermArc SFTP phase 0 roundtrip";
+        sftp.write("/roundtrip.txt", upload)
+            .await
+            .context("write the loopback SFTP file")?;
+        let download = sftp
+            .read("/roundtrip.txt")
+            .await
+            .context("read the loopback SFTP file")?;
+        anyhow::ensure!(download == upload, "SFTP upload/download bytes changed");
+        session
+            .disconnect(Disconnect::ByApplication, "probe complete", "en")
+            .await?;
+
+        let unconfirmed_probe = test_connection(
+            "127.0.0.1",
+            address.port(),
+            "phase0",
+            Authentication::Password("phase0-test".to_owned()),
+            HashMap::new(),
+            Duration::from_secs(3),
+        )
+        .await?;
+        let observation = match unconfirmed_probe {
+            ProbeResult::HostKeyRejected {
+                observed,
+                expected_fingerprint: None,
+            } => observed,
+            _ => anyhow::bail!("an unknown host key must be rejected before authentication"),
+        };
+        anyhow::ensure!(
+            observation.fingerprint_sha256 == fingerprint,
+            "the connection probe returned the wrong host key fingerprint"
+        );
+        let previously_confirmed_fingerprint = "SHA256:previously-confirmed".to_owned();
+        let algorithm_change_probe = test_connection(
+            "127.0.0.1",
+            address.port(),
+            "phase0",
+            Authentication::Password("phase0-test".to_owned()),
+            HashMap::from([(
+                "previous-algorithm".to_owned(),
+                previously_confirmed_fingerprint.clone(),
+            )]),
+            Duration::from_secs(3),
+        )
+        .await?;
+        match algorithm_change_probe {
+            ProbeResult::HostKeyRejected {
+                expected_fingerprint: Some(expected),
+                ..
+            } => anyhow::ensure!(
+                expected == previously_confirmed_fingerprint,
+                "an unrecognized key algorithm must be compared with a previously confirmed host key"
+            ),
+            _ => anyhow::bail!("a host key using a new algorithm must still report the known pin"),
+        }
+        let confirmed_pins = HashMap::from([(
+            observation.algorithm.clone(),
+            observation.fingerprint_sha256.clone(),
+        )]);
+
+        let deleted_file = mutate_test_path(
+            address,
+            confirmed_pins.clone(),
+            "/authorized/file.txt",
+            vec!["/authorized".to_owned()],
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!("delete authorized loopback file: {error:?}"))?;
+        anyhow::ensure!(
+            deleted_file == SftpMutationOutcome::Completed,
+            "the authorized remote file was not deleted"
+        );
+        let deleted_empty_directory = mutate_test_path(
+            address,
+            confirmed_pins.clone(),
+            "/authorized/empty",
+            vec!["/authorized".to_owned()],
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!("delete authorized empty directory: {error:?}"))?;
+        anyhow::ensure!(
+            deleted_empty_directory == SftpMutationOutcome::Completed,
+            "the authorized empty directory was not deleted"
+        );
+        let grant_root_delete = mutate_test_path(
+            address,
+            confirmed_pins.clone(),
+            "/authorized",
+            vec!["/authorized".to_owned()],
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!("check grant-root deletion: {error:?}"))?;
+        anyhow::ensure!(
+            grant_root_delete == SftpMutationOutcome::PathNotAllowed,
+            "the configured grant root must not be deletable"
+        );
+        let neighboring_path_delete = mutate_test_path(
+            address,
+            confirmed_pins.clone(),
+            "/authorized-neighbor/file.txt",
+            vec!["/authorized".to_owned()],
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!("check neighboring path boundary: {error:?}"))?;
+        anyhow::ensure!(
+            neighboring_path_delete == SftpMutationOutcome::PathNotAllowed,
+            "a neighboring directory must not pass the grant path boundary"
+        );
+        let nonempty_directory_delete = mutate_test_path(
+            address,
+            confirmed_pins.clone(),
+            "/authorized/non-empty",
+            vec!["/authorized".to_owned()],
+        )
+        .await;
+        anyhow::ensure!(
+            matches!(nonempty_directory_delete, Err(SftpMutationError::Failed(_))),
+            "a non-empty directory must not be recursively deleted"
+        );
+
+        let command_output = execute_mcp_command_action(McpCommandRequest {
+            hostname: "127.0.0.1",
+            port: address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: confirmed_pins.clone(),
+            timeout_duration: Duration::from_secs(3),
+            action: McpCommandAction::ListProcesses,
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("MCP SSH command failed: {error:?}"))?;
+        anyhow::ensure!(
+            command_output.exit_status == Some(23),
+            "the MCP SSH action did not preserve the remote non-zero exit status"
+        );
+        anyhow::ensure!(
+            command_output.stdout == "fixture diagnostic output\n"
+                && command_output.stderr == "fixture diagnostic warning\n",
+            "the MCP SSH action did not preserve both output streams"
+        );
+
+        let authenticated_probe = test_connection(
+            "127.0.0.1",
+            address.port(),
+            "phase0",
+            Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins.clone(),
+            Duration::from_secs(3),
+        )
+        .await?;
+        anyhow::ensure!(
+            matches!(authenticated_probe, ProbeResult::Authenticated),
+            "a confirmed host key and valid password must authenticate"
+        );
+
+        let key_authentication = Authentication::PrivateKey {
+            contents: user_key_contents.clone(),
+            passphrase: None,
+        };
+        let private_key_probe = test_connection(
+            "127.0.0.1",
+            address.port(),
+            "phase0",
+            key_authentication,
+            confirmed_pins.clone(),
+            Duration::from_secs(3),
+        )
+        .await?;
+        anyhow::ensure!(
+            matches!(private_key_probe, ProbeResult::Authenticated),
+            "the confirmed host key and authorized private key must authenticate"
+        );
+
+        let rejected_probe = test_connection(
+            "127.0.0.1",
+            address.port(),
+            "phase0",
+            Authentication::Password("wrong-password".to_owned()),
+            confirmed_pins.clone(),
+            Duration::from_secs(3),
+        )
+        .await?;
+        anyhow::ensure!(
+            matches!(rejected_probe, ProbeResult::AuthenticationRejected),
+            "an incorrect password must be reported as an authentication rejection"
+        );
+
+        let changed_fingerprint = format!("{}-changed", observation.fingerprint_sha256);
+        let changed_pin =
+            HashMap::from([(observation.algorithm.clone(), changed_fingerprint.clone())]);
+        let changed_key = open_terminal(TerminalOpenRequest {
+            hostname: "127.0.0.1",
+            port: address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: changed_pin,
+            timeout_duration: Duration::from_secs(3),
+            columns: 100,
+            rows: 32,
+        })
+        .await;
+        match changed_key {
+            Err(TerminalOpenError::HostKeyRejected {
+                observed: actual,
+                expected_fingerprint: Some(expected),
+            }) => {
+                anyhow::ensure!(
+                    actual.fingerprint_sha256 == observation.fingerprint_sha256
+                        && expected == changed_fingerprint,
+                    "a changed host key must report both the observed and stored fingerprints"
+                );
+            }
+            _ => anyhow::bail!("a changed host key must prevent the PTY from opening"),
+        }
+
+        let (control, mut output) = open_terminal(TerminalOpenRequest {
+            hostname: "127.0.0.1",
+            port: address.port(),
+            username: "phase0",
+            authentication: Authentication::PrivateKey {
+                contents: user_key_contents.clone(),
+                passphrase: None,
+            },
+            confirmed_pins: confirmed_pins.clone(),
+            timeout_duration: Duration::from_secs(3),
+            columns: 100,
+            rows: 32,
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("open a confirmed TermArc PTY: {error:?}"))?;
+        control.resize(120, 40).await?;
+        control.write(b"termarc-pty\r".to_vec()).await?;
+        let output_event = timeout(Duration::from_secs(3), output.recv())
+            .await
+            .context("wait for TermArc PTY output")?
+            .context("TermArc PTY output closed before returning data")?;
+        let output_data = match output_event {
+            TerminalOutputEvent::Data(data) => data,
+            TerminalOutputEvent::Closed { .. } => {
+                anyhow::bail!("TermArc PTY closed before echoing the input")
+            }
+        };
+        anyhow::ensure!(
+            output_data == b"pty-echo:termarc-pty\r",
+            "TermArc PTY did not return the echoed input"
+        );
+        control.close().await?;
+        let close_event = timeout(Duration::from_secs(3), output.recv())
+            .await
+            .context("wait for TermArc PTY close event")?
+            .context("TermArc PTY output ended without a close event")?;
+        match close_event {
+            TerminalOutputEvent::Closed { retryable, .. } => anyhow::ensure!(
+                !retryable,
+                "a user-requested PTY close must not be marked retryable"
+            ),
+            TerminalOutputEvent::Data(_) => {
+                anyhow::bail!("TermArc PTY returned unexpected data after close")
+            }
+        }
+
+        disconnect_on_next_data.store(true, Ordering::SeqCst);
+        let (control, mut output) = open_terminal(TerminalOpenRequest {
+            hostname: "127.0.0.1",
+            port: address.port(),
+            username: "phase0",
+            authentication: Authentication::PrivateKey {
+                contents: user_key_contents,
+                passphrase: None,
+            },
+            confirmed_pins,
+            timeout_duration: Duration::from_secs(3),
+            columns: 100,
+            rows: 32,
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("open a second TermArc PTY: {error:?}"))?;
+        control.write(b"disconnect-now\r".to_vec()).await?;
+        let disconnect_event = timeout(Duration::from_secs(3), output.recv())
+            .await
+            .context("wait for unexpected TermArc PTY disconnect")?
+            .context("TermArc PTY output closed without a disconnect event")?;
+        match disconnect_event {
+            TerminalOutputEvent::Closed { reason, retryable } => {
+                anyhow::ensure!(
+                    retryable,
+                    "an unexpected SSH transport loss must be retryable"
+                );
+                anyhow::ensure!(
+                    reason.as_deref() == Some("SSH 连接意外关闭"),
+                    "unexpected SSH transport loss should report its reason"
+                );
+            }
+            TerminalOutputEvent::Data(_) => {
+                anyhow::bail!("TermArc PTY returned data instead of a disconnect event")
+            }
+        }
+        Ok::<(), anyhow::Error>(())
+    };
+
+    tokio::select! {
+        server_result = &mut server_future => {
+            anyhow::bail!("loopback SSH server exited unexpectedly: {server_result:?}");
+        }
+        client_result = client_work => client_result?,
+    }
+    anyhow::ensure!(
+        window_changes
+            .lock()
+            .expect("window change lock is not poisoned")
+            .contains(&(120, 40)),
+        "the SSH server did not receive the PTY resize"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_forward_tunnels_tcp_through_pinned_ssh_and_stops_on_request() -> anyhow::Result<()> {
+    let host_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519)?;
+    let fingerprint = ssh_sha256_fingerprint(host_key.public_key());
+    let config = Arc::new(server::Config {
+        keys: vec![host_key],
+        inactivity_timeout: Some(Duration::from_secs(10)),
+        ..Default::default()
+    });
+    let ssh_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let ssh_address = ssh_listener.local_addr()?;
+    let mut server = TestServer::default();
+    let server_future = server.run_on_socket(config, &ssh_listener);
+    tokio::pin!(server_future);
+
+    let echo_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let echo_address = echo_listener.local_addr()?;
+    let echo_server = tokio::spawn(async move {
+        let (mut stream, _) = echo_listener.accept().await?;
+        let mut payload = [0_u8; 7];
+        stream.read_exact(&mut payload).await?;
+        stream.write_all(&payload).await?;
+        anyhow::Ok(())
+    });
+
+    let client_work = async {
+        let unpinned = open_local_forward(LocalForwardOpenRequest {
+            hostname: "127.0.0.1",
+            port: ssh_address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: HashMap::new(),
+            timeout_duration: Duration::from_secs(3),
+            local_port: 0,
+            remote_host: "127.0.0.1",
+            remote_port: echo_address.port(),
+        })
+        .await;
+        anyhow::ensure!(
+            matches!(unpinned, Err(LocalForwardOpenError::HostKeyRejected { .. })),
+            "local forwarding must reject an unpinned SSH host"
+        );
+
+        let (control, bind_address) = open_local_forward(LocalForwardOpenRequest {
+            hostname: "127.0.0.1",
+            port: ssh_address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: HashMap::from([("ssh-ed25519".to_owned(), fingerprint.clone())]),
+            timeout_duration: Duration::from_secs(3),
+            local_port: 0,
+            remote_host: "127.0.0.1",
+            remote_port: echo_address.port(),
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("open local SSH forward: {error:?}"))?;
+        anyhow::ensure!(
+            bind_address.ip().is_loopback(),
+            "forward must bind to loopback"
+        );
+
+        let occupied_port = open_local_forward(LocalForwardOpenRequest {
+            hostname: "127.0.0.1",
+            port: ssh_address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: HashMap::from([("ssh-ed25519".to_owned(), fingerprint)]),
+            timeout_duration: Duration::from_secs(3),
+            local_port: bind_address.port(),
+            remote_host: "127.0.0.1",
+            remote_port: echo_address.port(),
+        })
+        .await;
+        anyhow::ensure!(
+            matches!(occupied_port, Err(LocalForwardOpenError::Failed(_))),
+            "an occupied local port must be rejected"
+        );
+
+        let mut local = TcpStream::connect(bind_address).await?;
+        local.write_all(b"forward").await?;
+        let mut response = [0_u8; 7];
+        timeout(Duration::from_secs(3), local.read_exact(&mut response))
+            .await
+            .context("wait for forwarded TCP response")??;
+        anyhow::ensure!(response == *b"forward", "forwarded payload must round trip");
+        echo_server.await??;
+
+        control.stop().await?;
+        anyhow::ensure!(
+            TcpStream::connect(bind_address).await.is_err(),
+            "stopped forward must release its local listener"
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+
+    tokio::select! {
+        result = &mut server_future => Err(anyhow::anyhow!("loopback SSH server exited early: {result:?}")),
+        result = client_work => result,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dynamic_socks_forwards_a_domain_request_through_pinned_ssh() -> anyhow::Result<()> {
+    let host_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519)?;
+    let fingerprint = ssh_sha256_fingerprint(host_key.public_key());
+    let config = Arc::new(server::Config {
+        keys: vec![host_key],
+        inactivity_timeout: Some(Duration::from_secs(10)),
+        ..Default::default()
+    });
+    let ssh_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let ssh_address = ssh_listener.local_addr()?;
+    let mut server = TestServer::default();
+    let server_future = server.run_on_socket(config, &ssh_listener);
+    tokio::pin!(server_future);
+
+    let echo_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let echo_address = echo_listener.local_addr()?;
+    let echo_server = tokio::spawn(async move {
+        let (mut stream, _) = echo_listener.accept().await?;
+        let mut payload = [0_u8; 5];
+        stream.read_exact(&mut payload).await?;
+        stream.write_all(&payload).await?;
+        anyhow::Ok(())
+    });
+
+    let client_work = async {
+        let unpinned = open_dynamic_socks(DynamicSocksOpenRequest {
+            hostname: "127.0.0.1",
+            port: ssh_address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: HashMap::new(),
+            timeout_duration: Duration::from_secs(3),
+            local_port: 0,
+        })
+        .await;
+        anyhow::ensure!(
+            matches!(unpinned, Err(LocalForwardOpenError::HostKeyRejected { .. })),
+            "dynamic SOCKS forwarding must reject an unpinned SSH host"
+        );
+
+        let (control, proxy_address) = open_dynamic_socks(DynamicSocksOpenRequest {
+            hostname: "127.0.0.1",
+            port: ssh_address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: HashMap::from([("ssh-ed25519".to_owned(), fingerprint)]),
+            timeout_duration: Duration::from_secs(3),
+            local_port: 0,
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("open dynamic SOCKS forward: {error:?}"))?;
+        anyhow::ensure!(
+            proxy_address.ip().is_loopback(),
+            "SOCKS proxy must bind to loopback"
+        );
+
+        let mut client = TcpStream::connect(proxy_address).await?;
+        client.write_all(&[5, 1, 0]).await?;
+        let mut method_reply = [0_u8; 2];
+        timeout(Duration::from_secs(3), client.read_exact(&mut method_reply))
+            .await
+            .context("wait for SOCKS method reply")??;
+        anyhow::ensure!(
+            method_reply == [5, 0],
+            "SOCKS proxy must select no-auth on loopback"
+        );
+
+        let domain = b"127.0.0.1";
+        let mut request = vec![5, 1, 0, 3, domain.len() as u8];
+        request.extend_from_slice(domain);
+        request.extend_from_slice(&echo_address.port().to_be_bytes());
+        client.write_all(&request).await?;
+        let mut connect_reply = [0_u8; 10];
+        timeout(
+            Duration::from_secs(3),
+            client.read_exact(&mut connect_reply),
+        )
+        .await
+        .context("wait for SOCKS connect reply")??;
+        anyhow::ensure!(
+            connect_reply[0..2] == [5, 0],
+            "SOCKS connect should succeed"
+        );
+
+        client.write_all(b"socks").await?;
+        let mut response = [0_u8; 5];
+        timeout(Duration::from_secs(3), client.read_exact(&mut response))
+            .await
+            .context("wait for SOCKS tunneled response")??;
+        anyhow::ensure!(
+            response == *b"socks",
+            "SOCKS tunneled bytes must round trip"
+        );
+        echo_server.await??;
+
+        control.stop().await?;
+        anyhow::ensure!(
+            TcpStream::connect(proxy_address).await.is_err(),
+            "stopped SOCKS proxy must release its local listener"
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+
+    tokio::select! {
+        result = &mut server_future => Err(anyhow::anyhow!("loopback SSH server exited early: {result:?}")),
+        result = client_work => result,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_forward_tunnels_a_loopback_listener_to_the_local_target_and_cancels_it()
+-> anyhow::Result<()> {
+    let host_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519)?;
+    let fingerprint = ssh_sha256_fingerprint(host_key.public_key());
+    let config = Arc::new(server::Config {
+        keys: vec![host_key],
+        inactivity_timeout: Some(Duration::from_secs(10)),
+        ..Default::default()
+    });
+    let ssh_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let ssh_address = ssh_listener.local_addr()?;
+    let mut server = TestServer::default();
+    let server_future = server.run_on_socket(config, &ssh_listener);
+    tokio::pin!(server_future);
+
+    let target_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let target_address = target_listener.local_addr()?;
+    let echo_server = tokio::spawn(async move {
+        let (mut stream, _) = target_listener.accept().await?;
+        let mut payload = [0_u8; 6];
+        stream.read_exact(&mut payload).await?;
+        stream.write_all(&payload).await?;
+        anyhow::Ok(())
+    });
+
+    let client_work = async {
+        let unpinned = open_remote_forward(RemoteForwardOpenRequest {
+            hostname: "127.0.0.1",
+            port: ssh_address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: HashMap::new(),
+            timeout_duration: Duration::from_secs(3),
+            remote_bind_address: "127.0.0.1",
+            remote_port: 0,
+            local_host: "127.0.0.1",
+            local_port: target_address.port(),
+        })
+        .await;
+        anyhow::ensure!(
+            matches!(unpinned, Err(LocalForwardOpenError::HostKeyRejected { .. })),
+            "remote forwarding must reject an unpinned SSH host"
+        );
+
+        let (control, assigned_port) = open_remote_forward(RemoteForwardOpenRequest {
+            hostname: "127.0.0.1",
+            port: ssh_address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: HashMap::from([("ssh-ed25519".to_owned(), fingerprint)]),
+            timeout_duration: Duration::from_secs(3),
+            remote_bind_address: "127.0.0.1",
+            remote_port: 0,
+            local_host: "127.0.0.1",
+            local_port: target_address.port(),
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("open remote SSH forward: {error:?}"))?;
+        anyhow::ensure!(
+            assigned_port != 0,
+            "SSH server must return an allocated port"
+        );
+
+        let mut remote_client = TcpStream::connect(("127.0.0.1", assigned_port)).await?;
+        remote_client.write_all(b"remote").await?;
+        let mut response = [0_u8; 6];
+        timeout(
+            Duration::from_secs(3),
+            remote_client.read_exact(&mut response),
+        )
+        .await
+        .context("wait for reverse-forwarded response")??;
+        anyhow::ensure!(
+            response == *b"remote",
+            "remote forwarded bytes must round trip"
+        );
+        echo_server.await??;
+
+        control.stop().await?;
+        anyhow::ensure!(
+            TcpStream::connect(("127.0.0.1", assigned_port))
+                .await
+                .is_err(),
+            "stopped remote forward must release the server-side listener"
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+
+    tokio::select! {
+        result = &mut server_future => Err(anyhow::anyhow!("loopback SSH server exited early: {result:?}")),
+        result = client_work => result,
+    }
+}

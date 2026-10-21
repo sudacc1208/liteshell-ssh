@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "TermArc",
+  "version": "0.1.0",
+  "identifier": "dev.termarc.desktop",
+  "build": {
+    "beforeDevCommand": "npm run build:mcp && npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build && npm run build:mcp:sidecar",
+    "beforeBundleCommand": "npm run sbom -- --release-sidecar",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "TermArc",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost http://localhost:1420; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.ico"],
+    "externalBin": ["binaries/termarc-mcp-server"],
+    "resources": {
+      "../../../target/release/sbom/TermArc.spdx.json": "sbom/TermArc.spdx.json"
+    }
+  }
+}

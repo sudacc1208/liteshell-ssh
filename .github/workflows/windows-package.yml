@@ -1,0 +1,67 @@
+name: Windows package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install WiX Toolset 3
+        run: choco install wixtoolset --version=3.14.1 --yes --no-progress
+
+      - name: Install desktop dependencies
+        run: npm ci
+        working-directory: apps/desktop
+
+      - name: Build unsigned MSI and SBOM
+        run: npm run tauri -- build --bundles msi
+        working-directory: apps/desktop
+
+      - name: Verify installer contents
+        shell: powershell
+        run: |
+          $msiFiles = @(Get-ChildItem -LiteralPath 'target/release/bundle/msi' -Filter '*.msi')
+          if ($msiFiles.Count -ne 1) {
+            throw "Expected one MSI, found $($msiFiles.Count)"
+          }
+
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $database = $installer.OpenDatabase($msiFiles[0].FullName, 0)
+          $view = $database.OpenView('SELECT `FileName` FROM `File`')
+          $view.Execute()
+          $fileNames = @()
+          while ($record = $view.Fetch()) {
+            $fileNames += [string]$record.StringData(1)
+          }
+
+          foreach ($requiredName in @('termarc.exe', 'termarc-mcp-server.exe', 'TermArc.spdx.json')) {
+            $found = $fileNames | Where-Object { $_ -eq $requiredName -or $_ -like "*|$requiredName" }
+            if (-not $found) {
+              throw "MSI is missing required file $requiredName"
+            }
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TermArc-${{ github.run_number }}-unsigned-windows-x64
+          path: |
+            target/release/bundle/msi/*.msi
+            target/release/sbom/TermArc_*_windows-x64.spdx.json
+          if-no-files-found: error
+          retention-days: 7

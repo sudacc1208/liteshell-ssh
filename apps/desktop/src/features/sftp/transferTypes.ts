@@ -1,0 +1,51 @@
+export type FileTransferDirection = "upload" | "download" | "remote_copy";
+export type FileTransferStatus = "queued" | "running" | "completed" | "cancelled" | "failed";
+
+export type FileTransferRequest = {
+  transferId: string;
+  connectionId: string;
+  direction: FileTransferDirection;
+  localPath?: string;
+  sourceRemotePath?: string;
+  remotePath: string;
+  overwrite: boolean;
+};
+
+export type FileTransferResult =
+  | { status: "completed" }
+  | { status: "cancelled" }
+  | { status: "authentication_rejected" }
+  | { status: "host_key_confirmation_required"; algorithm: string; fingerprint: string }
+  | { status: "host_key_changed"; algorithm: string; previousFingerprint: string; fingerprint: string }
+  | { status: "destination_exists"; path: string };
+
+export type FileTransferStreamMessage = {
+  type: "progress";
+  transferredBytes: number;
+  totalBytes: number | null;
+};
+
+export type FileTransferQueueItem = {
+  id: string;
+  direction: FileTransferDirection;
+  hostName: string;
+  fileName: string;
+  status: FileTransferStatus;
+  transferredBytes: number;
+  totalBytes: number | null;
+  speedBytesPerSecond?: number | null;
+  error: string;
+  retryable?: boolean;
+};
+
+export type QueuedFileTransfer = FileTransferQueueItem & {
+  request: FileTransferRequest;
+};
+
+export function canRetryFileTransfer(status: FileTransferStatus, retryable = true, retryPending = false): boolean {
+  return status === "failed" && retryable && !retryPending;
+}
+
+export function isFinishedFileTransfer(status: FileTransferStatus): boolean {
+  return status === "completed" || status === "cancelled" || status === "failed";
+}

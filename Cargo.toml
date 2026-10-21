@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+  "apps/desktop/src-tauri",
+  "apps/mcp-server",
+  "crates/termarc-core",
+  "crates/termarc-security",
+  "crates/termarc-ssh",
+  "crates/termarc-storage",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "io-util"] }
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["json", "time"] }
+termarc-core = { path = "crates/termarc-core" }
+termarc-security = { path = "crates/termarc-security" }
+termarc-ssh = { path = "crates/termarc-ssh" }
+termarc-storage = { path = "crates/termarc-storage" }
+uuid = { version = "1", features = ["v4"] }
