@@ -79,7 +79,7 @@ impl Phase0Server {
 impl ServerHandler for Phase0Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("TermArc Phase 0 shared SQLite validation process")
+            .with_instructions("LiteShell Phase 0 shared SQLite validation process")
     }
 }
 

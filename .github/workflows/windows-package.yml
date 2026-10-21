@@ -50,7 +50,7 @@ jobs:
             $fileNames += [string]$record.StringData(1)
           }
 
-          foreach ($requiredName in @('termarc.exe', 'termarc-mcp-server.exe', 'TermArc.spdx.json')) {
+          foreach ($requiredName in @('liteshell.exe', 'termarc-mcp-server.exe', 'LiteShell.spdx.json')) {
             $found = $fileNames | Where-Object { $_ -eq $requiredName -or $_ -like "*|$requiredName" }
             if (-not $found) {
               throw "MSI is missing required file $requiredName"
@@ -59,9 +59,9 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: TermArc-${{ github.run_number }}-unsigned-windows-x64
+          name: LiteShell-${{ github.run_number }}-unsigned-windows-x64
           path: |
             target/release/bundle/msi/*.msi
-            target/release/sbom/TermArc_*_windows-x64.spdx.json
+            target/release/sbom/LiteShell_*_windows-x64.spdx.json
           if-no-files-found: error
           retention-days: 7

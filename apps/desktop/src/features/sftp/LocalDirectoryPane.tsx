@@ -148,7 +148,7 @@ export function LocalDirectoryPane({ reloadKey, selectedPaths, selectedRemoteFil
   const parent = parentPath(currentPath);
 
   if (!isTauri()) {
-    return <div className="remote-directory-pane"><div className="remote-directory-message">{t("请在 TermArc 桌面应用中浏览本地文件")}</div></div>;
+    return <div className="remote-directory-pane"><div className="remote-directory-message">{t("请在 LiteShell 桌面应用中浏览本地文件")}</div></div>;
   }
 
   return (

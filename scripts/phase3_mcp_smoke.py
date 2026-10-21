@@ -806,10 +806,10 @@ def main() -> None:
         if "credentialRef" in host_details["host"]:
             raise SystemExit("Credential reference leaked from termarc_get_host")
         denied_response = by_id[5].get("error", {}).get("message", "")
-        if not denied_response.startswith("TermArc denied"):
+        if not denied_response.startswith("LiteShell denied"):
             raise SystemExit("MCP did not reject system info access to an unauthorized host")
         denied_create_response = by_id[6].get("error", {}).get("message", "")
-        if not denied_create_response.startswith("TermArc denied"):
+        if not denied_create_response.startswith("LiteShell denied"):
             raise SystemExit("MCP did not reject directory creation for a Level 1 host")
         level_three_host = json.loads(
             "\n".join(
@@ -820,13 +820,13 @@ def main() -> None:
         if level_three_host.get("host", {}).get("id") != "legacy-level-three-host":
             raise SystemExit("MCP did not expose the explicitly authorized Level 3 host")
         denied_file_write_response = by_id[8].get("error", {}).get("message", "")
-        if not denied_file_write_response.startswith("TermArc denied"):
+        if not denied_file_write_response.startswith("LiteShell denied"):
             raise SystemExit("MCP did not reject file creation for a Level 1 host")
         denied_command_response = by_id[15].get("error", {}).get("message", "")
-        if not denied_command_response.startswith("TermArc denied"):
+        if not denied_command_response.startswith("LiteShell denied"):
             raise SystemExit("MCP did not reject a fixed diagnostic action for an unauthorized host")
         denied_shell_response = by_id[19].get("error", {}).get("message", "")
-        if not denied_shell_response.startswith("TermArc denied"):
+        if not denied_shell_response.startswith("LiteShell denied"):
             raise SystemExit("MCP accepted an arbitrary Shell command without its Level 3 grant")
         denied_delete_text = "\n".join(
             block.get("text", "")
@@ -1064,7 +1064,7 @@ def main() -> None:
             )
             revoked_response = read_revocation_response(202)
             revoked_message = revoked_response.get("error", {}).get("message", "")
-            if not revoked_message.startswith("TermArc denied"):
+            if not revoked_message.startswith("LiteShell denied"):
                 raise SystemExit(
                     "MCP did not apply a host authorization revocation to the next call"
                 )

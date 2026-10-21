@@ -3,7 +3,7 @@ name = "termarc-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Shared application boundary for the TermArc desktop and MCP adapters"
+description = "Shared application boundary for the LiteShell desktop and MCP adapters"
 
 [dependencies]
 anyhow = "1"

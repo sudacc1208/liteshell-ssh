@@ -902,7 +902,7 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
     const directoryCount = selectedEntries.filter((entry) => entry.kind === "directory").length;
     const names = selectedEntries.slice(0, 6).map((entry) => `• ${JSON.stringify(entry.name)}`).join("\n");
     const remaining = selectedEntries.length > 6 ? `\n${t("还有 {count} 项").replace("{count}", String(selectedEntries.length - 6))}` : "";
-    const directoryNote = directoryCount > 0 ? `\n${t("文件夹必须为空，TermArc 不会递归删除其中内容。")}` : "";
+    const directoryNote = directoryCount > 0 ? `\n${t("文件夹必须为空，LiteShell 不会递归删除其中内容。")}` : "";
     let approved: boolean;
     try {
       approved = await confirmDialog(`${t("删除所选项目确认").replace("{count}", String(selectedEntries.length))}\n${names}${remaining}${directoryNote}`, { title: t("确认删除"), kind: "warning" });

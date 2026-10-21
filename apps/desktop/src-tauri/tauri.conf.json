@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "TermArc",
+  "productName": "LiteShell",
   "version": "0.1.0",
   "identifier": "dev.termarc.desktop",
   "build": {
@@ -13,7 +13,7 @@
   "app": {
     "windows": [
       {
-        "title": "TermArc",
+        "title": "LiteShell",
         "width": 1280,
         "height": 800,
         "minWidth": 900,
@@ -30,7 +30,7 @@
     "icon": ["icons/icon.ico"],
     "externalBin": ["binaries/termarc-mcp-server"],
     "resources": {
-      "../../../target/release/sbom/TermArc.spdx.json": "sbom/TermArc.spdx.json"
+      "../../../target/release/sbom/LiteShell.spdx.json": "sbom/LiteShell.spdx.json"
     }
   }
 }

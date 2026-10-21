@@ -1,6 +1,6 @@
-# 参与 TermArc 开发
+# 参与 LiteShell 开发
 
-TermArc 目前仍在开发中，阶段进度和待完成验收见 [阶段状态](docs/development/phase-status.md) 与 [后续阶段任务拆解](docs/development/phase-breakdown.md)。提交前请先确认改动符合项目的安全边界和当前功能范围。
+LiteShell 目前仍在开发中。提交前请先确认改动符合项目的安全边界和当前功能范围。
 
 ## 开发环境
 
@@ -42,4 +42,4 @@ npm --prefix apps/desktop run build
 
 ## 许可证状态
 
-TermArc 根许可证仍待维护者确认。在决定 MIT、Apache-2.0 或其他许可前，不要添加相冲突的许可声明，也不要对外发布项目或二进制。依赖许可证清单见 [第三方依赖许可证清单](docs/development/dependency-licenses.md)；该清单不代表 TermArc 自身许可证已经确定。
+LiteShell 根许可证仍待维护者确认。在决定 MIT、Apache-2.0 或其他许可前，不要添加相冲突的许可声明，也不要对外发布项目或二进制。第三方依赖许可证需在正式公开或发布前复核。

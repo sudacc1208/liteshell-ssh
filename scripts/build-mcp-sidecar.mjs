@@ -13,7 +13,7 @@ const targetTriple = process.env.TAURI_ENV_TARGET_TRIPLE ?? hostTriple;
 
 if (targetTriple !== "x86_64-pc-windows-msvc") {
   throw new Error(
-    `TermArc Windows sidecar packaging requires x86_64-pc-windows-msvc; received ${targetTriple ?? "unknown"}`,
+    `LiteShell Windows sidecar packaging requires x86_64-pc-windows-msvc; received ${targetTriple ?? "unknown"}`,
   );
 }
 

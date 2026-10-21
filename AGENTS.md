@@ -1,8 +1,8 @@
-# TermArc 项目规则
+# LiteShell 项目规则
 
 ## 当前阶段
 
-开发前先查看 `docs/development/phase-status.md`。一次只推进一个已授权阶段；Phase 0 验收完成后等待维护者确认再开始 Phase 1。
+阶段记录保存在本地 `docs/development/phase-status.md`，`docs/` 整个目录按仓库策略不纳入 Git。开发前由维护者检查本地阶段记录；其他工作区缺少该文件时，只按当前明确授权的任务范围执行。一次只推进一个已授权阶段；Phase 0 验收完成后等待维护者确认再开始 Phase 1。
 
 ## 安全边界
 
@@ -23,7 +23,7 @@
 - 按当前阶段验收条件实现真实能力；未实现的操作应保持不可用并明确说明。
 - Rust 使用 `rustfmt` 和 `clippy`；TypeScript 使用严格类型检查和 ESLint。
 - 验证范围与变更风险匹配；协议、安全、存储或并发改动需要对应验证。
-- 完成阶段后更新 `docs/development/phase-status.md`、验证记录和必要的架构决策。
+- 完成阶段后更新本地 `docs/development/phase-status.md`、验证记录和必要的架构决策；这些内部文档不提交到仓库。
 - 用户指令优先；涉及许可证策略、MCP 安全模型、技术栈或产品范围变化时先获得维护者确认。
 
 ## 文档语言

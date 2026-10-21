@@ -3,7 +3,7 @@ name = "termarc-mcp-server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Standalone stdio MCP process for TermArc"
+description = "Standalone stdio MCP process for LiteShell"
 
 [features]
 phase0-validation = []

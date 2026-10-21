@@ -336,8 +336,8 @@ async fn confirmed_linux_host_accepts_private_key_and_interactive_pty() -> anyho
         local_large_download.clone(),
         local_cancel_source.clone(),
     ]);
-    let initial_content = b"TermArc isolated Linux SFTP transfer roundtrip";
-    let updated_content = b"TermArc isolated Linux SFTP overwrite roundtrip";
+    let initial_content = b"LiteShell isolated Linux SFTP transfer roundtrip";
+    let updated_content = b"LiteShell isolated Linux SFTP overwrite roundtrip";
     fs::write(&local_source, initial_content)?;
     let remote_path = format!("/tmp/termarc-live-{}-{timestamp}.txt", std::process::id());
 
@@ -618,7 +618,7 @@ async fn confirmed_linux_host_accepts_private_key_and_interactive_pty() -> anyho
     );
 
     let mcp_file_path = format!("{directory_path}/mcp-created.txt");
-    let mcp_file_content = b"TermArc MCP exclusive file creation";
+    let mcp_file_content = b"LiteShell MCP exclusive file creation";
     let mcp_file_create = mutate_test_path(
         &hostname,
         port,

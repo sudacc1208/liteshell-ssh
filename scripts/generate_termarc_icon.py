@@ -1,4 +1,4 @@
-"""为 Windows Tauri 壳生成简洁的 TermArc ICO 资源"""
+"""为 Windows Tauri 壳生成简洁的 LiteShell ICO 资源"""
 
 from __future__ import annotations
 

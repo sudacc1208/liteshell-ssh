@@ -177,8 +177,8 @@ function validateDocument(document, requireReleaseSidecar) {
 
   if (requireReleaseSidecar) {
     const binaryNames = new Set(document.packages.map((packageInfo) => packageInfo.name));
-    if (!binaryNames.has("TermArc MCP server executable")) {
-      throw new Error("Release SBOM is missing the built TermArc MCP server sidecar");
+    if (!binaryNames.has("LiteShell MCP server executable")) {
+      throw new Error("Release SBOM is missing the built LiteShell MCP server sidecar");
     }
   }
 }
@@ -212,7 +212,7 @@ if (packageLock.lockfileVersion !== 3) {
   throw new Error(`Unsupported npm lockfile version: ${packageLock.lockfileVersion}`);
 }
 
-const rootPackageId = stableId("Package", `termarc:${tauriConfig.version}:${targetTriple}`);
+const rootPackageId = stableId("Package", `liteshell:${tauriConfig.version}:${targetTriple}`);
 const packageRefs = new Map();
 const packages = [];
 const relationships = new Map();
@@ -241,7 +241,7 @@ function registerPackage(packageInfo, spdxId, extra = {}) {
 
 registerPackage(
   {
-    name: "TermArc",
+    name: "LiteShell",
     version: tauriConfig.version,
     license: null,
   },
@@ -363,7 +363,7 @@ for (const manifest of ["apps/desktop/src-tauri/Cargo.toml", "apps/mcp-server/Ca
 if (includeReleaseSidecar) {
   const buildArtifacts = [
     {
-      name: "TermArc MCP server executable",
+      name: "LiteShell MCP server executable",
       filePath: path.join(
         repositoryRoot,
         "apps",
@@ -410,11 +410,11 @@ const document = {
   spdxVersion: "SPDX-2.3",
   dataLicense: "CC0-1.0",
   SPDXID: "SPDXRef-DOCUMENT",
-  name: `TermArc ${tauriConfig.version} Windows x64 build dependency SBOM`,
-  documentNamespace: `https://spdx.org/spdxdocs/termarc-${randomUUID()}`,
+  name: `LiteShell ${tauriConfig.version} Windows x64 build dependency SBOM`,
+  documentNamespace: `https://spdx.org/spdxdocs/liteshell-${randomUUID()}`,
   creationInfo: {
     created: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
-    creators: ["Tool: TermArc SBOM generator"],
+    creators: ["Tool: LiteShell SBOM generator"],
     comment:
       "依赖清单由 Cargo 与 npm 锁定文件生成，覆盖 Windows x64 Cargo 解析结果及 npm 全部锁定包（含开发依赖）；不代表每个开发依赖都被打入最终二进制。",
   },
@@ -428,9 +428,9 @@ validateDocument(document, includeReleaseSidecar);
 const outputDirectory = path.join(repositoryRoot, "target", "release", "sbom");
 const versionedOutputPath = path.join(
   outputDirectory,
-  `TermArc_${tauriConfig.version}_windows-x64.spdx.json`,
+  `LiteShell_${tauriConfig.version}_windows-x64.spdx.json`,
 );
-const bundleResourcePath = path.join(outputDirectory, "TermArc.spdx.json");
+const bundleResourcePath = path.join(outputDirectory, "LiteShell.spdx.json");
 await mkdir(outputDirectory, { recursive: true });
 const serializedDocument = `${JSON.stringify(document, null, 2)}\n`;
 await Promise.all([

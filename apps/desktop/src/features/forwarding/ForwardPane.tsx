@@ -174,7 +174,7 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
             <label className="forwarding-field forwarding-target-host">
               <span>{t("本机目标地址")}</span>
               <input aria-label={t("本机目标地址")} type="text" maxLength={253} value={localTargetHost} onChange={(event) => setLocalTargetHost(event.target.value)} disabled={starting} required />
-              <small>{t("从运行 TermArc 的电脑访问")}</small>
+              <small>{t("从运行 LiteShell 的电脑访问")}</small>
             </label>
             <label className="forwarding-field">
               <span>{t("本机目标端口")}</span>
@@ -196,7 +196,7 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
               : t("远程监听默认限制在 SSH 服务器本机；未 pin 的主机密钥会阻止转发。")
             : t("本地监听固定为 127.0.0.1。SOCKS5 不启用本机密码认证，请仅允许可信的本机应用使用。")}
         </p>
-        {!isTauri && <p className="forwarding-error" role="status">{t("请在 TermArc 桌面应用中启动 SSH 端口转发。")}</p>}
+        {!isTauri && <p className="forwarding-error" role="status">{t("请在 LiteShell 桌面应用中启动 SSH 端口转发。")}</p>}
         {error && <p className="forwarding-error" role="alert">{t(error)}</p>}
         {message && <p className="forwarding-success" role="status">{t(message)}</p>}
         {savedRuleFeedback && <p className="forwarding-success" role="status">{t(savedRuleFeedback)}</p>}

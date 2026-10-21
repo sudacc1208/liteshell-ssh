@@ -83,7 +83,7 @@ pub struct RuntimeLogState {
 }
 
 impl RuntimeLogState {
-    /// 初始化仅接收 TermArc 自身事件的按日分段日志
+    /// 初始化仅接收 LiteShell 自身事件的按日分段日志
     pub fn initialize(log_dir: PathBuf) -> Self {
         let (worker_guard, instance_lock, initialization_issue) = match initialize_writer(&log_dir)
         {

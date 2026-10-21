@@ -639,7 +639,7 @@ pub struct McpCommandRequest<'a> {
     pub action: McpCommandAction,
 }
 
-/// 描述一次经 TermArc 授权的 MCP Shell 命令所需的 SSH 参数
+/// 描述一次经 LiteShell 授权的 MCP Shell 命令所需的 SSH 参数
 pub struct McpShellCommandRequest<'a> {
     pub hostname: &'a str,
     pub port: u16,
@@ -2415,7 +2415,7 @@ async fn delete_remote_entry(sftp: &SftpSession, target: &str) -> Result<()> {
         SftpFileType::Dir => sftp
             .remove_dir(target)
             .await
-            .context("无法删除远程文件夹；文件夹必须为空，TermArc 不会递归删除其中内容")?,
+            .context("无法删除远程文件夹；文件夹必须为空，LiteShell 不会递归删除其中内容")?,
         SftpFileType::File | SftpFileType::Symlink => sftp
             .remove_file(target)
             .await

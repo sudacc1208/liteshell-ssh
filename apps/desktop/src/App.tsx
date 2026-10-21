@@ -291,7 +291,7 @@ function formatRuntimeTime(value: string, locale: AppLocale) {
 
 function runtimeEventLabel(event: string) {
   const labels: Record<string, string> = {
-    application_started: "TermArc 已启动",
+    application_started: "LiteShell 已启动",
     database_ready: "本地数据已就绪",
     command_completed: "桌面操作完成",
     command_attention: "桌面操作需要处理",
@@ -1087,7 +1087,7 @@ function App() {
 
   const loadMcpAuditEvents = useCallback(async () => {
     if (!isTauri()) {
-      setMcpAuditError("请在 TermArc 桌面端查看 MCP 调用记录");
+      setMcpAuditError("请在 LiteShell 桌面端查看 MCP 调用记录");
       return;
     }
     setLoadingMcpAudit(true);
@@ -1104,7 +1104,7 @@ function App() {
 
   const loadRuntimeLogs = useCallback(async () => {
     if (!isTauri()) {
-      setRuntimeLogError("请在 TermArc 桌面端查看应用运行日志");
+      setRuntimeLogError("请在 LiteShell 桌面端查看应用运行日志");
       return;
     }
     setLoadingRuntimeLogs(true);
@@ -1483,7 +1483,7 @@ function App() {
 
   const startPortForward = async (request: PortForwardDraft) => {
     if (!isTauri()) {
-      setLocalForwardError("请在 TermArc 桌面应用中启动 SSH 端口转发");
+      setLocalForwardError("请在 LiteShell 桌面应用中启动 SSH 端口转发");
       return;
     }
     setStartingLocalForward(true);
@@ -1621,7 +1621,7 @@ function App() {
   const openTerminal = useCallback((host: Connection, label = host.name) => {
     setSessionPickerOpen(false);
     if (!isTauri()) {
-      setConnectionActionMessage({ hostId: host.id, message: "请在 TermArc 桌面应用中连接服务器" });
+      setConnectionActionMessage({ hostId: host.id, message: "请在 LiteShell 桌面应用中连接服务器" });
       return;
     }
     setConnectionActionMessage(null);
@@ -1924,7 +1924,7 @@ function App() {
     <LocaleContext.Provider value={applicationPreferences.locale}>
     <main className={`app-shell theme-${terminalPreferences.theme}${applicationPreferences.theme === "dark" ? " app-theme-dark" : ""}`}>
       <header className="titlebar">
-        <span className="app-brand"><SquareTerminal size={20} /><strong>TermArc</strong></span>
+        <span className="app-brand"><SquareTerminal size={20} /><strong>LiteShell</strong></span>
         <div className="titlebar-spacer" />
         {canShowMonitor && <button className={`toolbar-button toolbar-button--monitor${monitorOpen ? " active" : ""}`} aria-label={t("监控")} aria-pressed={monitorOpen} title={t("监控")} onClick={() => setMonitorOpen((open) => !open)}><Activity size={15} />{t("监控")}</button>}
         <button className="icon-button" aria-label={t("设置")} aria-keyshortcuts="Control+," title={t("设置（Ctrl+,）")} onClick={() => showSettings()}><Settings2 size={16} /></button>
@@ -2080,7 +2080,7 @@ function App() {
                   {logView === "runtime" ? <>
                     {loadingRuntimeLogs && runtimeLogEntries.length === 0 && <p className="log-pane-state" role="status">{t("正在读取本机运行日志…")}</p>}
                     {runtimeLogError && <p className="log-pane-error" role="alert">{t(runtimeLogError)}</p>}
-                    {!loadingRuntimeLogs && !runtimeLogError && runtimeLogEntries.length === 0 && <div className="log-pane-empty"><strong>{t("还没有应用运行记录")}</strong><span>{t("TermArc 的启动状态和桌面操作结果会显示在这里。")}</span></div>}
+                    {!loadingRuntimeLogs && !runtimeLogError && runtimeLogEntries.length === 0 && <div className="log-pane-empty"><strong>{t("还没有应用运行记录")}</strong><span>{t("LiteShell 的启动状态和桌面操作结果会显示在这里。")}</span></div>}
                     {runtimeLogEntries.length > 0 && <div className="log-list">
                       {runtimeLogEntries.filter((entry) => runtimeLogLevel === "all" || entry.level === runtimeLogLevel).map((entry, index) => <article className="log-row" key={`${entry.timestamp}-${entry.event}-${index}`}>
                         <div className="log-event-content">
@@ -2100,7 +2100,7 @@ function App() {
                   </> : <>
                     {loadingMcpAudit && mcpAuditEvents.length === 0 && <p className="log-pane-state" role="status">{t("正在读取本机审计记录…")}</p>}
                     {mcpAuditError && <p className="log-pane-error" role="alert">{t(mcpAuditError)}</p>}
-                    {!loadingMcpAudit && !mcpAuditError && mcpAuditEvents.length === 0 && <div className="log-pane-empty"><strong>{t("还没有 MCP 调用记录")}</strong><span>{t("外部客户端调用 TermArc MCP 工具后，记录会显示在这里。")}</span></div>}
+                    {!loadingMcpAudit && !mcpAuditError && mcpAuditEvents.length === 0 && <div className="log-pane-empty"><strong>{t("还没有 MCP 调用记录")}</strong><span>{t("外部客户端调用 LiteShell MCP 工具后，记录会显示在这里。")}</span></div>}
                     {mcpAuditEvents.length > 0 && visibleMcpAuditEvents.length === 0 && <div className="log-pane-empty"><strong>{t("没有匹配的 MCP 记录")}</strong></div>}
                     {visibleMcpAuditEvents.length > 0 && <div className="log-list">
                       {visibleMcpAuditEvents.map((event) => <article className="log-row" key={event.id}>
@@ -2180,7 +2180,7 @@ function App() {
             {loadingMonitorPreferences && <p className="dialog-note">{t("正在读取已保存的监控设置…")}</p>}
             {monitorPreferencesError && <p className="settings-error" role="alert">{t(monitorPreferencesError)}</p>}
             {monitorPreferencesSaved && <p className="settings-saved" role="status">{t("监控设置已保存到本机")}</p>}
-            {!isTauri() && <p className="dialog-note">{t("请在 TermArc 桌面应用中保存监控设置。")}</p>}
+            {!isTauri() && <p className="dialog-note">{t("请在 LiteShell 桌面应用中保存监控设置。")}</p>}
             <button className="primary-button" type="submit" disabled={!isTauri() || loadingMonitorPreferences || savingMonitorPreferences || !isValidMonitorPreferences(monitorPreferencesDraft)}>{savingMonitorPreferences ? t("正在保存…") : t("保存监控设置")}</button>
           </form>
           <div className="settings-divider" />
@@ -2205,7 +2205,7 @@ function App() {
             <button type="button" role="tab" aria-selected={mcpSettingsSection === "permissions"} className={mcpSettingsSection === "permissions" ? "active" : ""} onClick={() => setMcpSettingsSection("permissions")}>{t("权限管理")}</button>
           </div>
           {mcpSettingsSection === "connection" ? <section className="mcp-connection-settings" aria-label={t("MCP 接入方式")}>
-            <div className={`mcp-closed${mcpAccessSettings.enabled ? " enabled" : ""}`}><ShieldCheck size={19} /><div><strong>{!isTauri() ? t("桌面端设置预览") : loadingMcpAccessSettings ? t("正在读取 MCP 状态…") : mcpAccessSettingsError ? t("MCP 状态未知") : mcpAccessSettings.enabled ? t("MCP 访问已开启") : t("MCP 访问已关闭")}</strong><p>{!isTauri() ? t("运行状态和授权数据请在 TermArc 桌面应用中查看。") : loadingMcpAccessSettings ? t("正在读取本机保存的 MCP 授权。") : mcpAccessSettingsError ? t("读取失败，无法确认当前状态；设置暂不可更改。") : mcpAccessSettings.enabled ? t("外部客户端仅能访问已授权的服务器和操作。") : t("独立 MCP Server 当前会拒绝所有工具调用。")}</p></div></div>
+            <div className={`mcp-closed${mcpAccessSettings.enabled ? " enabled" : ""}`}><ShieldCheck size={19} /><div><strong>{!isTauri() ? t("桌面端设置预览") : loadingMcpAccessSettings ? t("正在读取 MCP 状态…") : mcpAccessSettingsError ? t("MCP 状态未知") : mcpAccessSettings.enabled ? t("MCP 访问已开启") : t("MCP 访问已关闭")}</strong><p>{!isTauri() ? t("运行状态和授权数据请在 LiteShell 桌面应用中查看。") : loadingMcpAccessSettings ? t("正在读取本机保存的 MCP 授权。") : mcpAccessSettingsError ? t("读取失败，无法确认当前状态；设置暂不可更改。") : mcpAccessSettings.enabled ? t("外部客户端仅能访问已授权的服务器和操作。") : t("独立 MCP Server 当前会拒绝所有工具调用。")}</p></div></div>
             <div className="mcp-transport-tabs" role="tablist" aria-label={t("接入类型")}>
               <button type="button" role="tab" aria-selected="true" className="active">{t("本地 stdio")}</button>
               <button type="button" role="tab" aria-selected="false" disabled title={t("V1.0 暂不提供 HTTP 服务")}>{t("HTTP 服务")} <span>{t("暂未提供")}</span></button>
@@ -2224,7 +2224,7 @@ function App() {
               <p className="mcp-config-target">{t("配置位置：")}{t(mcpClientOptions[mcpClient].target)}{t("。如果文件已有其他 MCP 配置，请保留原有内容。")}</p>
               {mcpClientConfigText
                 ? <pre className="mcp-client-config-code"><code>{mcpClientConfigText}</code></pre>
-                : <p className="dialog-note">{!isTauri() ? t("请在 TermArc 桌面应用中查看并复制客户端配置。") : loadingMcpClientConfiguration ? t("正在生成配置…") : t("当前运行目录中没有 MCP Server；开发版启动时会自动构建。")}</p>}
+                : <p className="dialog-note">{!isTauri() ? t("请在 LiteShell 桌面应用中查看并复制客户端配置。") : loadingMcpClientConfiguration ? t("正在生成配置…") : t("当前运行目录中没有 MCP Server；开发版启动时会自动构建。")}</p>}
               <div className="mcp-client-config-actions">
                 <button className="secondary-button" type="button" onClick={() => void copyMcpClientConfiguration()} disabled={!mcpClientConfigText}>{t("复制配置")}</button>
                 {mcpClientActionMessage && <span role="status">{t(mcpClientActionMessage)}</span>}
@@ -2245,7 +2245,7 @@ function App() {
                 {host.accessLevel === 0
                   ? t("拒绝这台服务器的所有 MCP 调用。")
                   : host.accessLevel === 1
-                    ? t("可查看系统信息、监控、进程、服务和监听端口；这些状态查询由 TermArc 内置，不接收命令文本。")
+                    ? t("可查看系统信息、监控、进程、服务和监听端口；这些状态查询由 LiteShell 内置，不接收命令文本。")
                     : host.accessLevel === 2
                       ? t("在运行状态只读基础上，可浏览目录并读取普通 UTF-8 文本文件。读取范围跟随已保存的 SSH 用户权限。")
                       : host.accessLevel === 3
@@ -2259,15 +2259,15 @@ function App() {
                 <summary>{t("写入目录 ·")} {host.writeRoots.length}</summary>
                 <textarea aria-label={t("{name} 的 MCP 写入目录").replace("{name}", host.name)} rows={2} value={host.writeRoots.join("\n")} disabled={!isTauri() || host.accessLevel > 4 || loadingMcpAccessSettings || savingMcpAccessSettings || Boolean(mcpAccessSettingsError)} onChange={(event) => { const writeRoots = event.target.value.split(/\r?\n/).map((root) => root.trim()).filter(Boolean); setMcpAccessSettingsSaved(false); setMcpAccessSettingsDraft((current) => ({ ...current, hosts: current.hosts.map((item) => item.hostId === host.hostId ? { ...item, writeRoots, directoryCreateEnabled: writeRoots.length > 0, fileWriteEnabled: writeRoots.length > 0, deleteEnabled: host.accessLevel === 4 && writeRoots.length > 0 } : item) })); }} />
                 <small>{t("每行一个 Linux 绝对路径；创建和编辑仅作用于这些目录及其子目录。文件内容最多 64 KiB。")}</small>
-                {host.accessLevel === 4 && <small>{t("删除也限于这些目录；仅能删除单个文件、符号链接或空目录，并且每次都要在 TermArc 桌面确认。")}</small>}
+                {host.accessLevel === 4 && <small>{t("删除也限于这些目录；仅能删除单个文件、符号链接或空目录，并且每次都要在 LiteShell 桌面确认。")}</small>}
               </details>}
               {host.accessLevel >= 1 && <details className="mcp-host-roots mcp-command-actions">
                 <summary>{t("内置状态查询 · 3 项")}</summary>
-                <p>{t("TermArc 内置进程、监听端口和运行服务查询，不接收 AI 提供的 Shell 命令。运行服务查询需要服务器使用 systemd。")}</p>
+                <p>{t("LiteShell 内置进程、监听端口和运行服务查询，不接收 AI 提供的 Shell 命令。运行服务查询需要服务器使用 systemd。")}</p>
               </details>}
               {host.accessLevel >= 3 && <details className="mcp-host-roots mcp-command-actions">
                 <summary>{t("任意 Shell 命令 ·")} {host.shellCommandEnabled ? t("已启用桌面审批") : t("已关闭")}</summary>
-                <p>{t("这是独立于文件权限的设置。每条命令都要在 TermArc 桌面逐次批准，审批显示完整命令并在 60 秒后过期。桌面未运行、请求取消或授权发生变化时，命令不会执行。")}</p>
+                <p>{t("这是独立于文件权限的设置。每条命令都要在 LiteShell 桌面逐次批准，审批显示完整命令并在 60 秒后过期。桌面未运行、请求取消或授权发生变化时，命令不会执行。")}</p>
                 <label className="mcp-command-action"><input type="checkbox" aria-label={t("允许 MCP 为 {name} 请求执行 Shell 命令").replace("{name}", host.name)} checked={host.shellCommandEnabled} disabled={!isTauri() || loadingMcpAccessSettings || savingMcpAccessSettings || Boolean(mcpAccessSettingsError)} onChange={(event) => { setMcpAccessSettingsSaved(false); setMcpAccessSettingsDraft((current) => ({ ...current, hosts: current.hosts.map((item) => item.hostId === host.hostId ? { ...item, shellCommandEnabled: event.target.checked } : item) })); }} />{t("允许逐次审批的 Shell 命令")}</label>
               </details>}
             </div>)}
@@ -2280,7 +2280,7 @@ function App() {
           {isTauri() && loadingMcpAccessSettings && <p className="dialog-note">{t("正在读取 MCP 授权设置…")}</p>}
           {mcpAccessSettingsError && <p className="settings-error" role="alert">{t(mcpAccessSettingsError)}</p>}
           {mcpAccessSettingsSaved && <p className="settings-saved" role="status">{t("MCP 授权已保存")}</p>}
-          {!isTauri() && <p className="dialog-note">{t("请在 TermArc 桌面应用中配置 MCP 授权。")}</p>}
+          {!isTauri() && <p className="dialog-note">{t("请在 LiteShell 桌面应用中配置 MCP 授权。")}</p>}
           <button className="primary-button" type="submit" disabled={!isTauri() || loadingMcpAccessSettings || savingMcpAccessSettings || Boolean(mcpAccessSettingsError)}>{savingMcpAccessSettings ? t("正在保存…") : t("保存 MCP 设置")}</button>
           </section>}
         </form>}
@@ -2311,7 +2311,7 @@ function App() {
             : t("首次连接主机密钥警告").replace("{name}", hostKeyPrompt.hostName)}</p>
           {hostKeyPrompt.previousFingerprint && <div className="host-key-value"><strong>{t("已保存的指纹")}</strong><code>{hostKeyPrompt.previousFingerprint}</code></div>}
           <div className="host-key-value"><strong>{hostKeyPrompt.previousFingerprint ? t("新指纹") : t("服务器指纹")} · {hostKeyPrompt.algorithm}</strong><code>{hostKeyPrompt.fingerprint}</code></div>
-          <p className="dialog-note">{t("未确认前，TermArc 不会发送登录凭据。")}{hostKeyPrompt.origin === "terminal" ? t("确认后会重新发起终端连接。") : hostKeyPrompt.origin === "monitor" ? t("确认后会重新读取系统指标。") : hostKeyPrompt.origin === "sftp" ? t("确认后会继续远程文件操作。") : t("确认后会重新启动端口转发。")}</p>
+          <p className="dialog-note">{t("未确认前，LiteShell 不会发送登录凭据。")}{hostKeyPrompt.origin === "terminal" ? t("确认后会重新发起终端连接。") : hostKeyPrompt.origin === "monitor" ? t("确认后会重新读取系统指标。") : hostKeyPrompt.origin === "sftp" ? t("确认后会继续远程文件操作。") : t("确认后会重新启动端口转发。")}</p>
           <div className="dialog-actions"><button className="secondary-button" disabled={confirmingHostKey} onClick={rejectHostKey}>{t("拒绝连接")}</button><button className="primary-button" disabled={confirmingHostKey} onClick={() => void confirmHostKey()}>{confirmingHostKey ? t("正在保存…") : hostKeyPrompt.previousFingerprint ? t("确认并替换密钥") : t("确认主机密钥")}</button></div>
         </>}
       </dialog>
@@ -2445,7 +2445,7 @@ function Monitor({ host, cacheKey, cachedSample, reloadKey, preferences, onMetri
     <div className="monitor-heading"><strong>{t("系统监控")}</strong><span className={`state-dot ${monitorStatus.state}`} /><span className={`monitor-status-label ${monitorStatus.state}`}>{monitorStatus.label}</span></div>
     <div className="monitor-host"><strong>{host.name}</strong><span>SSH <b>{host.username}@{host.hostname}:{host.port}</b></span></div>
     {!isTauri()
-      ? <div className="monitor-offline"><Server size={26} /><span>{t("请在 TermArc 桌面应用中查看实时监控")}</span></div>
+      ? <div className="monitor-offline"><Server size={26} /><span>{t("请在 LiteShell 桌面应用中查看实时监控")}</span></div>
       : <div className="monitor-content">
           {error && <div className="monitor-error" role="alert">{t(error)}</div>}
           {alerts.length > 0 && <div className="monitor-alert" role="alert"><strong>{t("资源告警")}</strong><ul>{alerts.map((alert) => <li key={alert}>{alert}</li>)}</ul></div>}
@@ -2683,7 +2683,7 @@ function MoveGroupDialog({ connection, groups, onClose, onMove }: {
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!isTauri()) {
-      setError("请在 TermArc 桌面应用中移动服务器");
+      setError("请在 LiteShell 桌面应用中移动服务器");
       return;
     }
     if (unchanged) return;
@@ -2809,7 +2809,7 @@ function ConnectionDialog({ connection, initialValues, connections, groups, defa
     if (saving || testingConnection) return;
     if (saveValidationReason) return;
     if (!isTauri()) {
-      setError('请在 TermArc 桌面应用中保存连接');
+      setError('请在 LiteShell 桌面应用中保存连接');
       return;
     }
     setSaveAttempted(false);
@@ -2831,7 +2831,7 @@ function ConnectionDialog({ connection, initialValues, connections, groups, defa
   };
 
   const testBlockReason = !isTauri()
-    ? '请在 TermArc 桌面应用中测试连接'
+    ? '请在 LiteShell 桌面应用中测试连接'
     : !hostname.trim()
       ? '请先填写主机地址'
       : !username.trim()
@@ -2955,7 +2955,7 @@ function ConnectionDialog({ connection, initialValues, connections, groups, defa
           </button>
         </>}
       </div>}
-      {!isTauri() && <p className="dialog-note">{t("连接配置只能在 TermArc 桌面应用中保存。")}</p>}
+      {!isTauri() && <p className="dialog-note">{t("连接配置只能在 LiteShell 桌面应用中保存。")}</p>}
       {saveAttempted && saveValidationReason && <p className="connection-save-hint" role="alert">{t(saveValidationReason)}</p>}
       <div className="dialog-actions">
         {!connection && <button type="button" className="secondary-button" disabled={Boolean(testBlockReason) || testingConnection || saving} title={t(testBlockReason || '使用当前表单信息测试 SSH 登录')} onClick={() => void testDraftConnection()}>{testingConnection ? t("正在测试…") : t("测试连接")}</button>}
@@ -2988,7 +2988,7 @@ function GroupDialog({ group, onClose, onSaved }: {
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!isTauri()) {
-      setError('请在 TermArc 桌面应用中管理分组');
+      setError('请在 LiteShell 桌面应用中管理分组');
       return;
     }
     setSaving(true);
@@ -3023,7 +3023,7 @@ function GroupDialog({ group, onClose, onSaved }: {
       <div className="dialog-heading"><h2 id="group-dialog-title">{group ? t("管理分组") : t("新建分组")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={onClose}><X size={17} /></button></div>
       <label className="form-field"><span>{t("分组名称")}</span><input required maxLength={64} value={name} onChange={(event) => setName(event.target.value)} /></label>
       {error && <p className="form-error" role="alert">{t(error)}</p>}
-      {!isTauri() && <p className="dialog-note">{t("请在 TermArc 桌面应用中管理分组。")}</p>}
+      {!isTauri() && <p className="dialog-note">{t("请在 LiteShell 桌面应用中管理分组。")}</p>}
       <div className="dialog-actions group-dialog-actions">{group && <button type="button" className="danger-button" disabled={saving || !isTauri()} onClick={() => void remove()}>{t("删除分组")}</button>}<span className="statusbar-spacer" /><button type="button" className="secondary-button" onClick={onClose}>{t("取消")}</button><button type="submit" className="primary-button" disabled={saving || !isTauri() || !name.trim()}>{saving ? t("正在保存…") : t("保存")}</button></div>
     </form>
   </dialog>;

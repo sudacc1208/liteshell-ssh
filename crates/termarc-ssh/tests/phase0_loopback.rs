@@ -817,7 +817,7 @@ async fn russh_pty_sftp_and_termarc_disconnect_work_over_a_pinned_loopback_conne
             entries.any(|entry| entry.file_name() == "phase0.txt"),
             "SFTP directory listing did not return the probe file"
         );
-        let upload = b"TermArc SFTP phase 0 roundtrip";
+        let upload = b"LiteShell SFTP phase 0 roundtrip";
         sftp.write("/roundtrip.txt", upload)
             .await
             .context("write the loopback SFTP file")?;
@@ -1047,35 +1047,35 @@ async fn russh_pty_sftp_and_termarc_disconnect_work_over_a_pinned_loopback_conne
             rows: 32,
         })
         .await
-        .map_err(|error| anyhow::anyhow!("open a confirmed TermArc PTY: {error:?}"))?;
+        .map_err(|error| anyhow::anyhow!("open a confirmed LiteShell PTY: {error:?}"))?;
         control.resize(120, 40).await?;
         control.write(b"termarc-pty\r".to_vec()).await?;
         let output_event = timeout(Duration::from_secs(3), output.recv())
             .await
-            .context("wait for TermArc PTY output")?
-            .context("TermArc PTY output closed before returning data")?;
+            .context("wait for LiteShell PTY output")?
+            .context("LiteShell PTY output closed before returning data")?;
         let output_data = match output_event {
             TerminalOutputEvent::Data(data) => data,
             TerminalOutputEvent::Closed { .. } => {
-                anyhow::bail!("TermArc PTY closed before echoing the input")
+                anyhow::bail!("LiteShell PTY closed before echoing the input")
             }
         };
         anyhow::ensure!(
             output_data == b"pty-echo:termarc-pty\r",
-            "TermArc PTY did not return the echoed input"
+            "LiteShell PTY did not return the echoed input"
         );
         control.close().await?;
         let close_event = timeout(Duration::from_secs(3), output.recv())
             .await
-            .context("wait for TermArc PTY close event")?
-            .context("TermArc PTY output ended without a close event")?;
+            .context("wait for LiteShell PTY close event")?
+            .context("LiteShell PTY output ended without a close event")?;
         match close_event {
             TerminalOutputEvent::Closed { retryable, .. } => anyhow::ensure!(
                 !retryable,
                 "a user-requested PTY close must not be marked retryable"
             ),
             TerminalOutputEvent::Data(_) => {
-                anyhow::bail!("TermArc PTY returned unexpected data after close")
+                anyhow::bail!("LiteShell PTY returned unexpected data after close")
             }
         }
 
@@ -1094,12 +1094,12 @@ async fn russh_pty_sftp_and_termarc_disconnect_work_over_a_pinned_loopback_conne
             rows: 32,
         })
         .await
-        .map_err(|error| anyhow::anyhow!("open a second TermArc PTY: {error:?}"))?;
+        .map_err(|error| anyhow::anyhow!("open a second LiteShell PTY: {error:?}"))?;
         control.write(b"disconnect-now\r".to_vec()).await?;
         let disconnect_event = timeout(Duration::from_secs(3), output.recv())
             .await
-            .context("wait for unexpected TermArc PTY disconnect")?
-            .context("TermArc PTY output closed without a disconnect event")?;
+            .context("wait for unexpected LiteShell PTY disconnect")?
+            .context("LiteShell PTY output closed without a disconnect event")?;
         match disconnect_event {
             TerminalOutputEvent::Closed { reason, retryable } => {
                 anyhow::ensure!(
@@ -1112,7 +1112,7 @@ async fn russh_pty_sftp_and_termarc_disconnect_work_over_a_pinned_loopback_conne
                 );
             }
             TerminalOutputEvent::Data(_) => {
-                anyhow::bail!("TermArc PTY returned data instead of a disconnect event")
+                anyhow::bail!("LiteShell PTY returned data instead of a disconnect event")
             }
         }
         Ok::<(), anyhow::Error>(())

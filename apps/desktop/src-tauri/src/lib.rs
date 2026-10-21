@@ -620,7 +620,7 @@ async fn check_mcp_server(app: AppHandle) -> Result<McpServerCheck, String> {
     let Some(executable) = locate_mcp_server_executable(&app) else {
         return Ok(McpServerCheck {
             ready: false,
-            message: "找不到 MCP Server 可执行文件，请重新构建或重新安装 TermArc".to_owned(),
+            message: "找不到 MCP Server 可执行文件，请重新构建或重新安装 LiteShell".to_owned(),
         });
     };
 
@@ -724,17 +724,17 @@ mod mcp_client_configuration_tests {
 
     #[test]
     fn generates_client_configs_with_an_escaped_absolute_executable_path() {
-        let executable = Path::new(r"C:\Program Files\TermArc\termarc-mcp-server.exe");
+        let executable = Path::new(r"C:\Program Files\LiteShell\termarc-mcp-server.exe");
 
         let configuration =
             build_mcp_client_configuration(executable).expect("build MCP client configuration");
 
         assert_eq!(
             configuration.executable_path.as_deref(),
-            Some(r"C:\Program Files\TermArc\termarc-mcp-server.exe")
+            Some(r"C:\Program Files\LiteShell\termarc-mcp-server.exe")
         );
         assert!(configuration.codex_toml.as_deref().is_some_and(|config| {
-            config.contains(r#"command = "C:\\Program Files\\TermArc\\termarc-mcp-server.exe""#)
+            config.contains(r#"command = "C:\\Program Files\\LiteShell\\termarc-mcp-server.exe""#)
         }));
         let claude_config: serde_json::Value = serde_json::from_str(
             configuration
@@ -745,7 +745,7 @@ mod mcp_client_configuration_tests {
         .expect("parse Claude Code configuration");
         assert_eq!(
             claude_config["mcpServers"]["termarc"]["command"],
-            r"C:\Program Files\TermArc\termarc-mcp-server.exe"
+            r"C:\Program Files\LiteShell\termarc-mcp-server.exe"
         );
         assert!(claude_config["mcpServers"]["termarc"].get("args").is_none());
 
@@ -758,7 +758,7 @@ mod mcp_client_configuration_tests {
         .expect("parse Cursor configuration");
         assert_eq!(
             cursor_config["mcpServers"]["termarc"]["command"],
-            r"C:\Program Files\TermArc\termarc-mcp-server.exe"
+            r"C:\Program Files\LiteShell\termarc-mcp-server.exe"
         );
         assert_eq!(
             cursor_config["mcpServers"]["termarc"]["args"],
@@ -1275,7 +1275,7 @@ async fn stop_port_forward(core: State<'_, AppCore>, forward_id: String) -> Resu
     Ok(stopped)
 }
 
-/// 启动 TermArc 桌面壳并初始化共享数据库
+/// 启动 LiteShell 桌面壳并初始化共享数据库
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
