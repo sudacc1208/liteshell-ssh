@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "LiteShell desktop window permissions",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-confirm"]
+  "permissions": ["core:default", "core:webview:allow-create-webview-window", "dialog:allow-open", "dialog:allow-confirm"]
 }

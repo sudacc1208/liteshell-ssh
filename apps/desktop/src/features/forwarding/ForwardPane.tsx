@@ -1,4 +1,4 @@
-import { ArrowRight, Circle, LoaderCircle, Play, Square, Trash2 } from "lucide-react";
+import { ArrowRight, Circle, LoaderCircle, Network, Play, Square, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useLocaleText } from "../../lib/localization";
 
@@ -124,7 +124,7 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
           </div>
           <span className="forwarding-loopback-note"><Circle size={8} fill="currentColor" />{mode === "remote" ? t("服务器监听") : t("监听 127.0.0.1")}</span>
         </div>
-        <form className="forwarding-form" onSubmit={submit}>
+        <form className={`forwarding-form forwarding-form--${mode}`} onSubmit={submit}>
           <label className="forwarding-field forwarding-host-field">
             <span>{t("SSH 连接")}</span>
             <div className="forwarding-host-value">{host?.name ?? t("请先选择服务器")}</div>
@@ -194,7 +194,9 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
             ? remoteBindAddress === "0.0.0.0"
               ? t("0.0.0.0 会尝试让服务器在所有 IPv4 网卡监听，实际可见范围受 sshd GatewayPorts 和防火墙策略控制。")
               : t("远程监听默认限制在 SSH 服务器本机；未 pin 的主机密钥会阻止转发。")
-            : t("本地监听固定为 127.0.0.1。SOCKS5 不启用本机密码认证，请仅允许可信的本机应用使用。")}
+            : mode === "dynamic_socks"
+              ? t("SOCKS5 仅监听本机 127.0.0.1，未启用本机密码认证；请仅允许可信的本机应用使用。")
+              : t("本地转发仅监听 127.0.0.1；未固定的主机密钥会阻止转发。")}
         </p>
         {!isTauri && <p className="forwarding-error" role="status">{t("请在 LiteShell 桌面应用中启动 SSH 端口转发。")}</p>}
         {error && <p className="forwarding-error" role="alert">{t(error)}</p>}
@@ -225,7 +227,7 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
       <section className="forwarding-list-section" aria-label={t("转发规则")}>
         <div className="forwarding-list-heading"><h2>{t("转发列表")}</h2><span>{forwards.length} {t("条")}</span></div>
         {forwards.length === 0
-          ? <div className="forwarding-empty">{t("当前没有端口转发")}</div>
+          ? <div className="forwarding-empty"><Network size={24} aria-hidden="true" /><strong>{t("当前没有端口转发")}</strong><span>{t("启动转发后，监听地址和运行状态会显示在这里。")}</span></div>
           : <div className="forwarding-list">
             {forwards.map((forward) => (
               <article className="forwarding-row" key={forward.id}>
@@ -240,7 +242,7 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
                   </div>
                 </div>
                 <span className="forwarding-mode-label">{forward.mode === "dynamic_socks" ? t("动态 SOCKS5") : forward.mode === "remote" ? t("远程端口") : t("本地端口")}</span>
-                <span className="forwarding-status-label">{forward.status === "running" ? t("运行中") : t("已停止")}</span>
+                <span className={forward.status === "running" ? "forwarding-status-label active" : "forwarding-status-label"}>{forward.status === "running" ? t("运行中") : t("已停止")}</span>
                 <button className="icon-button forwarding-stop-button" type="button" aria-label={forward.status === "running" ? t("停止转发") : t("移除记录")} title={forward.status === "running" ? t("停止转发") : t("移除记录")} onClick={() => onStop(forward.id)}>
                   {forward.status === "running" ? <Square size={14} /> : <span>{t("移除")}</span>}
                 </button>

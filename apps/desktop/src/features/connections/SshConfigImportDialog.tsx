@@ -11,7 +11,7 @@ type Props = {
   importedAliases: string[];
   importedConnections: ImportedConnectionReference[];
   onOpenChange: (open: boolean) => void;
-  onUseHost: (host: OpenSshConfigHost, jumpHostId: string | null) => void;
+  onUseHost: (host: OpenSshConfigHost) => void;
 };
 
 const maximumConfigBytes = 1024 * 1024;
@@ -32,7 +32,7 @@ export function SshConfigImportDialog({ open, connections, importedAliases, impo
     if (!dialog) return;
     if (open && !dialog.open) {
       dialog.showModal();
-      requestAnimationFrame(() => dialog.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus());
+      requestAnimationFrame(() => dialog.querySelector<HTMLButtonElement>(".ssh-config-import-toolbar button:not(:disabled)")?.focus());
     } else if (!open && dialog.open) {
       dialog.close();
     }
@@ -80,27 +80,16 @@ export function SshConfigImportDialog({ open, connections, importedAliases, impo
     }
   };
 
-  const resolveJumpHost = (alias: string | null): ConnectionReference | null => {
-    if (!alias) return null;
-    const importedMatch = importedConnections.find((item) => item.alias.toLowerCase() === alias.toLowerCase());
-    if (importedMatch) return importedMatch.connection;
-    const candidates = existingConnections.filter((connection) => connection.name.toLowerCase() === alias.toLowerCase());
-    if (candidates.length === 1) return candidates[0] ?? null;
-    if (candidates.length > 1) return null;
-    const hostnameMatches = existingConnections.filter((connection) => connection.hostname.toLowerCase() === alias.toLowerCase());
-    return hostnameMatches.length === 1 ? hostnameMatches[0] ?? null : null;
-  };
-
-  const findExistingHost = (host: OpenSshConfigHost, jumpHostId: string | null): ConnectionReference | null => existingConnections.find((connection) =>
+  const findExistingHost = (host: OpenSshConfigHost): ConnectionReference | null => existingConnections.find((connection) =>
     connection.name.toLowerCase() === host.alias.toLowerCase()
     && connection.hostname.toLowerCase() === host.hostname.toLowerCase()
     && connection.port === host.port
     && connection.username.toLowerCase() === host.username.toLowerCase()
-    && connection.jumpHostId === jumpHostId) ?? null;
+    && connection.jumpHostId === null) ?? null;
 
   return <dialog ref={dialogRef} className="connection-dialog ssh-config-import-dialog" aria-labelledby="ssh-config-import-title" onClose={() => { if (open) onOpenChange(false); }} onClick={(event) => { if (event.target === event.currentTarget) onOpenChange(false); }}>
     <div className="dialog-heading"><h2 id="ssh-config-import-title">{t("导入 OpenSSH 配置")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={() => onOpenChange(false)}><X size={17} /></button></div>
-    <p className="ssh-config-import-note">{t("导入 Host、HostName、User、Port 和单个 ProxyJump 主机别名；密码、私钥内容和主机指纹不会导入。IdentityFile 仅用于预选私钥认证。")}</p>
+    <p className="ssh-config-import-note">{t("导入 Host、HostName、User、Port 和 IdentityFile；密码、私钥内容和主机指纹不会导入。IdentityFile 仅用于预选私钥认证。")}</p>
     <div className="ssh-config-import-toolbar">
       <input ref={fileInputRef} className="ssh-config-import-file-input" type="file" aria-label={t("选择 OpenSSH 配置文件")} onChange={(event) => void readConfigFile(event)} />
       <button type="button" className="secondary-button" disabled={reading} onClick={() => fileInputRef.current?.click()}><FileInput size={15} aria-hidden="true" />{reading ? t("正在读取…") : t("选择配置文件")}</button>
@@ -115,23 +104,22 @@ export function SshConfigImportDialog({ open, connections, importedAliases, impo
     {parseResult && visibleHosts.length > 0 && <div className="ssh-config-import-list" role="list" aria-label={t("可导入的服务器")}>
       {visibleHosts.map((host) => {
         const imported = importedAliases.some((alias) => alias.toLowerCase() === host.alias.toLowerCase());
-        const jumpHost = resolveJumpHost(host.proxyJumpAlias);
-        const existing = findExistingHost(host, jumpHost?.id ?? null);
-        const jumpMissing = Boolean(host.proxyJumpAlias && !jumpHost);
-        const blocked = imported || Boolean(existing) || host.requiresManualReview || host.unsupportedProxyJump || host.proxyCommandUnsupported || jumpMissing;
-        const buttonLabel = imported ? "已导入" : existing ? "已存在" : host.requiresManualReview || host.unsupportedProxyJump || host.proxyCommandUnsupported ? "需手动检查" : jumpMissing ? "先添加跳板机" : "添加";
+        const existing = findExistingHost(host);
+        const hasProxyJump = Boolean(host.proxyJumpAlias || host.unsupportedProxyJump);
+        const unsupportedProxy = hasProxyJump || host.proxyCommandUnsupported;
+        const blocked = imported || Boolean(existing) || host.requiresManualReview || unsupportedProxy;
+        const buttonLabel = imported ? "已导入" : existing ? "已存在" : unsupportedProxy ? "暂不支持" : host.requiresManualReview ? "需手动检查" : "添加";
         return <article className="ssh-config-import-item" key={host.alias.toLowerCase()} role="listitem">
           <div className="ssh-config-import-item-icon"><Server size={16} aria-hidden="true" /></div>
           <div className="ssh-config-import-item-details">
             <strong>{host.alias}</strong>
             <span>{host.username ? `${host.username}@` : ""}{host.hostname}:{host.port}</span>
-            {host.proxyJumpAlias && <small>{t("跳板机：")}{host.proxyJumpAlias}{jumpHost ? ` · ${jumpHost.hostname}:${jumpHost.port}` : ""}</small>}
-            {host.unsupportedProxyJump && <small>{t("复杂 ProxyJump 不会导入，请手动新建连接")}</small>}
+            {hasProxyJump && <small>{t("包含 ProxyJump 的条目暂不支持导入")}</small>}
             {host.proxyCommandUnsupported && <small>{t("此条目使用 ProxyCommand，当前不支持导入")}</small>}
             {host.requiresManualReview && <small>{t("主机名包含未支持的变量，请手动新建")}</small>}
             {host.usesIdentityFile && <small>{t("检测到 IdentityFile，保存时需重新选择私钥")}</small>}
           </div>
-          <button type="button" className="secondary-button ssh-config-import-add" disabled={blocked} onClick={() => onUseHost(host, jumpHost?.id ?? null)}>{t(buttonLabel)}</button>
+          <button type="button" className="secondary-button ssh-config-import-add" disabled={blocked} onClick={() => onUseHost(host)}>{t(buttonLabel)}</button>
         </article>;
       })}
     </div>}

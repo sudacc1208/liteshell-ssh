@@ -1135,6 +1135,90 @@ async fn russh_pty_sftp_and_termarc_disconnect_work_over_a_pinned_loopback_conne
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_cached_sftp_reads_a_small_file_from_concurrent_preview_requests()
+-> anyhow::Result<()> {
+    let host_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519)?;
+    let fingerprint = ssh_sha256_fingerprint(host_key.public_key());
+    let config = Arc::new(server::Config {
+        keys: vec![host_key],
+        inactivity_timeout: Some(Duration::from_secs(10)),
+        ..Default::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let user_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519)?;
+    let user_key_contents = user_key
+        .to_openssh(russh::keys::ssh_key::LineEnding::LF)?
+        .to_string();
+    let mut server = TestServer {
+        authorized_key: Some(user_key.public_key().clone()),
+        ..Default::default()
+    };
+    let server_future = server.run_on_socket(config, &listener);
+    tokio::pin!(server_future);
+
+    let client_work = async {
+        let (control, _output) = open_terminal(TerminalOpenRequest {
+            hostname: "127.0.0.1",
+            port: address.port(),
+            username: "phase0",
+            authentication: Authentication::PrivateKey {
+                contents: user_key_contents,
+                passphrase: None,
+            },
+            confirmed_pins: HashMap::from([("127.0.0.1".to_owned(), fingerprint)]),
+            timeout_duration: Duration::from_secs(3),
+            columns: 100,
+            rows: 32,
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("open a pinned terminal session: {error:?}"))?;
+
+        let (first_session, second_session) = tokio::join!(
+            control.open_sftp_session(Duration::from_secs(3)),
+            control.open_sftp_session(Duration::from_secs(3)),
+        );
+        let first_session = first_session?;
+        let second_session = second_session?;
+        anyhow::ensure!(
+            Arc::ptr_eq(&first_session, &second_session),
+            "concurrent preview requests did not reuse the cached SFTP session"
+        );
+        first_session
+            .write("/roundtrip.txt", b"small preview contents")
+            .await
+            .context("seed the loopback preview file")?;
+
+        let (first_read, second_read) = tokio::join!(
+            termarc_ssh::read_remote_text_file_on_session(
+                &first_session,
+                "/roundtrip.txt",
+                Duration::from_secs(3),
+            ),
+            termarc_ssh::read_remote_text_file_on_session(
+                &second_session,
+                "/roundtrip.txt",
+                Duration::from_secs(3),
+            ),
+        );
+        anyhow::ensure!(
+            first_read? == "small preview contents" && second_read? == "small preview contents",
+            "concurrent preview requests did not both return the file contents"
+        );
+        control.close().await?;
+        Ok::<(), anyhow::Error>(())
+    };
+
+    tokio::select! {
+        server_result = &mut server_future => {
+            anyhow::bail!("loopback SSH server exited unexpectedly: {server_result:?}");
+        }
+        client_result = client_work => client_result?,
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_forward_tunnels_tcp_through_pinned_ssh_and_stops_on_request() -> anyhow::Result<()> {
     let host_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519)?;
     let fingerprint = ssh_sha256_fingerprint(host_key.public_key());

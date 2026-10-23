@@ -294,6 +294,16 @@ pub mod domain {
         pub modified_at: Option<u64>,
     }
 
+    /// 桌面远程文本预览的一页内容
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct RemoteTextFilePreviewPage {
+        pub content: String,
+        pub file_size: u64,
+        pub page_number: u64,
+        pub page_count: u64,
+    }
+
     /// 远程目录读取状态
     #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
     #[serde(
@@ -2060,6 +2070,44 @@ impl AppCore {
             bail!("连接配置已被删除，远程文件读取结果已丢弃");
         }
         Ok(contents)
+    }
+
+    /// 通过匹配当前终端会话读取远程 UTF-8 文本的一页
+    pub async fn read_remote_text_file_preview_page_for_terminal(
+        &self,
+        id: &str,
+        path: &str,
+        session_id: &str,
+        page_number: u64,
+    ) -> Result<domain::RemoteTextFilePreviewPage> {
+        let (connection, _authentication, pins) = ssh_context(&self.store, id).await?;
+        let timeout_duration = Duration::from_secs(u64::from(connection.connect_timeout_secs));
+        let terminal_control = self
+            .terminal_sessions
+            .lock()
+            .map_err(|_| anyhow::anyhow!("终端会话状态不可用"))?
+            .get(session_id)
+            .filter(|session| session.binding.matches(&connection, &pins))
+            .map(|session| session.control.clone())
+            .context("当前终端会话已断开，无法读取远程文件")?;
+        let sftp = terminal_control.open_sftp_session(timeout_duration).await?;
+        let page = termarc_ssh::read_remote_text_file_preview_page_on_session(
+            &sftp,
+            path,
+            page_number,
+            timeout_duration,
+        )
+        .await?;
+        if !self.store.record_connection_success(id).await? {
+            bail!("连接配置已被删除，远程文件读取结果已丢弃");
+        }
+
+        Ok(domain::RemoteTextFilePreviewPage {
+            content: page.content,
+            file_size: page.file_size,
+            page_number: page.page_number,
+            page_count: page.page_count,
+        })
     }
 
     /// 通过匹配当前终端会话原子更新远程 UTF-8 文件

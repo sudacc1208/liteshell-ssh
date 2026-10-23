@@ -1,0 +1,320 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { emit } from "@tauri-apps/api/event";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import { Folder, Pencil, Save } from "lucide-react";
+import { useLocaleText, type AppLocale } from "../../lib/localization";
+import { listenForRemoteTextFileWindowClose } from "./remoteTextFileWindowClose";
+
+const RemoteCodeEditor = lazy(() => import("./RemoteCodeEditor"));
+
+export type RemoteTextFilePreviewRequest = {
+  connectionId: string;
+  sessionId: string;
+  entry: {
+    name: string;
+    path: string;
+    kind: "file";
+    size: number | null;
+  };
+  locale: AppLocale;
+  theme: "light" | "dark";
+};
+
+type RemoteTextEditorState = {
+  entry: RemoteTextFilePreviewRequest["entry"];
+  content: string;
+  originalContents: string;
+  pageNumber: number;
+  pageCount: number;
+  pageInput: string;
+  isPagedPreview: boolean;
+  canEdit: boolean;
+  isLoading: boolean;
+  loadFailed: boolean;
+  isEditing: boolean;
+  isSaving: boolean;
+  error: string;
+};
+
+type RemoteTextFilePreviewPage = { content: string; fileSize: number; pageNumber: number; pageCount: number };
+
+const maxEditableRemoteTextFileBytes = 1024 * 1024;
+
+export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePreviewRequest | null }) {
+  const t = useLocaleText();
+  const [textEditor, setTextEditor] = useState<RemoteTextEditorState | null>(null);
+  const textEditorRef = useRef<RemoteTextEditorState | null>(null);
+  const currentWindow = useMemo(() => isTauri() ? getCurrentWindow() : null, []);
+
+  useEffect(() => {
+    textEditorRef.current = textEditor;
+  }, [textEditor]);
+
+  useEffect(() => {
+    if (!request) return;
+    let cancelled = false;
+    const entry = request.entry;
+    setTextEditor({
+      entry,
+      content: "",
+      originalContents: "",
+      pageNumber: 1,
+      pageCount: 1,
+      pageInput: "1",
+      isPagedPreview: false,
+      canEdit: false,
+      isLoading: true,
+      loadFailed: false,
+      isEditing: false,
+      isSaving: false,
+      error: "",
+    });
+
+    const load = async () => {
+      try {
+        let page: RemoteTextFilePreviewPage | null = null;
+        let content: string;
+        if (entry.size !== null && entry.size > maxEditableRemoteTextFileBytes) {
+          page = await readRemoteTextPreviewPage(request, entry, 1);
+          content = page.content;
+        } else {
+          try {
+            content = await invoke<string>("read_remote_text_file", {
+              id: request.connectionId,
+              path: entry.path,
+              sessionId: request.sessionId,
+            });
+          } catch (reason) {
+            if (!String(reason).includes("文本预览最多支持 1 MiB 的文件")) throw reason;
+            page = await readRemoteTextPreviewPage(request, entry, 1);
+            content = page.content;
+          }
+        }
+        if (cancelled) return;
+        setTextEditor({
+          entry,
+          content,
+          originalContents: content,
+          pageNumber: page?.pageNumber ?? 1,
+          pageCount: page?.pageCount ?? 1,
+          pageInput: String(page?.pageNumber ?? 1),
+          isPagedPreview: (page?.pageCount ?? 1) > 1,
+          canEdit: page ? page.fileSize <= maxEditableRemoteTextFileBytes : true,
+          isLoading: false,
+          loadFailed: false,
+          isEditing: false,
+          isSaving: false,
+          error: "",
+        });
+      } catch (reason) {
+        if (cancelled) return;
+        setTextEditor((current) => current ? {
+          ...current,
+          isLoading: false,
+          loadFailed: true,
+          error: `无法预览文件：${String(reason)}`,
+        } : current);
+      }
+    };
+
+    void load();
+    return () => { cancelled = true; };
+  }, [request]);
+
+  const closeWindow = useCallback(async () => {
+    if (!currentWindow || textEditorRef.current?.isSaving) return;
+    try {
+      await currentWindow.close();
+    } catch (reason) {
+      setTextEditor((value) => value ? { ...value, error: `无法关闭文件窗口：${String(reason)}` } : value);
+    }
+  }, [currentWindow]);
+
+  useEffect(() => {
+    if (!currentWindow) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listenForRemoteTextFileWindowClose(
+      currentWindow,
+      () => textEditorRef.current,
+      () => confirmDialog(t("修改尚未保存，确定关闭吗？"), { title: t("关闭文件"), kind: "warning" }),
+      (reason) => setTextEditor((value) => value ? { ...value, error: `关闭文件失败：${String(reason)}` } : value),
+    ).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlisten = cleanup;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [currentWindow, t]);
+
+  const navigateTextPreviewPage = async (pageNumber: number) => {
+    const current = textEditor;
+    if (!request || !current?.isPagedPreview || current.isLoading || current.isSaving
+      || !Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > current.pageCount) return;
+    setTextEditor((value) => value ? { ...value, pageInput: String(pageNumber), isLoading: true, error: "" } : value);
+    try {
+      const page = await readRemoteTextPreviewPage(request, current.entry, pageNumber);
+      setTextEditor((value) => value ? {
+        ...value,
+        content: page.content,
+        originalContents: page.content,
+        pageNumber: page.pageNumber,
+        pageCount: page.pageCount,
+        pageInput: String(page.pageNumber),
+        isPagedPreview: page.pageCount > 1,
+        canEdit: page.fileSize <= maxEditableRemoteTextFileBytes,
+        isLoading: false,
+        loadFailed: false,
+        isEditing: false,
+        isSaving: false,
+        error: "",
+      } : value);
+    } catch (reason) {
+      setTextEditor((value) => value ? {
+        ...value,
+        pageInput: String(value.pageNumber),
+        isLoading: false,
+        error: `无法预览文件：${String(reason)}`,
+      } : value);
+    }
+  };
+
+  const saveTextFile = async () => {
+    if (!request || !textEditor?.isEditing || textEditor.isSaving) return;
+    if (new TextEncoder().encode(textEditor.content).length > maxEditableRemoteTextFileBytes) {
+      setTextEditor((current) => current ? { ...current, error: "文本编辑最多支持 1 MiB 的文件" } : current);
+      return;
+    }
+    let approved: boolean;
+    try {
+      approved = await confirmDialog(`${t("确认覆盖远程文件吗？")}\n${textEditor.entry.path}`, { title: t("确认覆盖"), kind: "warning" });
+    } catch (reason) {
+      setTextEditor((current) => current ? { ...current, error: `无法确认文件覆盖：${String(reason)}` } : current);
+      return;
+    }
+    if (!approved) return;
+    const { entry, content, originalContents } = textEditor;
+    setTextEditor((current) => current ? { ...current, isSaving: true, error: "" } : current);
+    try {
+      await invoke("write_remote_text_file", {
+        id: request.connectionId,
+        path: entry.path,
+        expectedContents: originalContents,
+        contents: content,
+        sessionId: request.sessionId,
+      });
+      setTextEditor((current) => current ? {
+        ...current,
+        originalContents: content,
+        isEditing: false,
+        isSaving: false,
+        error: "",
+      } : current);
+      try {
+        await emit("remote-file-preview-saved", { connectionId: request.connectionId, path: entry.path });
+      } catch {
+        // 文件已保存，主窗口刷新失败不影响保存结果
+      }
+    } catch (reason) {
+      setTextEditor((current) => current ? {
+        ...current,
+        isSaving: false,
+        error: `保存失败：${String(reason)}`,
+      } : current);
+    }
+  };
+
+  const requestedTextPage = Number(textEditor?.pageInput ?? "");
+  const validTextPageInput = Boolean(textEditor)
+    && Number.isInteger(requestedTextPage)
+    && requestedTextPage >= 1
+    && requestedTextPage <= (textEditor?.pageCount ?? 0);
+  const remoteDirectoryPath = textEditor
+    ? textEditor.entry.path.slice(0, Math.max(0, textEditor.entry.path.lastIndexOf("/"))) || "/"
+    : "";
+  return (
+    <main className={`remote-text-editor-window${request?.theme === "dark" ? " app-theme-dark" : ""}`}>
+      {!request
+        ? <div className="remote-text-editor-message" role="alert">{t("无法读取文件预览信息")}</div>
+        : <section className="remote-text-editor" aria-label={request.entry.name} onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              void closeWindow();
+              return;
+            }
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+              event.preventDefault();
+              event.stopPropagation();
+              if (textEditor?.isEditing && !textEditor.isSaving && textEditor.content !== textEditor.originalContents) {
+                void saveTextFile();
+              }
+            }
+          }}>
+            {!textEditor || textEditor.isLoading
+              ? <div className="remote-text-editor-message" role="status">{t("正在读取文件…")}</div>
+              : <>
+                  <header className="remote-text-editor-toolbar">
+                    <Folder size={16} className="remote-text-editor-toolbar-icon" aria-hidden="true" />
+                    <div className="remote-text-editor-toolbar-copy">
+                      <span title={textEditor.entry.path}>{remoteDirectoryPath}</span>
+                      {!textEditor.loadFailed && <span role="status" className={`remote-text-editor-toolbar-status${textEditor.isEditing ? " is-editing" : ""}${textEditor.isEditing && textEditor.content !== textEditor.originalContents ? " is-dirty" : ""}`}>
+                        {textEditor.isEditing ? textEditor.content === textEditor.originalContents ? t("编辑中") : t("有未保存修改") : textEditor.isPagedPreview ? t("大文件只读分页预览") : t("预览模式")}
+                      </span>}
+                    </div>
+                    {!textEditor.loadFailed && (textEditor.isEditing || textEditor.canEdit) && <div className="remote-text-editor-toolbar-actions">
+                      {textEditor.isEditing
+                        ? <>
+                            <button type="button" className="secondary-button" disabled={textEditor.isSaving} onClick={() => setTextEditor((current) => current ? { ...current, content: current.originalContents, isEditing: false, error: "" } : current)}>{t("取消编辑")}</button>
+                            <button type="button" className="primary-button remote-text-editor-save" title={t("保存（Ctrl+S）")} aria-keyshortcuts="Control+S Meta+S" disabled={textEditor.isSaving || textEditor.content === textEditor.originalContents} onClick={() => void saveTextFile()}><Save size={15} />{textEditor.isSaving ? t("保存中…") : t("保存")}</button>
+                          </>
+                        : <button type="button" className="primary-button" onClick={() => setTextEditor((current) => current ? { ...current, isEditing: true } : current)}><Pencil size={15} />{t("编辑")}</button>}
+                    </div>}
+                  </header>
+                  {textEditor.loadFailed
+                    ? <div className="remote-text-editor-error remote-text-editor-load-error" role="alert">{t(textEditor.error)}</div>
+                    : <>
+                        {textEditor.error && <div className="remote-text-editor-error" role="alert">{t(textEditor.error)}</div>}
+                        {textEditor.isPagedPreview && <nav className="remote-text-editor-pagination" aria-label={t("文本预览分页")}>
+                          <button type="button" className="remote-directory-button" disabled={textEditor.isLoading || textEditor.pageNumber <= 1} onClick={() => void navigateTextPreviewPage(1)}>{t("首页")}</button>
+                          <button type="button" className="remote-directory-button" disabled={textEditor.isLoading || textEditor.pageNumber <= 1} onClick={() => void navigateTextPreviewPage(textEditor.pageNumber - 1)}>{t("上一页")}</button>
+                          <label className="remote-text-editor-page-input">
+                            <span>{t("页码")}</span>
+                            <input type="number" min={1} max={textEditor.pageCount} step={1} inputMode="numeric" value={textEditor.pageInput} aria-label={t("页码")} disabled={textEditor.isLoading} onChange={(event) => setTextEditor((current) => current ? { ...current, pageInput: event.target.value } : current)} onKeyDown={(event) => {
+                              if (event.key === "Enter" && validTextPageInput) {
+                                event.preventDefault();
+                                void navigateTextPreviewPage(requestedTextPage);
+                              }
+                            }} />
+                            <span>/ {textEditor.pageCount}</span>
+                          </label>
+                          <button type="button" className="remote-directory-button" disabled={textEditor.isLoading || !validTextPageInput || requestedTextPage === textEditor.pageNumber} onClick={() => void navigateTextPreviewPage(requestedTextPage)}>{t("跳转")}</button>
+                          <button type="button" className="remote-directory-button" disabled={textEditor.isLoading || textEditor.pageNumber >= textEditor.pageCount} onClick={() => void navigateTextPreviewPage(textEditor.pageNumber + 1)}>{t("下一页")}</button>
+                          <button type="button" className="remote-directory-button" disabled={textEditor.isLoading || textEditor.pageNumber >= textEditor.pageCount} onClick={() => void navigateTextPreviewPage(textEditor.pageCount)}>{t("末页")}</button>
+                        </nav>}
+                        <Suspense fallback={<div className="remote-text-editor-message" role="status">{t("正在加载编辑器…")}</div>}>
+                          <RemoteCodeEditor
+                            fileName={textEditor.entry.name}
+                            value={textEditor.content}
+                            readOnly={!textEditor.isEditing || textEditor.isSaving}
+                            onChange={(value) => setTextEditor((current) => current ? { ...current, content: value, error: "" } : current)}
+                          />
+                        </Suspense>
+                      </>}
+                </>}
+          </section>}
+    </main>
+  );
+}
+
+function readRemoteTextPreviewPage(request: RemoteTextFilePreviewRequest, entry: RemoteTextFilePreviewRequest["entry"], pageNumber: number) {
+  return invoke<RemoteTextFilePreviewPage>("read_remote_text_file_preview_page", {
+    id: request.connectionId,
+    path: entry.path,
+    sessionId: request.sessionId,
+    pageNumber,
+  });
+}

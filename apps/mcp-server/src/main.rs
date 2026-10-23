@@ -155,7 +155,10 @@ impl LiteShellMcpServer {
             )
         })?;
         let result = serde_json::to_value(result).map_err(|_| {
-            ErrorData::internal_error("LiteShell could not encode the connection test result", None)
+            ErrorData::internal_error(
+                "LiteShell could not encode the connection test result",
+                None,
+            )
         })?;
         Ok(Json(serde_json::json!({
             "hostId": host_id,
@@ -440,7 +443,10 @@ impl ServerHandler for LiteShellMcpServer {
             .core
             .set_mcp_client_identity(&request.client_info.name, &request.client_info.version)
             .map_err(|_| {
-                ErrorData::internal_error("LiteShell could not record the MCP client identity", None)
+                ErrorData::internal_error(
+                    "LiteShell could not record the MCP client identity",
+                    None,
+                )
             })
             .and_then(|()| self.negotiate_initialize(&request));
         std::future::ready(result)

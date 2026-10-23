@@ -12,17 +12,19 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
   const hasFinishedItems = items.some((item) => isFinishedFileTransfer(item.status));
   const cancellableItems = items.filter((item) => item.status === "queued" || item.status === "running");
   if (items.length === 0) {
-    return <div className="transfer-queue-empty"><Upload size={25} /><strong>{t("暂无文件传输")}</strong><span>{t("在本地或远程文件列表中选择文件后开始传输")}</span></div>;
+    return <div className="transfer-queue-empty" role="status"><Upload size={25} aria-hidden="true" /><strong>{t("暂无文件传输")}</strong><span>{t("在本地或远程文件列表中选择文件后开始传输")}</span></div>;
   }
 
   return (
     <div className="transfer-queue-pane">
-      <div className="transfer-queue-heading"><strong>{t("文件传输")}</strong><div className="transfer-queue-heading-actions"><span>{items.length} {t("项")}</span>{cancellableItems.length > 0 && <button type="button" className="transfer-clear-button" title={t("取消所有未完成传输")} onClick={() => cancellableItems.forEach((item) => onCancel(item.id))}>{t("取消未完成")}</button>}{hasFinishedItems && <button type="button" className="transfer-clear-button" onClick={onClearFinished}>{t("清除已结束")}</button>}</div></div>
+      <div className="transfer-queue-heading"><strong>{t("文件传输")}</strong><div className="transfer-queue-heading-actions"><span>{items.length} {t("项")}</span>{cancellableItems.length > 0 && <button type="button" className="danger-button transfer-clear-button transfer-cancel-all-button" title={t("取消所有未完成传输")} onClick={() => cancellableItems.forEach((item) => onCancel(item.id))}>{t("取消未完成")}</button>}{hasFinishedItems && <button type="button" className="secondary-button transfer-clear-button" onClick={onClearFinished}>{t("清除已结束")}</button>}</div></div>
       <div className="transfer-queue-list">
         {items.slice().reverse().map((item) => {
           const progress = item.totalBytes && item.totalBytes > 0
             ? Math.min(100, item.transferredBytes / item.totalBytes * 100)
             : item.status === "completed" ? 100 : 0;
+          const hasDeterminateProgress = (item.totalBytes !== null && item.totalBytes > 0) || item.status === "completed";
+          const hasIndeterminateProgress = item.status === "running" && item.totalBytes === null;
           const transferSpeed = item.status === "running" && item.speedBytesPerSecond && item.speedBytesPerSecond > 0
             ? item.speedBytesPerSecond
             : null;
@@ -47,7 +49,14 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
                 {(item.status === "queued" || item.status === "running") && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("取消")} ${item.fileName}`} onClick={() => onCancel(item.id)}><X size={16} /></button>}
                 {canRetryFileTransfer(item.status, item.retryable !== false) && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("重试")} ${item.fileName}`} title={t("重试")} onClick={() => onRetry(item.id)}><RotateCcw size={16} /></button>}
               </div>
-              <div className={`transfer-queue-progress ${item.status}`}><span style={{ width: `${progress}%` }} /></div>
+              {(hasDeterminateProgress || hasIndeterminateProgress) && <div
+                className={`transfer-queue-progress ${item.status}${hasIndeterminateProgress ? " indeterminate" : ""}`}
+                role="progressbar"
+                aria-label={`${t(statusLabel)} ${item.fileName}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={hasDeterminateProgress ? progress : undefined}
+              ><span style={hasDeterminateProgress ? { width: `${progress}%` } : undefined} /></div>}
               <div className="transfer-queue-meta">
                 <span>{formatSize(item.transferredBytes)}{item.totalBytes === null ? "" : ` / ${formatSize(item.totalBytes)}`}</span>
                 {transferSpeed !== null && <span className="transfer-queue-rate">{t("速度")} {formatSize(transferSpeed)}/s{remainingSeconds === null ? "" : ` · ${t("剩余")} ${formatDuration(remainingSeconds)}`}</span>}

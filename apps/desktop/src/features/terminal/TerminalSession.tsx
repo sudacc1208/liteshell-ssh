@@ -420,7 +420,7 @@ export function TerminalSession({
       <button type="button" className="terminal-search-action" aria-label={t("下一个匹配项")} title={t("下一个匹配项（Enter）")} disabled={!searchQuery} onClick={() => findMatch(searchQuery, "next")}><ArrowDown size={16} /></button>
       <button type="button" className="terminal-search-close" aria-label={t("关闭搜索")} title={t("关闭搜索（Esc）")} onClick={closeSearch}><X size={16} /></button>
     </div>}
-    {message && <div className="terminal-session-message" role="status">{t(message)}</div>}
+    {message && <div className="terminal-session-message" role="status"><span>{t(message)}</span></div>}
     {!message && resizeError && <div className="terminal-session-warning" role="alert">{t(resizeError)}</div>}
   </div>;
 }

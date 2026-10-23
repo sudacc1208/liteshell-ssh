@@ -132,7 +132,7 @@ export function CommandSnippetDialog({ sessionLabel, onClose, onInsert }: Props)
           <div className="command-snippet-editor">
             <label><span>{t("快捷命令名称")}</span><input maxLength={80} value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} /></label>
             <label><span>{t("命令内容")}</span><textarea rows={7} maxLength={maximumCommandLength} spellCheck={false} value={draft.command} onChange={(event) => setDraft((current) => ({ ...current, command: event.target.value }))} /></label>
-            <p className="command-snippet-note">{t("快捷命令安全说明")}</p>
+              <p className="command-snippet-note">{t("快捷命令以纯文本保存在本机，请勿写入密码或令牌。插入前会要求确认，并且不会自动按回车。")}</p>
             {draftError && <p className="command-snippet-error" role="alert">{draftError}</p>}
             {error && <p className="command-snippet-error" role="alert">{t(error)}</p>}
             <div className="command-snippet-editor-actions">

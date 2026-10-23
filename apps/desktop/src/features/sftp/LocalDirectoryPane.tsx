@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
-import { ChevronUp, Download, RefreshCw, Search } from "lucide-react";
+import { ChevronUp, Download, FolderOpen, RefreshCw, Search } from "lucide-react";
 import { LocaleContext, useLocaleText } from "../../lib/localization";
 import { FileEntryIcon } from "./FileEntryIcon";
 import type { RemoteDirectoryEntry } from "./RemoteDirectoryPane";
@@ -170,13 +170,14 @@ export function LocalDirectoryPane({ reloadKey, selectedPaths, selectedRemoteFil
       <div className="remote-directory-table-wrap">
         {loading && <div className="remote-directory-message" role="status">{t("正在读取本地目录…")}</div>}
         {!loading && error && <div className="remote-directory-error" role="alert">{t(error)}</div>}
+        {!loading && !error && entries.length === 0 && <div className="remote-directory-empty-state remote-directory-table-empty" role="status"><FolderOpen size={28} aria-hidden="true" /><strong>{t("此目录为空")}</strong></div>}
         {!loading && !error && entries.length > 0 && visibleEntries.length === 0 && <div className="remote-directory-message">{t("没有匹配的文件")}</div>}
         {!loading && !error && visibleEntries.length > 0 && (
           <table className="remote-directory-table local-directory-table">
             <thead><tr>
               <th scope="col" aria-sort={sortColumn === "name" ? sortDirection === "asc" ? "ascending" : "descending" : "none"}><button type="button" className="remote-sort-header" onClick={() => sortBy("name")}>{t("名称")} {sortIndicator("name")}</button></th>
-              <th scope="col" aria-sort={sortColumn === "kind" ? sortDirection === "asc" ? "ascending" : "descending" : "none"}><button type="button" className="remote-sort-header" onClick={() => sortBy("kind")}>{t("类型")} {sortIndicator("kind")}</button></th>
               <th scope="col" aria-sort={sortColumn === "size" ? sortDirection === "asc" ? "ascending" : "descending" : "none"}><button type="button" className="remote-sort-header" onClick={() => sortBy("size")}>{t("大小")} {sortIndicator("size")}</button></th>
+              <th scope="col" aria-sort={sortColumn === "kind" ? sortDirection === "asc" ? "ascending" : "descending" : "none"}><button type="button" className="remote-sort-header" onClick={() => sortBy("kind")}>{t("类型")} {sortIndicator("kind")}</button></th>
               <th scope="col" aria-sort={sortColumn === "modifiedAt" ? sortDirection === "asc" ? "ascending" : "descending" : "none"}><button type="button" className="remote-sort-header" onClick={() => sortBy("modifiedAt")}>{t("修改时间")} {sortIndicator("modifiedAt")}</button></th>
             </tr></thead>
             <tbody>
@@ -187,9 +188,9 @@ export function LocalDirectoryPane({ reloadKey, selectedPaths, selectedRemoteFil
                       ? <button className="remote-directory-entry-name" onClick={() => openPath(entry.path)}><FileEntryIcon name={entry.name} kind={entry.kind} /><span>{entry.name}</span></button>
                       : <button type="button" className="remote-directory-entry-name" aria-pressed={selectedPaths.includes(entry.path)} onClick={(event) => selectFile(entry, event)}><FileEntryIcon name={entry.name} kind={entry.kind} /><span>{entry.name}</span></button>}
                   </td>
-                  <td>{t(entryKindLabel(entry.kind))}</td>
                   <td>{entry.kind === "directory" ? "—" : formatSize(entry.size)}</td>
-                      <td>{formatModifiedTime(entry.modifiedAt, locale)}</td>
+                  <td>{t(entryKindLabel(entry.kind))}</td>
+                  <td>{formatModifiedTime(entry.modifiedAt, locale)}</td>
                 </tr>
               ))}
             </tbody>

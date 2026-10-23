@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import type { TerminalSessionResult } from "./features/terminal/TerminalSession";
@@ -24,7 +24,6 @@ type ConnectionDialogInitialValues = {
   hostname: string;
   port: number;
   username: string;
-  jumpHostId: string;
   authKind: AuthKind;
 };
 type ImportedSshConnection = { alias: string; connection: Connection };
@@ -1420,14 +1419,13 @@ function App() {
     setPendingImportedSshHost(null);
   };
 
-  const startImportedSshConnection = (host: OpenSshConfigHost, jumpHostId: string | null) => {
+  const startImportedSshConnection = (host: OpenSshConfigHost) => {
     setPendingImportedSshHost(host);
     openConnectionDialog(null, {
       name: host.alias,
       hostname: host.hostname,
       port: host.port,
       username: host.username,
-      jumpHostId: jumpHostId ?? "",
       authKind: host.usesIdentityFile ? "private_key" : "password",
     });
   };
@@ -1901,6 +1899,7 @@ function App() {
   const terminalScrollbackLines = terminalScrollbackOptions.includes(terminalPreferences.scrollbackLines)
     ? terminalPreferences.scrollbackLines
     : defaultTerminalPreferences.scrollbackLines;
+  const visibleRuntimeLogEntries = runtimeLogEntries.filter((entry) => runtimeLogLevel === "all" || entry.level === runtimeLogLevel);
   const normalizedMcpAuditSearch = mcpAuditSearch.trim().toLowerCase();
   const visibleMcpAuditEvents = normalizedMcpAuditSearch
     ? mcpAuditEvents.filter((event) => [
@@ -2048,7 +2047,7 @@ function App() {
               </div></div>
               <div id="utility-content" className="utility-content" role="tabpanel" aria-labelledby={`tab-${activePane}`}>
                 <div className="file-manager-split" hidden={activePane !== "文件"}>
-                  <RemoteDirectoryPane key={`host:${selectedHost?.id ?? "none"}:session:${selectedHostConnectionKey ?? "disconnected"}`} host={selectedHost ?? null} connectionKey={selectedHostConnectionKey} sessionId={selectedHostSshSessionId} reloadKey={sftpReloadCount} selectedPaths={selectedRemoteEntries.map((entry) => entry.path)} clipboard={remoteFileClipboard} onSelectEntries={selectRemoteFiles} onClipboardChange={setRemoteFileClipboard} onUpload={(request) => enqueueFileTransfer("upload", request)} onDownload={(request) => enqueueFileTransfer("download", request)} onRemoteCopy={(request) => enqueueFileTransfer("remote_copy", request)} onHostKeyRequired={onSftpHostKeyRequired} />
+                  <RemoteDirectoryPane key={`host:${selectedHost?.id ?? "none"}:session:${selectedHostConnectionKey ?? "disconnected"}`} host={selectedHost ?? null} appTheme={applicationPreferences.theme} connectionKey={selectedHostConnectionKey} sessionId={selectedHostSshSessionId} reloadKey={sftpReloadCount} selectedPaths={selectedRemoteEntries.map((entry) => entry.path)} clipboard={remoteFileClipboard} onSelectEntries={selectRemoteFiles} onClipboardChange={setRemoteFileClipboard} onUpload={(request) => enqueueFileTransfer("upload", request)} onDownload={(request) => enqueueFileTransfer("download", request)} onRemoteCopy={(request) => enqueueFileTransfer("remote_copy", request)} onHostKeyRequired={onSftpHostKeyRequired} />
                 </div>
                 <div className="transfer-panel-wrapper" hidden={activePane !== "传输"}><TransferQueuePane items={fileTransfers} onCancel={cancelFileTransfer} onRetry={retryFileTransfer} onClearFinished={clearFinishedFileTransfers} /></div>
                 {activePane === "转发" && <ForwardPane host={selectedHost ?? null} forwards={portForwards} isTauri={isTauri()} starting={startingLocalForward} error={localForwardError} message={localForwardMessage} onStart={(request) => void startPortForward(request)} onStop={(forwardId) => void stopPortForward(forwardId)} />}
@@ -2080,9 +2079,9 @@ function App() {
                   {logView === "runtime" ? <>
                     {loadingRuntimeLogs && runtimeLogEntries.length === 0 && <p className="log-pane-state" role="status">{t("正在读取本机运行日志…")}</p>}
                     {runtimeLogError && <p className="log-pane-error" role="alert">{t(runtimeLogError)}</p>}
-                    {!loadingRuntimeLogs && !runtimeLogError && runtimeLogEntries.length === 0 && <div className="log-pane-empty"><strong>{t("还没有应用运行记录")}</strong><span>{t("LiteShell 的启动状态和桌面操作结果会显示在这里。")}</span></div>}
-                    {runtimeLogEntries.length > 0 && <div className="log-list">
-                      {runtimeLogEntries.filter((entry) => runtimeLogLevel === "all" || entry.level === runtimeLogLevel).map((entry, index) => <article className="log-row" key={`${entry.timestamp}-${entry.event}-${index}`}>
+                    {!loadingRuntimeLogs && !runtimeLogError && runtimeLogEntries.length === 0 && <div className="log-pane-empty"><Activity size={24} aria-hidden="true" /><strong>{t("还没有应用运行记录")}</strong><span>{t("LiteShell 的启动状态和桌面操作结果会显示在这里。")}</span></div>}
+                    {visibleRuntimeLogEntries.length > 0 && <div className="log-list">
+                      {visibleRuntimeLogEntries.map((entry, index) => <article className="log-row" key={`${entry.timestamp}-${entry.event}-${index}`}>
                         <div className="log-event-content">
                           <div className="log-event-heading">
                             <strong>{t(runtimeEventLabel(entry.event))}</strong>
@@ -2096,12 +2095,12 @@ function App() {
                         </div>
                       </article>)}
                     </div>}
-                    {runtimeLogEntries.length > 0 && runtimeLogLevel !== "all" && !runtimeLogEntries.some((entry) => entry.level === runtimeLogLevel) && <div className="log-pane-empty"><strong>{t("没有符合级别的记录")}</strong><span>{t("请选择其他日志级别查看。")}</span></div>}
+                    {runtimeLogEntries.length > 0 && visibleRuntimeLogEntries.length === 0 && <div className="log-pane-empty"><Search size={23} aria-hidden="true" /><strong>{t("没有符合级别的记录")}</strong><span>{t("请选择其他日志级别查看。")}</span></div>}
                   </> : <>
                     {loadingMcpAudit && mcpAuditEvents.length === 0 && <p className="log-pane-state" role="status">{t("正在读取本机审计记录…")}</p>}
                     {mcpAuditError && <p className="log-pane-error" role="alert">{t(mcpAuditError)}</p>}
-                    {!loadingMcpAudit && !mcpAuditError && mcpAuditEvents.length === 0 && <div className="log-pane-empty"><strong>{t("还没有 MCP 调用记录")}</strong><span>{t("外部客户端调用 LiteShell MCP 工具后，记录会显示在这里。")}</span></div>}
-                    {mcpAuditEvents.length > 0 && visibleMcpAuditEvents.length === 0 && <div className="log-pane-empty"><strong>{t("没有匹配的 MCP 记录")}</strong></div>}
+                    {!loadingMcpAudit && !mcpAuditError && mcpAuditEvents.length === 0 && <div className="log-pane-empty"><History size={23} aria-hidden="true" /><strong>{t("还没有 MCP 调用记录")}</strong><span>{t("外部客户端调用 LiteShell MCP 工具后，记录会显示在这里。")}</span></div>}
+                    {mcpAuditEvents.length > 0 && visibleMcpAuditEvents.length === 0 && <div className="log-pane-empty"><Search size={23} aria-hidden="true" /><strong>{t("没有匹配的 MCP 记录")}</strong><span>{t("尝试更换关键词，或清空搜索。")}</span></div>}
                     {visibleMcpAuditEvents.length > 0 && <div className="log-list">
                       {visibleMcpAuditEvents.map((event) => <article className="log-row" key={event.id}>
                         <div className="log-event-content">
@@ -2137,16 +2136,18 @@ function App() {
       </div>}
 
       {mcpApprovalError && mcpApprovalRequests.length === 0 && <div className="mcp-approval-error-banner" role="alert">{t(mcpApprovalError)}</div>}
-      <dialog ref={settingsRef} className="connection-dialog settings-dialog" aria-labelledby="settings-title" onClose={() => setSettingsOpen(false)}>
+      <dialog ref={settingsRef} className={`connection-dialog settings-dialog settings-dialog-${settingsTab}${settingsTab === "mcp" && mcpSettingsSection === "permissions" ? " settings-dialog-mcp-permissions" : ""}`} aria-labelledby="settings-title" onClose={() => setSettingsOpen(false)}>
         <div className="dialog-heading"><h2 id="settings-title">{t("设置")}</h2><button className="icon-button" aria-label={t("关闭设置")} onClick={() => setSettingsOpen(false)}><X size={17} /></button></div>
         <div className="settings-tabs"><button aria-pressed={settingsTab === "preferences"} className={settingsTab === "preferences" ? "active" : ""} onClick={() => selectSettingsTab("preferences")}>{t("工作区偏好")}</button><button aria-pressed={settingsTab === "mcp"} className={settingsTab === "mcp" ? "active" : ""} onClick={() => selectSettingsTab("mcp")}>{t("MCP 访问")}</button></div>
         {settingsTab === "preferences" ? <div className="settings-content">
+          <h3 className="settings-section-heading">{t("界面")}</h3>
           <label className="setting-row"><span>{t("应用语言")}</span><select aria-label={t("应用语言")} value={applicationPreferences.locale} disabled={!applicationPreferencesLoaded} onChange={(event) => { applicationPreferencesDirtyRef.current = true; setApplicationPreferencesError(""); setApplicationPreferences((current) => ({ ...current, locale: event.target.value as AppLocale })); }}><option value="zh_cn">{t("中文")}</option><option value="en_us">{t("英文")}</option></select></label>
           <label className="setting-row"><span>{t("应用主题")}</span><select aria-label={t("应用主题")} value={applicationPreferences.theme} disabled={!applicationPreferencesLoaded} onChange={(event) => { applicationPreferencesDirtyRef.current = true; setApplicationPreferencesError(""); setApplicationPreferences((current) => ({ ...current, theme: event.target.value as ApplicationPreferences["theme"] })); }}><option value="light">{t("浅色")}</option><option value="dark">{t("深色")}</option></select></label>
           {!applicationPreferencesLoaded && !applicationPreferencesError && <p className="dialog-note">{t("正在读取应用主题…")}</p>}
           {applicationPreferencesError && <p className="settings-error" role="alert">{t(applicationPreferencesError)}</p>}
           {!applicationPreferencesLoaded && applicationPreferencesError && <button className="secondary-button" type="button" onClick={() => { setApplicationPreferencesError(""); void loadApplicationPreferences(); }}>{t("重新读取应用主题")}</button>}
           {applicationPreferencesLoaded && applicationPreferencesError && <button className="secondary-button" type="button" onClick={() => { applicationPreferencesDirtyRef.current = true; setApplicationPreferencesError(""); setApplicationPreferences((current) => ({ ...current })); }}>{t("重试保存应用主题")}</button>}
+          <h3 className="settings-section-heading settings-section-heading-separated">{t("终端")}</h3>
           <label className="setting-row"><span>{t("终端字号")}</span><select aria-label={t("终端字号")} value={terminalPreferences.fontSize} disabled={!terminalPreferencesLoaded} onChange={(event) => { terminalPreferencesDirtyRef.current = true; setTerminalPreferencesError(""); setTerminalPreferences((current) => ({ ...current, fontSize: Number(event.target.value) })); }}>{[12,13,14,15,16].map((size) => <option key={size} value={size}>{size} px</option>)}</select></label>
           <label className="setting-row"><span>{t("终端字体")}</span><select aria-label={t("终端字体")} value={terminalPreferences.fontFamily} disabled={!terminalPreferencesLoaded} onChange={(event) => { terminalPreferencesDirtyRef.current = true; setTerminalPreferencesError(""); setTerminalPreferences((current) => ({ ...current, fontFamily: event.target.value as TerminalPreferences["fontFamily"] })); }}>{Object.entries(terminalFontFamilies).map(([value, family]) => <option key={value} value={value}>{family.label}</option>)}</select></label>
           <label className="setting-row"><span>{t("终端配色")}</span><select aria-label={t("终端配色")} value={terminalPreferences.theme} disabled={!terminalPreferencesLoaded} onChange={(event) => { terminalPreferencesDirtyRef.current = true; setTerminalPreferencesError(""); setTerminalPreferences((current) => ({ ...current, theme: event.target.value as TerminalPreferences["theme"] })); }}><option value="light">{t("浅色")}</option><option value="dark">{t("深色")}</option></select></label>
@@ -2231,11 +2232,13 @@ function App() {
               </div>
             </div>
             <p className="mcp-connection-note">{t("保存授权后，客户端启动的 MCP Server 会立即读取最新设置。")}</p>
-          </section> : <section className="mcp-permissions-settings" aria-label={t("MCP 权限管理")}>
+          </section> : <>
+          <section className="mcp-permissions-settings" aria-label={t("MCP 权限管理")}>
           <label className="setting-row mcp-global-toggle"><span className="mcp-global-label"><strong>{t("启用 MCP 访问")}</strong><small>{t("关闭后，外部客户端的所有工具调用都会被拒绝")}</small></span><input type="checkbox" checked={mcpAccessSettingsDraft.enabled} disabled={!isTauri() || loadingMcpAccessSettings || savingMcpAccessSettings || Boolean(mcpAccessSettingsError)} onChange={(event) => { setMcpAccessSettingsSaved(false); setMcpAccessSettingsDraft((current) => ({ ...current, enabled: event.target.checked })); }} /></label>
+          <p className="mcp-permission-note">{t("Level 2 文件读取范围跟随 SSH 用户权限，不需要单独配置目录。Level 3/4 写入和删除仅限写入目录；删除和任意 Shell 命令每次都需桌面审批。上传和下载暂未开放。")}</p>
           <h3 className="mcp-hosts-title">{t("已授权服务器")}</h3>
           <div className="permission-hosts">
-            {mcpAccessSettingsDraft.hosts.length === 0 ? <p className="dialog-note">{t("还没有保存的服务器连接。")}</p> : mcpAccessSettingsDraft.hosts.map((host) => <div className="mcp-host-card" key={host.hostId}>
+            {mcpAccessSettingsDraft.hosts.length === 0 ? <div className="permission-hosts-empty"><Server size={18} aria-hidden="true" /><div><strong>{t("还没有保存的服务器连接。")}</strong><span>{t("保存连接后，可在这里设置对应的 MCP 权限。")}</span></div></div> : mcpAccessSettingsDraft.hosts.map((host) => <div className="mcp-host-card" key={host.hostId}>
               <div className="mcp-host-permission">
                 <Server size={15} aria-hidden="true" />
                 <span className="mcp-host-copy"><strong>{host.name}</strong><small>{host.username}@{host.hostname}:{host.port}</small></span>
@@ -2276,13 +2279,17 @@ function App() {
             <div><strong>{t("调用审计")}</strong><span>{t("集中查看最近 50 条 MCP 工具调用记录")}</span></div>
             <button className="secondary-button" type="button" onClick={openMcpAuditLog}><History size={14} />{t("查看调用记录")}</button>
           </div>
-          <p className="mcp-permission-note">{t("Level 2 文件读取不需要逐个授权目录；Level 3/4 的写入和删除只在配置的写入目录内生效。删除和任意 Shell 命令都需要桌面逐次审批；MCP 文件上传和下载当前关闭。")}</p>
+          </section>
+          <div className="mcp-permissions-actions">
+            <div className="mcp-permissions-feedback">
           {isTauri() && loadingMcpAccessSettings && <p className="dialog-note">{t("正在读取 MCP 授权设置…")}</p>}
           {mcpAccessSettingsError && <p className="settings-error" role="alert">{t(mcpAccessSettingsError)}</p>}
           {mcpAccessSettingsSaved && <p className="settings-saved" role="status">{t("MCP 授权已保存")}</p>}
           {!isTauri() && <p className="dialog-note">{t("请在 LiteShell 桌面应用中配置 MCP 授权。")}</p>}
+            </div>
           <button className="primary-button" type="submit" disabled={!isTauri() || loadingMcpAccessSettings || savingMcpAccessSettings || Boolean(mcpAccessSettingsError)}>{savingMcpAccessSettings ? t("正在保存…") : t("保存 MCP 设置")}</button>
-          </section>}
+          </div>
+          </>}
         </form>}
       </dialog>
 
@@ -2306,17 +2313,17 @@ function App() {
       <dialog ref={hostKeyDialogRef} className="connection-dialog host-key-dialog" aria-labelledby="host-key-title" onCancel={(event) => { event.preventDefault(); rejectHostKey(); }}>
         {hostKeyPrompt && <>
           <div className="dialog-heading"><h2 id="host-key-title">{hostKeyPrompt.previousFingerprint ? t("服务器主机密钥已变更") : t("确认服务器主机密钥")}</h2><button className="icon-button" aria-label={t("关闭")} disabled={confirmingHostKey} onClick={rejectHostKey}><X size={17} /></button></div>
-          <p className="host-key-warning">{hostKeyPrompt.previousFingerprint
+          <p className={`host-key-warning${hostKeyPrompt.previousFingerprint ? " is-changed" : ""}`} role={hostKeyPrompt.previousFingerprint ? "alert" : undefined}>{hostKeyPrompt.previousFingerprint
             ? t("主机密钥变更警告").replace("{name}", hostKeyPrompt.hostName)
             : t("首次连接主机密钥警告").replace("{name}", hostKeyPrompt.hostName)}</p>
-          {hostKeyPrompt.previousFingerprint && <div className="host-key-value"><strong>{t("已保存的指纹")}</strong><code>{hostKeyPrompt.previousFingerprint}</code></div>}
-          <div className="host-key-value"><strong>{hostKeyPrompt.previousFingerprint ? t("新指纹") : t("服务器指纹")} · {hostKeyPrompt.algorithm}</strong><code>{hostKeyPrompt.fingerprint}</code></div>
+          {hostKeyPrompt.previousFingerprint && <div className="host-key-value host-key-value--previous"><strong>{t("已保存的指纹")}</strong><code>{hostKeyPrompt.previousFingerprint}</code></div>}
+          <div className={`host-key-value${hostKeyPrompt.previousFingerprint ? " host-key-value--changed" : ""}`}><strong>{hostKeyPrompt.previousFingerprint ? t("新指纹") : t("服务器指纹")} · {hostKeyPrompt.algorithm}</strong><code>{hostKeyPrompt.fingerprint}</code></div>
           <p className="dialog-note">{t("未确认前，LiteShell 不会发送登录凭据。")}{hostKeyPrompt.origin === "terminal" ? t("确认后会重新发起终端连接。") : hostKeyPrompt.origin === "monitor" ? t("确认后会重新读取系统指标。") : hostKeyPrompt.origin === "sftp" ? t("确认后会继续远程文件操作。") : t("确认后会重新启动端口转发。")}</p>
           <div className="dialog-actions"><button className="secondary-button" disabled={confirmingHostKey} onClick={rejectHostKey}>{t("拒绝连接")}</button><button className="primary-button" disabled={confirmingHostKey} onClick={() => void confirmHostKey()}>{confirmingHostKey ? t("正在保存…") : hostKeyPrompt.previousFingerprint ? t("确认并替换密钥") : t("确认主机密钥")}</button></div>
         </>}
       </dialog>
 
-      {connectionDialogOpen && <ConnectionDialog key={editingConnection?.id ?? "new"} connection={editingConnection} initialValues={connectionDialogInitialValues} connections={hosts} groups={groups} defaultConnectTimeoutSecs={connectionPreferences.defaultConnectTimeoutSecs} defaultAutoReconnect={connectionPreferences.defaultAutoReconnect} onClose={closeConnectionDialog} onSaved={onConnectionSaved} />}
+      {connectionDialogOpen && <ConnectionDialog key={editingConnection?.id ?? "new"} connection={editingConnection} initialValues={connectionDialogInitialValues} groups={groups} defaultConnectTimeoutSecs={connectionPreferences.defaultConnectTimeoutSecs} defaultAutoReconnect={connectionPreferences.defaultAutoReconnect} onClose={closeConnectionDialog} onSaved={onConnectionSaved} />}
       {movingConnection && <MoveGroupDialog key={movingConnection.id} connection={movingConnection} groups={groups} onClose={() => setMovingConnection(null)} onMove={(groupId) => moveConnectionToGroup(movingConnection, groupId)} />}
       {groupDialogOpen && <GroupDialog key={editingGroup?.id ?? "new"} group={editingGroup} onClose={() => setGroupDialogOpen(false)} onSaved={onGroupSaved} />}
       {commandSnippetDialogOpen && activeTerminal?.status === "connected" && !sessionPickerOpen && <CommandSnippetDialog
@@ -2443,7 +2450,7 @@ function Monitor({ host, cacheKey, cachedSample, reloadKey, preferences, onMetri
         : { label: t("等待采集"), state: "offline" };
   return <aside className="monitor" aria-label={t("服务器监控")}>
     <div className="monitor-heading"><strong>{t("系统监控")}</strong><span className={`state-dot ${monitorStatus.state}`} /><span className={`monitor-status-label ${monitorStatus.state}`}>{monitorStatus.label}</span></div>
-    <div className="monitor-host"><strong>{host.name}</strong><span>SSH <b>{host.username}@{host.hostname}:{host.port}</b></span></div>
+      <div className="monitor-host"><strong>{host.name}</strong><span title={`SSH ${host.username}@${host.hostname}:${host.port}`}>SSH <b>{host.username}@{host.hostname}:{host.port}</b></span></div>
     {!isTauri()
       ? <div className="monitor-offline"><Server size={26} /><span>{t("请在 LiteShell 桌面应用中查看实时监控")}</span></div>
       : <div className="monitor-content">
@@ -2559,7 +2566,7 @@ function ConnectionPicker({
   onCreateConnection: () => void;
   onImportSshConfig: () => void;
   onSshConfigImportOpenChange: (open: boolean) => void;
-  onUseImportedSshHost: (host: OpenSshConfigHost, jumpHostId: string | null) => void;
+  onUseImportedSshHost: (host: OpenSshConfigHost) => void;
   onCreateGroup: () => void;
   onManageGroup: (group: ConnectionGroup) => void;
   onToggleFavorite: (host: Connection) => void;
@@ -2590,6 +2597,10 @@ function ConnectionPicker({
         .map((group) => ({ id: group.id, name: group.name, group })),
       ...orphanGroupIds.map((id) => ({ id, name: visibleHosts.find((host) => host.groupId === id)?.groupName ?? "其他分组", group: null })),
     ];
+  const closeConnectionMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    const menu = event.currentTarget.closest("details");
+    if (menu instanceof HTMLDetailsElement) menu.open = false;
+  };
   const renderHost = (host: Connection) => <div className="quick-connect-item" key={host.id}>
     <button type="button" className="quick-connect-entry" aria-label={t("连接到 {name}").replace("{name}", host.name)} onClick={() => onConnect(host)}>
       <span className="quick-connect-icon"><Server size={17} aria-hidden="true" /></span>
@@ -2599,10 +2610,10 @@ function ConnectionPicker({
     <details className="quick-connect-menu">
       <summary aria-label={t("管理连接 {name}").replace("{name}", host.name)} title={t("连接选项")}><MoreHorizontal size={17} /></summary>
       <div className="quick-connect-menu-items">
-        <button type="button" onClick={() => onToggleFavorite(host)}><Star size={14} />{host.favorite ? t("取消收藏") : t("收藏")}</button>
-        <button type="button" onClick={() => onEditConnection(host)}><Pencil size={14} />{t("编辑连接")}</button>
-        {(groups.length > 0 || host.groupId) && <button type="button" onClick={() => onMoveConnection(host)}><Folder size={14} />{t("移动到分组")}</button>}
-        <button type="button" onClick={() => onDeleteConnection(host)}><Trash2 size={14} />{t("删除连接")}</button>
+        <button type="button" onClick={(event) => { closeConnectionMenu(event); onToggleFavorite(host); }}><Star size={14} />{host.favorite ? t("取消收藏") : t("收藏")}</button>
+        <button type="button" onClick={(event) => { closeConnectionMenu(event); onEditConnection(host); }}><Pencil size={14} />{t("编辑连接")}</button>
+        {(groups.length > 0 || host.groupId) && <button type="button" onClick={(event) => { closeConnectionMenu(event); onMoveConnection(host); }}><Folder size={14} />{t("移动到分组")}</button>}
+        <button type="button" onClick={(event) => { closeConnectionMenu(event); onDeleteConnection(host); }}><Trash2 size={14} />{t("删除连接")}</button>
       </div>
     </details>
     {actionMessage?.hostId === host.id && <p className="quick-connect-error" role="alert">{t(actionMessage.message)}</p>}
@@ -2617,19 +2628,19 @@ function ConnectionPicker({
           <button type="button" className="primary-button connection-picker-new" aria-keyshortcuts="Control+N" title={t("新建连接（Ctrl+N）")} onClick={onCreateConnection}><Plus size={16} />{t("新建连接")}</button>
         </div>
       </header>
-      <div className="connection-picker-toolbar">
-        <label className="connection-picker-search"><Search size={17} /><input ref={searchInputRef} aria-label={t("搜索服务器")} title={t("搜索服务器 (Ctrl+K)")} placeholder={t("搜索名称、地址或分组…")} value={search} onChange={(event) => onSearchChange(event.target.value)} /></label>
-        {hosts.length > 0 && <div className="connection-picker-filters" role="group" aria-label={t("筛选服务器")}>
-          <button type="button" aria-pressed={connectionFilter === "all"} className={connectionFilter === "all" ? "active" : ""} onClick={() => setConnectionFilter("all")}>{t("全部")} <span>{filteredHosts.length}</span></button>
-          <button type="button" aria-pressed={connectionFilter === "recent"} className={connectionFilter === "recent" ? "active" : ""} onClick={() => setConnectionFilter("recent")}>{t("最近")} <span>{recentHosts.length}</span></button>
-          <button type="button" aria-pressed={connectionFilter === "favorites"} className={connectionFilter === "favorites" ? "active" : ""} onClick={() => setConnectionFilter("favorites")}>{t("收藏")} <span>{favoriteCount}</span></button>
+        {(loading || hosts.length > 0 || search.trim()) && <div className="connection-picker-toolbar">
+          <label className="connection-picker-search"><Search size={17} /><input ref={searchInputRef} aria-label={t("搜索服务器")} title={t("搜索服务器 (Ctrl+K)")} placeholder={t("搜索名称、地址或分组…")} value={search} onChange={(event) => onSearchChange(event.target.value)} /></label>
+          {hosts.length > 0 && <div className="connection-picker-filters" role="group" aria-label={t("筛选服务器")}>
+            <button type="button" aria-pressed={connectionFilter === "all"} className={connectionFilter === "all" ? "active" : ""} onClick={() => setConnectionFilter("all")}>{t("全部")} <span>{filteredHosts.length}</span></button>
+            <button type="button" aria-pressed={connectionFilter === "recent"} className={connectionFilter === "recent" ? "active" : ""} onClick={() => setConnectionFilter("recent")}>{t("最近")} <span>{recentHosts.length}</span></button>
+            <button type="button" aria-pressed={connectionFilter === "favorites"} className={connectionFilter === "favorites" ? "active" : ""} onClick={() => setConnectionFilter("favorites")}>{t("收藏")} <span>{favoriteCount}</span></button>
+          </div>}
         </div>}
-      </div>
       {loading && <p className="connection-picker-message" role="status">{t("正在读取已保存的服务器…")}</p>}
       {!loading && error && <p className="connection-picker-message connection-picker-error" role="alert">{t(`连接列表读取失败：${error}`)}</p>}
-      {!loading && !error && search.trim() && visibleHosts.length === 0 && <div className="connection-picker-empty"><p>{t("没有匹配的服务器")}</p><button type="button" className="text-tool" onClick={onClearSearch}>{t("清除搜索")}</button></div>}
-      {!loading && !error && !search.trim() && connectionFilter === "all" && hosts.length === 0 && groups.length === 0 && <div className="connection-picker-empty"><p>{t("还没有服务器连接，请新建连接或导入 SSH 配置。")}</p></div>}
-      {!loading && !error && !search.trim() && connectionFilter !== "all" && visibleHosts.length === 0 && <div className="connection-picker-empty"><p>{connectionFilter === "recent" ? t("还没有最近连接的服务器") : t("还没有收藏的服务器")}</p><button type="button" className="text-tool" onClick={() => setConnectionFilter("all")}>{t("查看全部服务器")}</button></div>}
+      {!loading && !error && search.trim() && visibleHosts.length === 0 && <div className="connection-picker-empty"><Search size={23} aria-hidden="true" /><strong>{t("没有匹配的服务器")}</strong><button type="button" className="text-tool" onClick={onClearSearch}>{t("清除搜索")}</button></div>}
+      {!loading && !error && !search.trim() && connectionFilter === "all" && hosts.length === 0 && groups.length === 0 && <div className="connection-picker-empty connection-picker-empty-onboarding"><span className="connection-picker-empty-icon"><Server size={22} aria-hidden="true" /></span><strong>{t("还没有服务器连接")}</strong><p>{t("新建连接或导入 SSH 配置后，服务器会显示在这里。")}</p></div>}
+      {!loading && !error && !search.trim() && connectionFilter !== "all" && visibleHosts.length === 0 && <div className="connection-picker-empty">{connectionFilter === "recent" ? <History size={23} aria-hidden="true" /> : <Star size={23} aria-hidden="true" />}<strong>{connectionFilter === "recent" ? t("还没有最近连接的服务器") : t("还没有收藏的服务器")}</strong><button type="button" className="text-tool" onClick={() => setConnectionFilter("all")}>{t("查看全部服务器")}</button></div>}
       {!loading && !error && (pickerGroups.length > 0 || unassignedHosts.length > 0) && <div className="quick-connect-list">
         {pickerGroups.map(({ id, name, group }) => {
           const groupHosts = connectionFilter === "recent" ? visibleHosts : visibleHosts.filter((host) => host.groupId === id);
@@ -2644,7 +2655,12 @@ function ConnectionPicker({
               : groupHosts.map(renderHost)}
           </section>;
         })}
-        {unassignedHosts.map(renderHost)}
+        {unassignedHosts.length > 0 && <section className="quick-connect-section quick-connect-unassigned" key="unassigned">
+          <header className="quick-connect-section-heading">
+            <div className="quick-connect-section-title"><strong>{t("未分组")}</strong><span>{unassignedHosts.length}</span></div>
+          </header>
+          {unassignedHosts.map(renderHost)}
+        </section>}
       </div>}
       <SshConfigImportDialog
         open={sshConfigImportOpen}
@@ -2722,10 +2738,9 @@ function MoveGroupDialog({ connection, groups, onClose, onMove }: {
   </dialog>;
 }
 
-function ConnectionDialog({ connection, initialValues, connections, groups, defaultConnectTimeoutSecs, defaultAutoReconnect, onClose, onSaved }: {
+function ConnectionDialog({ connection, initialValues, groups, defaultConnectTimeoutSecs, defaultAutoReconnect, onClose, onSaved }: {
   connection: Connection | null;
   initialValues: ConnectionDialogInitialValues | null;
-  connections: Connection[];
   groups: ConnectionGroup[];
   defaultConnectTimeoutSecs: number;
   defaultAutoReconnect: boolean;
@@ -2740,7 +2755,6 @@ function ConnectionDialog({ connection, initialValues, connections, groups, defa
   const [port, setPort] = useState(String(connection?.port ?? initialValues?.port ?? 22));
   const [username, setUsername] = useState(connection?.username ?? initialValues?.username ?? '');
   const [groupId, setGroupId] = useState(connection?.groupId ?? '');
-  const [jumpHostId, setJumpHostId] = useState(connection?.jumpHostId ?? initialValues?.jumpHostId ?? '');
   const [authKind, setAuthKind] = useState<AuthKind>(connection?.authKind ?? initialValues?.authKind ?? 'password');
   const [authSecret, setAuthSecret] = useState('');
   const [passphrase, setPassphrase] = useState('');
@@ -2794,7 +2808,7 @@ function ConnectionDialog({ connection, initialValues, connections, groups, defa
     port: Number(port),
     username,
     groupId: groupId || null,
-    jumpHostId: jumpHostId || null,
+    jumpHostId: connection?.jumpHostId ?? null,
     authKind,
     authSecret: authSecret || null,
     passphrase: passphrase || null,
@@ -2927,14 +2941,13 @@ function ConnectionDialog({ connection, initialValues, connections, groups, defa
   return <dialog ref={dialogRef} className="connection-dialog connection-form-dialog" aria-labelledby="connection-dialog-title" onClose={onClose}>
     <form noValidate onSubmit={handleSubmit}>
       <div className="dialog-heading"><h2 id="connection-dialog-title">{connection ? t("编辑连接") : t("新建连接")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={onClose}><X size={17} /></button></div>
-      <div className="form-grid">
+      <div className="form-grid connection-form-grid">
         <label className="form-field"><span>{t("连接名称")}</span><input required maxLength={64} value={name} onChange={(event) => setName(event.target.value)} /></label>
         <label className="form-field"><span>{t("分组")}</span><select value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">{t("未分组")}</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
-        <label className="form-field"><span>{t("主机地址")}</span><input required maxLength={253} value={hostname} onChange={(event) => { setHostname(event.target.value); setPendingTestHostKey(null); setConnectionTestMessage(null); }} autoCapitalize="none" /></label>
-        <label className="form-field"><span>{t("端口")}</span><input required type="text" inputMode="numeric" maxLength={5} value={port} onChange={(event) => { setPort(event.target.value); setPendingTestHostKey(null); setConnectionTestMessage(null); }} /></label>
+        <label className="form-field connection-host-field"><span>{t("主机地址")}</span><input required maxLength={253} value={hostname} onChange={(event) => { setHostname(event.target.value); setPendingTestHostKey(null); setConnectionTestMessage(null); }} autoCapitalize="none" /></label>
+        <label className="form-field connection-port-field"><span>{t("端口")}</span><input required type="text" inputMode="numeric" maxLength={5} value={port} onChange={(event) => { setPort(event.target.value); setPendingTestHostKey(null); setConnectionTestMessage(null); }} /></label>
         <label className="form-field"><span>{t("用户名")}</span><input required maxLength={255} value={username} onChange={(event) => setUsername(event.target.value)} autoCapitalize="none" /></label>
         <label className="form-field"><span>{t("认证方式")}</span><select value={authKind} onChange={(event) => { setAuthKind(event.target.value as AuthKind); setAuthSecret(''); setPassphrase(''); }}><option value="password">{t("密码")}</option><option value="private_key">{t("SSH 私钥")}</option></select></label>
-        <label className="form-field"><span>{t("跳板机")}</span><select value={jumpHostId} onChange={(event) => { setJumpHostId(event.target.value); setPendingTestHostKey(null); setConnectionTestMessage(null); }}><option value="">{t("直连")}</option>{connections.filter((item) => item.id !== connection?.id).map((item) => <option key={item.id} value={item.id}>{item.name} · {item.hostname}:{item.port}</option>)}</select></label>
       </div>
       {authKind === 'password' ? <label className="form-field"><span>{t("密码")}{connection ? t("（留空表示不更改）") : ''}</span><input type="password" autoComplete="new-password" value={authSecret} onChange={(event) => setAuthSecret(event.target.value)} required={!connection || needsSecret} /></label> : <>
         <label className="form-field"><span>{t("OpenSSH 私钥文件")}{connection ? t("（留空表示不更改）") : ''}</span><input key={authKind} ref={fileInputRef} type="file" accept=".pem,.key,id_rsa,id_ed25519,id_ecdsa" onChange={(event) => void choosePrivateKey(event)} required={!connection || needsSecret} /><small className="field-status">{authSecret ? t("已读取私钥文件，保存后内容只写入 Windows 凭据管理器") : connection ? t("不读取或显示已保存的私钥") : t("支持常见 OpenSSH 私钥格式")}</small></label>
@@ -2961,7 +2974,7 @@ function ConnectionDialog({ connection, initialValues, connections, groups, defa
         {!connection && <button type="button" className="secondary-button" disabled={Boolean(testBlockReason) || testingConnection || saving} title={t(testBlockReason || '使用当前表单信息测试 SSH 登录')} onClick={() => void testDraftConnection()}>{testingConnection ? t("正在测试…") : t("测试连接")}</button>}
         <span className="statusbar-spacer" />
         <button type="button" className="secondary-button" onClick={onClose}>{t("取消")}</button>
-        <button type="submit" className="primary-button" disabled={saving || testingConnection}>{saving ? t("正在保存…") : connection ? t("保存更改") : t("保存连接")}</button>
+        <button type="submit" className="primary-button" disabled={!isTauri() || saving || testingConnection}>{saving ? t("正在保存…") : connection ? t("保存更改") : t("保存连接")}</button>
       </div>
     </form>
   </dialog>;
@@ -2974,7 +2987,7 @@ function GroupDialog({ group, onClose, onSaved }: {
 }) {
   const t = useLocaleText();
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const [name, setName] = useState('');
+  const [name, setName] = useState(group?.name ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 

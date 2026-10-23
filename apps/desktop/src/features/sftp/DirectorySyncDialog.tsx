@@ -309,7 +309,7 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
           </div>
         </div>
 
-        <p className="directory-sync-note">{t("比较说明")}</p>
+        <p className="directory-sync-note">{t("按相对路径比较文件名、大小和修改时间；不读取文件内容，同步也不会删除文件。")}</p>
         {message && !busy && <div className="directory-sync-message" role="status">{t(message)}</div>}
         {error && <div className="directory-sync-error" role="alert">{t(error)}</div>}
         {busy && <div className="directory-sync-progress" role="status">
@@ -342,9 +342,9 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
                   return <tr key={row.relativePath}>
                     <td><input type="checkbox" aria-label={`${t("选择")} ${row.relativePath}`} disabled={!selectable || busy} checked={checkedPaths.has(row.relativePath)} onChange={() => togglePath(row.relativePath)} /></td>
                     <td className="directory-sync-relative-path" title={row.relativePath}>{row.relativePath}</td>
-                    <td>{formatEntrySummary(row.local)}</td>
-                    <td>{formatEntrySummary(row.remote)}</td>
-                    <td><span className={`directory-sync-status directory-sync-status--${row.status}`}>{t(statusLabel(row.status))}</span>{row.detail && <span className="directory-sync-detail">{t(row.detail)}</span>}</td>
+                    <td>{t(formatEntrySummary(row.local))}</td>
+                    <td>{t(formatEntrySummary(row.remote))}</td>
+                    <td className="directory-sync-status-cell"><span className={`directory-sync-status directory-sync-status--${row.status}`}>{t(statusLabel(row.status))}</span>{row.detail && <span className="directory-sync-detail">{t(row.detail)}</span>}</td>
                   </tr>;
                 })}
                 {rows.length === 0 && <tr><td colSpan={5} className="directory-sync-empty">{t("两个目录没有文件")}</td></tr>}
@@ -354,7 +354,7 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
         </>}
 
         <footer className="directory-sync-footer">
-          <span>{rows ? t("已选择") + ` ${selectedCount}` : t("选择文件夹后开始比较")}</span>
+          {!rows && <span>{t("选择文件夹后开始比较")}</span>}
           <div>
             <button type="button" className="remote-directory-button" disabled={busy} onClick={onClose}>{t("关闭")}</button>
             {!uploadOnly && directionOnly !== "upload" && <button type="button" className="remote-directory-button directory-sync-download" disabled={busy || downloadRows.length === 0} onClick={() => void sync("download")}>

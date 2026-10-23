@@ -105,6 +105,7 @@ async function languageForFile(fileName: string): Promise<Extension[]> {
       const { standardSQL } = await import("@codemirror/legacy-modes/mode/sql");
       return [StreamLanguage.define(standardSQL)];
     }
+    case "html":
     case "xml":
     case "svg": {
       const { xml } = await import("@codemirror/legacy-modes/mode/xml");

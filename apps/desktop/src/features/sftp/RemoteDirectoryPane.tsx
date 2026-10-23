@@ -1,15 +1,17 @@
-import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { confirm as confirmDialog, open } from "@tauri-apps/plugin-dialog";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Bookmark, ChevronUp, ClipboardPaste, Copy, Download, Eye, FolderOpen, FolderPlus, Pencil, RefreshCw, Save, Scissors, Search, Trash2, Upload, X } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Bookmark, ChevronUp, ClipboardPaste, Copy, Download, Eye, FolderOpen, FolderPlus, Pencil, RefreshCw, Scissors, Search, Trash2, Upload, X } from "lucide-react";
 import { LocaleContext, useLocaleText } from "../../lib/localization";
 import { FileEntryIcon } from "./FileEntryIcon";
 import { RemoteDirectoryTree } from "./RemoteDirectoryTree";
 import { DirectorySyncDialog } from "./DirectorySyncDialog";
+import { buildRemoteTextFilePreviewUrl } from "./remoteTextFilePreviewUrl";
+import type { RemoteTextFilePreviewRequest } from "./RemoteTextFileWindow";
 import { isWindowsCompatibleRelativePath, type LocalDirectoryEntry, type SyncDirection } from "./directorySync";
-
-const RemoteCodeEditor = lazy(() => import("./RemoteCodeEditor"));
 
 export type RemoteEntryKind = "directory" | "file" | "symlink" | "other";
 export type RemoteDirectoryEntry = {
@@ -49,6 +51,7 @@ export type RemoteFileClipboard = {
 };
 type Props = {
   host: RemoteHost | null;
+  appTheme: "light" | "dark";
   connectionKey: string | null;
   sessionId: string | null;
   reloadKey: number;
@@ -64,17 +67,6 @@ type Props = {
 type RemoteFileContextMenu =
   | { kind: "entry"; entry: RemoteDirectoryEntry; x: number; y: number }
   | { kind: "directory"; x: number; y: number };
-type RemoteTextEditorState = {
-  entry: RemoteDirectoryEntry;
-  content: string;
-  originalContents: string;
-  isLoading: boolean;
-  loadFailed: boolean;
-  isEditing: boolean;
-  isSaving: boolean;
-  error: string;
-};
-const maxRemoteTextFileBytes = 1024 * 1024;
 const remoteDirectoryPageSize = 500;
 const remoteDirectoryRowHeight = 35;
 const remoteDirectoryVirtualizationThreshold = 250;
@@ -82,7 +74,7 @@ const savedRemotePathsStorageKey = "termarc.sftp.saved-paths.v1";
 const maximumSavedRemotePathsPerHost = 30;
 const maximumSavedRemotePathsTotal = 500;
 
-export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey, selectedPaths, clipboard, onSelectEntries, onClipboardChange, onUpload, onDownload, onRemoteCopy, onHostKeyRequired }: Props) {
+export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, reloadKey, selectedPaths, clipboard, onSelectEntries, onClipboardChange, onUpload, onDownload, onRemoteCopy, onHostKeyRequired }: Props) {
   const t = useLocaleText();
   const locale = useContext(LocaleContext);
   const [requestedPath, setRequestedPath] = useState(".");
@@ -93,7 +85,6 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
   const [pageLoading, setPageLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [fileContextMenu, setFileContextMenu] = useState<RemoteFileContextMenu | null>(null);
-  const [textEditor, setTextEditor] = useState<RemoteTextEditorState | null>(null);
   const [directorySyncOpen, setDirectorySyncOpen] = useState(false);
   const [directorySyncInitialItems, setDirectorySyncInitialItems] = useState<LocalDirectoryEntry[] | null>(null);
   const [directorySyncInitialRoot, setDirectorySyncInitialRoot] = useState<string | null>(null);
@@ -111,11 +102,10 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
   const [savedRemotePathsError, setSavedRemotePathsError] = useState("");
   const [cachedDirectoryKey, setCachedDirectoryKey] = useState("");
   const navigationHistoryRef = useRef<RemoteNavigationHistory>({ paths: ["."], index: 0 });
-  const [navigationHistory, setNavigationHistory] = useState(navigationHistoryRef.current);
+  const [navigationHistory, setNavigationHistory] = useState<RemoteNavigationHistory>(() => ({ paths: ["."], index: 0 }));
   const fileContextMenuRef = useRef<HTMLDivElement>(null);
   const tableScrollRef = useRef<HTMLDivElement>(null);
   const tableScrollFrameRef = useRef(0);
-  const textEditorRequestRef = useRef(0);
   const tableRegionRef = useRef<HTMLDivElement>(null);
   const uploadDroppedFilesRef = useRef<(paths: string[]) => void>(() => {});
   const uploadDropBusyRef = useRef(false);
@@ -125,11 +115,30 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
   const directoryCacheRef = useRef(new Map<string, CachedRemoteDirectory>());
   const loadingMoreRef = useRef(false);
   const hostId = host?.id;
+
+  useEffect(() => {
+    if (!hostId || !isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<{ connectionId: string }>("remote-file-preview-saved", (event) => {
+      if (event.payload.connectionId === hostId) setRefreshVersion((version) => version + 1);
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlisten = cleanup;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [hostId]);
+
   const connected = Boolean(connectionKey && sessionId);
   const remoteClipboard = clipboard?.connectionId === hostId ? clipboard : null;
   const requestKey = JSON.stringify([hostId, connectionKey, requestedPath, reloadKey, refreshVersion]);
   const currentRequestKeyRef = useRef(requestKey);
-  currentRequestKeyRef.current = requestKey;
+  useLayoutEffect(() => {
+    currentRequestKeyRef.current = requestKey;
+  }, [requestKey]);
   const currentDirectoryCacheKey = hostId && sessionId
     ? remoteDirectoryCacheKey(hostId, sessionId, requestedPath)
     : "";
@@ -137,13 +146,14 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
   const [tableScrollTop, setTableScrollTop] = useState(0);
   const [tableViewportHeight, setTableViewportHeight] = useState(0);
   const loading = Boolean(connected && hostId && isTauri() && cachedDirectoryKey !== currentDirectoryCacheKey && completedRequestKey !== requestKey);
+  const canShowFileDropTarget = Boolean(connected && currentPath && !loading && !operationLoading && !directorySyncOpen && isTauri());
+  const isFileDropTargetActive = fileDropTarget && canShowFileDropTarget;
   const selectedEntries = selectedPaths
     .map((path) => entries.find((entry) => entry.path === path))
     .filter((entry): entry is RemoteDirectoryEntry => Boolean(entry));
   const selectedEntry = selectedPaths.length === 1 ? entries.find((entry) => entry.path === selectedPaths[0]) ?? null : null;
   const hostSavedRemotePaths = savedRemotePaths.filter((item) => item.connectionId === hostId);
   const currentRemotePathIsSaved = hostSavedRemotePaths.some((item) => item.path === currentPath);
-
   const filesForClipboard = (entry?: RemoteDirectoryEntry) => {
     if (entry && !selectedEntries.some((selected) => selected.path === entry.path)) {
       return entry.kind === "file" ? [entry] : [];
@@ -206,7 +216,6 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
   useEffect(() => {
     const element = tableScrollRef.current;
     if (element) element.scrollTop = 0;
-    setTableScrollTop(0);
   }, [refreshVersion, requestedPath, search, sortColumn, sortDirection]);
 
   const visibleEntries = useMemo(() => entries
@@ -463,7 +472,7 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
     event.preventDefault();
     event.stopPropagation();
     if (!selectedPaths.includes(entry.path)) onSelectEntries([entry]);
-    const menuWidth = 192;
+    const menuWidth = 220;
     const menuItemCount = entry.kind === "file"
       ? 7
       : entry.kind === "directory" ? 5 + Number(Boolean(remoteClipboard)) : entry.kind === "symlink" ? 3 : 2;
@@ -494,8 +503,8 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
       setFileContextMenu(null);
       return;
     }
-    const menuWidth = 192;
-    const menuHeight = 42;
+    const menuWidth = 220;
+    const menuHeight = 44;
     setFileContextMenu({
       kind: "directory",
       x: Math.min(event.clientX, Math.max(8, window.innerWidth - menuWidth - 8)),
@@ -587,13 +596,12 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
     if (!selection) return null;
     return Array.isArray(selection) ? selection : [selection];
   });
-  uploadDroppedFilesRef.current = (paths) => { void inspectDroppedPaths(paths); };
+  useEffect(() => {
+    uploadDroppedFilesRef.current = (paths) => { void inspectDroppedPaths(paths); };
+  });
 
   useEffect(() => {
-    if (!connected || !currentPath || loading || operationLoading || directorySyncOpen || !isTauri()) {
-      setFileDropTarget(false);
-      return;
-    }
+    if (!canShowFileDropTarget) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void getCurrentWebview().onDragDropEvent((event) => {
@@ -620,9 +628,8 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
     return () => {
       disposed = true;
       unlisten?.();
-      setFileDropTarget(false);
     };
-  }, [connected, currentPath, directorySyncOpen, loading, operationLoading, t]);
+  }, [canShowFileDropTarget, t]);
 
   const downloadSelectedRemoteFiles = async () => {
     const files = selectedEntries.filter((entry) => entry.kind === "file");
@@ -963,113 +970,33 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
     openPath(separator <= 0 ? "/" : currentPath.slice(0, separator));
   };
 
-  const openTextFile = async (entry: RemoteDirectoryEntry) => {
+  const openTextFile = (entry: RemoteDirectoryEntry) => {
     if (!hostId || !sessionId || entry.kind !== "file") return;
     setFileContextMenu(null);
-    const requestId = ++textEditorRequestRef.current;
-    if (entry.size !== null && entry.size > maxRemoteTextFileBytes) {
-      setTextEditor({
-        entry,
-        content: "",
-        originalContents: "",
-        isLoading: false,
-        loadFailed: true,
-        isEditing: false,
-        isSaving: false,
-        error: "文本预览最多支持 1 MiB 的文件",
-      });
-      return;
-    }
-    setTextEditor({
-      entry,
-      content: "",
-      originalContents: "",
-      isLoading: true,
-      loadFailed: false,
-      isEditing: false,
-      isSaving: false,
-      error: "",
-    });
+    const request: RemoteTextFilePreviewRequest = {
+      connectionId: hostId,
+      sessionId,
+      entry: { name: entry.name, path: entry.path, kind: "file", size: entry.size },
+      locale,
+      theme: appTheme,
+    };
+    const previewUrl = buildRemoteTextFilePreviewUrl(request);
     try {
-      const content = await invoke<string>("read_remote_text_file", {
-        id: hostId,
-        path: entry.path,
-        sessionId,
+      const previewWindow = new WebviewWindow(`file-preview-${crypto.randomUUID().replaceAll("-", "")}`, {
+        url: previewUrl,
+        title: `${entry.name} - LiteShell`,
+        width: 1120,
+        height: 780,
+        minWidth: 640,
+        minHeight: 420,
+        center: true,
+        resizable: true,
+        minimizable: true,
+        maximizable: true,
       });
-      if (requestId !== textEditorRequestRef.current) return;
-      setTextEditor({
-        entry,
-        content,
-        originalContents: content,
-        isLoading: false,
-        loadFailed: false,
-        isEditing: false,
-        isSaving: false,
-        error: "",
-      });
-    } catch (reason) {
-      if (requestId !== textEditorRequestRef.current) return;
-      setTextEditor((current) => current ? {
-        ...current,
-        isLoading: false,
-        loadFailed: true,
-        error: `无法预览文件：${String(reason)}`,
-      } : current);
-    }
-  };
-
-  const closeTextEditor = async () => {
-    if (!textEditor || textEditor.isSaving) return;
-    if (textEditor.isEditing && textEditor.content !== textEditor.originalContents) {
-      try {
-        if (!(await confirmDialog(t("修改尚未保存，确定关闭吗？"), { title: t("关闭文件"), kind: "warning" }))) return;
-      } catch (reason) {
-        setTextEditor((current) => current ? { ...current, error: `无法打开确认框：${String(reason)}` } : current);
-        return;
-      }
-    }
-    textEditorRequestRef.current += 1;
-    setTextEditor(null);
-  };
-
-  const saveTextFile = async () => {
-    if (!textEditor || !hostId || !sessionId || !textEditor.isEditing || textEditor.isSaving) return;
-    if (new TextEncoder().encode(textEditor.content).length > maxRemoteTextFileBytes) {
-      setTextEditor((current) => current ? { ...current, error: "文本编辑最多支持 1 MiB 的文件" } : current);
-      return;
-    }
-    let approved: boolean;
-    try {
-      approved = await confirmDialog(`${t("确认覆盖远程文件吗？")}\n${textEditor.entry.path}`, { title: t("确认覆盖"), kind: "warning" });
-    } catch (reason) {
-      setTextEditor((current) => current ? { ...current, error: `无法确认文件覆盖：${String(reason)}` } : current);
-      return;
-    }
-    if (!approved) return;
-    const { entry, content, originalContents } = textEditor;
-    setTextEditor((current) => current ? { ...current, isSaving: true, error: "" } : current);
-    try {
-      await invoke("write_remote_text_file", {
-        id: hostId,
-        path: entry.path,
-        expectedContents: originalContents,
-        contents: content,
-        sessionId,
-      });
-      setTextEditor((current) => current ? {
-        ...current,
-        originalContents: content,
-        isEditing: false,
-        isSaving: false,
-        error: "",
-      } : current);
-      setRefreshVersion((version) => version + 1);
-    } catch (reason) {
-      setTextEditor((current) => current ? {
-        ...current,
-        isSaving: false,
-        error: `保存失败：${String(reason)}`,
-      } : current);
+      void previewWindow.once("tauri://error", () => setOperationMessage("无法打开文件预览窗口"));
+    } catch {
+      setOperationMessage("无法打开文件预览窗口");
     }
   };
 
@@ -1077,12 +1004,14 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
     return null;
   }
 
-  if (!host) {
-    return null;
-  }
-
-  if (!connected) {
-    return null;
+  if (!host || !connected) {
+    return (
+      <div className="remote-directory-empty-state" role="status">
+        <FolderOpen size={28} aria-hidden="true" />
+        <strong>{t(host ? "服务器尚未连接" : "尚未选择服务器")}</strong>
+        <p>{t(host ? "连接或重新连接后即可浏览远程目录。" : "选择并连接服务器后即可浏览远程目录。")}</p>
+      </div>
+    );
   }
 
   return (
@@ -1127,7 +1056,7 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
         <RemoteDirectoryTree hostId={host.id} sessionId={sessionId ?? ""} currentPath={currentPath} reloadKey={reloadKey + refreshVersion} onOpenPath={openPath} onHostKeyRequired={onHostKeyRequired} />
         <div
           ref={tableRegionRef}
-          className={`remote-directory-table-region${fileDropTarget ? " is-file-drop-target" : ""}`}
+          className={`remote-directory-table-region${isFileDropTargetActive ? " is-file-drop-target" : ""}`}
           tabIndex={0}
           aria-label={t("远程文件列表")}
           aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Backspace F5 F2 Delete Control+L Control+F Control+C Control+X Control+V"
@@ -1178,7 +1107,7 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
             }
           }}
         >
-          {fileDropTarget && <div className="remote-directory-drop-overlay" role="status" aria-live="polite">
+          {isFileDropTargetActive && <div className="remote-directory-drop-overlay" role="status" aria-live="polite">
             <Upload size={24} aria-hidden="true" />
             <strong>{t("松开以上传到当前目录")}</strong>
             <span>{t("支持多个文件和文件夹")}</span>
@@ -1200,6 +1129,7 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
             {operationLoading && !operationMessage && <div className="remote-operation-message" role="status">{t("正在执行文件操作…")}</div>}
             {loading && <div className="remote-directory-message" role="status">{t("正在读取")} {requestedPath} …</div>}
             {!loading && error && <div className="remote-directory-error" role="alert">{t(error)}</div>}
+            {!loading && !error && nextOffset === null && entries.length === 0 && <div className="remote-directory-empty-state remote-directory-table-empty" role="status"><FolderOpen size={28} aria-hidden="true" /><strong>{t("此目录为空")}</strong></div>}
             {!loading && !error && nextOffset === null && entries.length > 0 && visibleEntries.length === 0 && <div className="remote-directory-message">{t("没有匹配的文件")}</div>}
             {!loading && !error && visibleEntries.length > 0 && (
               <table className="remote-directory-table">
@@ -1253,56 +1183,6 @@ export function RemoteDirectoryPane({ host, connectionKey, sessionId, reloadKey,
         {fileContextMenu.kind === "entry" && fileContextMenu.entry.kind !== "other" && <button type="button" role="menuitem" title={t("重命名（F2）")} aria-keyshortcuts="F2" disabled={loading || operationLoading || !selectedEntry || selectedEntry.kind === "other"} onClick={() => { setFileContextMenu(null); renameSelectedEntry(); }}><Pencil size={15} aria-hidden="true" />{t("重命名")}</button>}
         {fileContextMenu.kind === "entry" && fileContextMenu.entry.kind !== "other" && <button type="button" role="menuitem" title={t("删除所选项目（Delete）")} aria-keyshortcuts="Delete" disabled={loading || operationLoading || selectedEntries.length === 0 || selectedEntries.some((entry) => entry.kind === "other")} onClick={() => { setFileContextMenu(null); void deleteSelectedEntries(); }}><Trash2 size={15} aria-hidden="true" />{t("删除")}</button>}
         {fileContextMenu.kind === "entry" && fileContextMenu.entry.kind === "other" && <span className="remote-file-context-menu-note" role="menuitem" aria-disabled="true">{t("此文件类型暂不支持操作")}</span>}
-      </div>}
-      {textEditor && <div className="remote-text-editor-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeTextEditor(); }}>
-        <section className="remote-text-editor" role="dialog" aria-modal="true" aria-labelledby="remote-text-editor-title" onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            void closeTextEditor();
-            return;
-          }
-          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-            event.preventDefault();
-            event.stopPropagation();
-            if (textEditor.isEditing && !textEditor.isSaving && textEditor.content !== textEditor.originalContents) {
-              void saveTextFile();
-            }
-          }
-        }}>
-          <header className="remote-text-editor-header">
-            <div><strong id="remote-text-editor-title">{textEditor.entry.name}</strong><span>{textEditor.entry.path}</span></div>
-            <button type="button" className="icon-button" aria-label={t("关闭预览")} disabled={textEditor.isSaving} onClick={closeTextEditor}><X size={16} /></button>
-          </header>
-          {textEditor.isLoading
-            ? <div className="remote-text-editor-message" role="status">{t("正在读取文件…")}</div>
-            : <>
-                {textEditor.loadFailed
-                  ? <div className="remote-text-editor-error" role="alert">{t(textEditor.error)}</div>
-                  : <>
-                      {textEditor.error && <div className="remote-text-editor-error" role="alert">{t(textEditor.error)}</div>}
-                      <Suspense fallback={<div className="remote-text-editor-message" role="status">{t("正在加载编辑器…")}</div>}>
-                        <RemoteCodeEditor
-                          fileName={textEditor.entry.name}
-                          value={textEditor.content}
-                          readOnly={!textEditor.isEditing || textEditor.isSaving}
-                          onChange={(value) => setTextEditor((current) => current ? { ...current, content: value, error: "" } : current)}
-                        />
-                      </Suspense>
-                    </>}
-                <footer className="remote-text-editor-footer">
-                  <span>{textEditor.isEditing ? textEditor.content === textEditor.originalContents ? t("编辑中") : t("有未保存修改") : textEditor.loadFailed ? "" : t("预览模式")}</span>
-                  <div>
-                    {!textEditor.loadFailed && (textEditor.isEditing
-                      ? <>
-                          <button type="button" className="remote-directory-button" disabled={textEditor.isSaving} onClick={() => setTextEditor((current) => current ? { ...current, content: current.originalContents, isEditing: false, error: "" } : current)}>{t("取消编辑")}</button>
-                          <button type="button" className="remote-directory-button remote-text-editor-save" title={t("保存（Ctrl+S）")} aria-keyshortcuts="Control+S Meta+S" disabled={textEditor.isSaving || textEditor.content === textEditor.originalContents} onClick={() => void saveTextFile()}><Save size={15} />{textEditor.isSaving ? t("保存中…") : t("保存")}</button>
-                        </>
-                      : <button type="button" className="remote-directory-button" onClick={() => setTextEditor((current) => current ? { ...current, isEditing: true } : current)}><Pencil size={15} />{t("编辑")}</button>)}
-                    <button type="button" className="remote-directory-button" disabled={textEditor.isSaving} onClick={closeTextEditor}>{t("关闭")}</button>
-                  </div>
-                </footer>
-              </>}
-        </section>
       </div>}
       {directorySyncOpen && hostId && sessionId && (directorySyncRemotePath || currentPath) && <DirectorySyncDialog
         host={host}

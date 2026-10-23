@@ -17,8 +17,8 @@ use termarc_core::{
         ApplicationPreferences, Connection, ConnectionDraft, ConnectionGroup,
         ConnectionPreferences, ConnectionTestResult, McpAccessSettings, McpApprovalRequest,
         McpAuditEvent, MonitorHistoryPoint, MonitorPreferences, PortForwardInfo,
-        RemoteDirectoryResult, RemoteFileOperationResult, ServerMetricsResult, TerminalPreferences,
-        WorkspaceLayoutPreferences,
+        RemoteDirectoryResult, RemoteFileOperationResult, RemoteTextFilePreviewPage,
+        ServerMetricsResult, TerminalPreferences, WorkspaceLayoutPreferences,
     },
 };
 use termarc_ssh::TerminalOutputEvent;
@@ -369,6 +369,21 @@ async fn read_remote_text_file(
     logged_command_result(
         "read_remote_text_file",
         core.read_remote_text_file_for_terminal(&id, &path, &session_id)
+            .await,
+    )
+}
+
+#[tauri::command]
+async fn read_remote_text_file_preview_page(
+    core: State<'_, AppCore>,
+    id: String,
+    path: String,
+    session_id: String,
+    page_number: u64,
+) -> Result<RemoteTextFilePreviewPage, String> {
+    logged_command_result(
+        "read_remote_text_file_preview_page",
+        core.read_remote_text_file_preview_page_for_terminal(&id, &path, &session_id, page_number)
             .await,
     )
 }
@@ -930,7 +945,7 @@ fn inspect_local_path_entry(path: PathBuf) -> Result<LocalDirectoryEntry, String
         name,
         path: path.to_string_lossy().into_owned(),
         kind,
-        size: (kind == "file").then(|| metadata.len()),
+        size: (kind == "file").then_some(metadata.len()),
         modified_at,
     })
 }
@@ -1330,6 +1345,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             confirm_host_key,
             list_remote_directory,
             read_remote_text_file,
+            read_remote_text_file_preview_page,
             write_remote_text_file,
             get_server_metrics,
             get_monitor_history,

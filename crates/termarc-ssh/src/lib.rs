@@ -473,11 +473,23 @@ pub struct SftpTextFilePage {
     pub next_offset: Option<u64>,
 }
 
+/// 桌面端远程文本预览的一页内容
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SftpTextFilePreviewPage {
+    pub content: String,
+    pub file_size: u64,
+    pub page_number: u64,
+    pub page_count: u64,
+}
+
 /// MCP 新建文本文件允许的最大字节数
 pub const MCP_FILE_WRITE_MAX_BYTES: usize = 64 * 1024;
 
 /// 桌面远程文本预览和编辑允许的最大文件字节数
 pub const REMOTE_TEXT_FILE_MAX_BYTES: usize = 1024 * 1024;
+
+/// 为跨页 UTF-8 字符预留最多 3 字节的边界回退
+const REMOTE_TEXT_PREVIEW_PAGE_STRIDE: usize = REMOTE_TEXT_FILE_MAX_BYTES - 3;
 
 /// MCP 单次读取的文本页最多返回的字节数
 pub const MAX_MCP_TEXT_FILE_PAGE_BYTES: usize = 64 * 1024;
@@ -1438,6 +1450,162 @@ pub async fn read_remote_text_file_page_on_session(
         Ok(result) => result,
         Err(_) => bail!("远程文件读取超时（{} 秒）", timeout_duration.as_secs()),
     }
+}
+
+/// 在已验证的 SFTP 会话中按页码读取远程 UTF-8 文本
+pub async fn read_remote_text_file_preview_page_on_session(
+    sftp: &SftpSession,
+    path: &str,
+    page_number: u64,
+    timeout_duration: Duration,
+) -> Result<SftpTextFilePreviewPage> {
+    validate_remote_path(path).map_err(anyhow::Error::msg)?;
+
+    let operation = async {
+        let (parent, name) = canonical_remote_target(sftp, path).await?;
+        let target = join_remote_path(&parent, &name);
+        let metadata = remote_entry_metadata(sftp, &target)
+            .await?
+            .context("远程文件不存在")?;
+        if metadata.file_type() != SftpFileType::File {
+            bail!("只支持读取普通文件");
+        }
+        let file_size = metadata
+            .size
+            .context("无法获取远程文件大小，无法分页预览")?;
+        let (nominal_start, nominal_end, page_count) =
+            remote_text_preview_page_bounds(file_size, page_number)?;
+        let start =
+            align_remote_text_page_boundary(sftp, &target, nominal_start, file_size).await?;
+        let end = if nominal_end == file_size {
+            file_size
+        } else {
+            align_remote_text_page_boundary(sftp, &target, nominal_end, file_size).await?
+        };
+        if end < start {
+            bail!("远程文件在分页读取期间发生变化");
+        }
+        let content =
+            read_remote_text_file_range_on_session(sftp, &target, start, end - start).await?;
+
+        Ok::<_, anyhow::Error>(SftpTextFilePreviewPage {
+            content,
+            file_size,
+            page_number,
+            page_count,
+        })
+    };
+
+    match tokio::time::timeout(timeout_duration, operation).await {
+        Ok(result) => result,
+        Err(_) => bail!("远程文件读取超时（{} 秒）", timeout_duration.as_secs()),
+    }
+}
+
+fn remote_text_preview_page_bounds(file_size: u64, page_number: u64) -> Result<(u64, u64, u64)> {
+    let page_size = if file_size <= REMOTE_TEXT_FILE_MAX_BYTES as u64 {
+        REMOTE_TEXT_FILE_MAX_BYTES as u64
+    } else {
+        REMOTE_TEXT_PREVIEW_PAGE_STRIDE as u64
+    };
+    let page_count = if file_size == 0 {
+        1
+    } else {
+        let full_pages = file_size / page_size;
+        full_pages
+            + if file_size.is_multiple_of(page_size) {
+                0
+            } else {
+                1
+            }
+    };
+    if page_number == 0 || page_number > page_count {
+        bail!("页码超出文件范围");
+    }
+
+    let start = (page_number - 1)
+        .checked_mul(page_size)
+        .context("文本页码超出支持范围")?;
+    let end = start.saturating_add(page_size).min(file_size);
+    Ok((start, end, page_count))
+}
+
+fn align_utf8_boundary_before(bytes: &[u8], offset: usize) -> usize {
+    let mut boundary = offset.min(bytes.len());
+    while boundary > 0 && boundary < bytes.len() && bytes[boundary] & 0b1100_0000 == 0b1000_0000 {
+        boundary -= 1;
+    }
+    boundary
+}
+
+async fn align_remote_text_page_boundary(
+    sftp: &SftpSession,
+    path: &str,
+    offset: u64,
+    file_size: u64,
+) -> Result<u64> {
+    if offset == 0 || offset >= file_size {
+        return Ok(offset);
+    }
+
+    let probe_start = offset.saturating_sub(3);
+    let probe_length = usize::try_from(offset - probe_start + 1).context("无法计算文本分页边界")?;
+    let mut remote_file = sftp.open(path).await.context("无法打开远程文件")?;
+    remote_file
+        .seek(SeekFrom::Start(probe_start))
+        .await
+        .context("无法定位文本分页边界")?;
+    let mut bytes = Vec::with_capacity(probe_length);
+    let read_result = (&mut remote_file)
+        .take(probe_length as u64)
+        .read_to_end(&mut bytes)
+        .await;
+    let close_result = remote_file.close().await;
+    read_result.context("无法读取文本分页边界")?;
+    close_result.context("无法完成文本分页边界读取")?;
+    if bytes.len() != probe_length {
+        bail!("远程文件在分页读取期间发生变化");
+    }
+
+    let relative_offset = usize::try_from(offset - probe_start).context("无法计算文本分页边界")?;
+    let boundary = align_utf8_boundary_before(&bytes, relative_offset);
+    Ok(probe_start + boundary as u64)
+}
+
+async fn read_remote_text_file_range_on_session(
+    sftp: &SftpSession,
+    path: &str,
+    offset: u64,
+    length: u64,
+) -> Result<String> {
+    if length > REMOTE_TEXT_FILE_MAX_BYTES as u64 {
+        bail!("文本预览分页超过支持范围");
+    }
+    if length == 0 {
+        return Ok(String::new());
+    }
+
+    let mut remote_file = sftp.open(path).await.context("无法打开远程文件")?;
+    remote_file
+        .seek(SeekFrom::Start(offset))
+        .await
+        .context("无法定位远程文件读取位置")?;
+    let capacity = usize::try_from(length).context("文本分页大小超出支持范围")?;
+    let mut contents = Vec::with_capacity(capacity);
+    let read_result = (&mut remote_file)
+        .take(length)
+        .read_to_end(&mut contents)
+        .await;
+    let close_result = remote_file.close().await;
+    read_result.context("无法读取远程文件内容")?;
+    close_result.context("无法完成远程文件读取")?;
+    if contents.len() != capacity {
+        bail!("远程文件在分页读取期间发生变化");
+    }
+    if contents.contains(&0) {
+        bail!("文件包含二进制内容，暂不支持预览");
+    }
+    String::from_utf8(contents).context("文件不是有效的 UTF-8 文本，暂不支持预览")
 }
 
 /// 在已验证的 SFTP 会话中原子保存 UTF-8 文件并拒绝覆盖并发修改
@@ -5217,6 +5385,35 @@ mod tests {
     use russh::keys::{Algorithm, PrivateKey};
 
     use super::*;
+
+    #[test]
+    fn remote_text_preview_page_bounds_keep_pages_within_the_preview_limit() {
+        let max_bytes = REMOTE_TEXT_FILE_MAX_BYTES as u64;
+        let stride = REMOTE_TEXT_PREVIEW_PAGE_STRIDE as u64;
+
+        assert_eq!(remote_text_preview_page_bounds(0, 1).unwrap(), (0, 0, 1));
+        assert_eq!(
+            remote_text_preview_page_bounds(max_bytes, 1).unwrap(),
+            (0, max_bytes, 1)
+        );
+        assert_eq!(
+            remote_text_preview_page_bounds(max_bytes + 1, 1).unwrap(),
+            (0, stride, 2)
+        );
+        assert_eq!(
+            remote_text_preview_page_bounds(max_bytes + 1, 2).unwrap(),
+            (stride, max_bytes + 1, 2)
+        );
+        assert!(remote_text_preview_page_bounds(max_bytes, 0).is_err());
+        assert!(remote_text_preview_page_bounds(max_bytes, 2).is_err());
+    }
+
+    #[test]
+    fn utf8_page_boundary_moves_to_the_character_start() {
+        assert_eq!(align_utf8_boundary_before("aéz".as_bytes(), 2), 1);
+        assert_eq!(align_utf8_boundary_before("ab😀c".as_bytes(), 5), 2);
+        assert_eq!(align_utf8_boundary_before("ab😀c".as_bytes(), 6), 6);
+    }
 
     struct HardlinkProbe {
         files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
