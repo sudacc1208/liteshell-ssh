@@ -2027,7 +2027,7 @@ function App() {
             {!activeTerminal && terminalSessions.length > 0 && !sessionPickerOpen && <div className="terminal-offline"><SquareTerminal size={29} /><strong>{t("没有可显示的终端")}</strong><p>{t("请从上方标签中选择会话，或关闭断开的标签后重新连接。")}</p></div>}
           </section>
 
-          {!terminalExpanded && !showSessionPicker && <>
+          {!terminalExpanded && (!showSessionPicker || activePane === "日志") && <>
             <div className="pane-splitter" role="separator" aria-label={t("调整文件区高度")} aria-orientation="horizontal" aria-valuemin={24} aria-valuemax={55} aria-valuenow={fileShare} tabIndex={0}
               onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); }}
               onPointerMove={(event) => {
