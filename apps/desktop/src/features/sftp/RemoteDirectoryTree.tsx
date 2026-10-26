@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useLocaleText } from "../../lib/localization";
 import { FileEntryIcon } from "./FileEntryIcon";
+import { isRemoteDirectoryBranchOnPath } from "./remoteDirectoryTreePath";
 import type { RemoteDirectoryEntry, RemoteDirectoryResult, SftpHostKeyEvent } from "./RemoteDirectoryPane";
 
 type Props = {
@@ -39,6 +40,8 @@ export function RemoteDirectoryTree({ hostId, sessionId, currentPath, reloadKey,
 function DirectoryBranch({ hostId, sessionId, path, name, currentPath, reloadKey, initiallyExpanded = false, onOpenPath, onHostKeyRequired }: Props & { path: string; name: string; initiallyExpanded?: boolean }) {
   const t = useLocaleText();
   const [expanded, setExpanded] = useState(initiallyExpanded);
+  const [collapsedForPath, setCollapsedForPath] = useState<string | null>(null);
+  const followsCurrentPath = isRemoteDirectoryBranchOnPath(path, currentPath);
   const [entries, setEntries] = useState<RemoteDirectoryEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -46,6 +49,8 @@ function DirectoryBranch({ hostId, sessionId, path, name, currentPath, reloadKey
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [loadMoreError, setLoadMoreError] = useState("");
+  const hasNoSubdirectories = hasAttempted && !loading && !error && entries.length === 0 && nextOffset === null;
+  const isExpanded = !hasNoSubdirectories && (expanded || (followsCurrentPath && collapsedForPath !== currentPath));
   const requestIdRef = useRef(0);
   const previousReloadKeyRef = useRef(reloadKey);
 
@@ -147,49 +152,52 @@ function DirectoryBranch({ hostId, sessionId, path, name, currentPath, reloadKey
   useEffect(() => () => { requestIdRef.current += 1; }, []);
 
   useEffect(() => {
-    if (!initiallyExpanded || hasAttempted || loading) return;
+    if (!isExpanded || hasAttempted || loading) return;
     const timeoutId = window.setTimeout(() => { void loadDirectory(); }, 0);
     return () => window.clearTimeout(timeoutId);
-  }, [hasAttempted, initiallyExpanded, loadDirectory, loading]);
+  }, [hasAttempted, isExpanded, loadDirectory, loading]);
 
   useEffect(() => {
     if (previousReloadKeyRef.current === reloadKey) return;
     previousReloadKeyRef.current = reloadKey;
-    if (!expanded || !hasAttempted) return;
+    if (!isExpanded || !hasAttempted) return;
     const timeoutId = window.setTimeout(() => { void loadDirectory(); }, 0);
     return () => window.clearTimeout(timeoutId);
-  }, [expanded, hasAttempted, loadDirectory, reloadKey]);
+  }, [hasAttempted, isExpanded, loadDirectory, reloadKey]);
 
   const toggleExpanded = () => {
-    const nextExpanded = !expanded;
+    const nextExpanded = !isExpanded;
     setExpanded(nextExpanded);
+    if (followsCurrentPath) setCollapsedForPath(nextExpanded ? null : currentPath);
     if (nextExpanded && !hasAttempted && !loading) void loadDirectory();
   };
 
   return (
     <>
       <div className={`remote-directory-tree-row${currentPath === path ? " selected" : ""}`}>
-        <button
-          type="button"
-          className="remote-directory-tree-toggle"
-          aria-label={`${expanded ? t("折叠") : t("展开")} ${name}`}
-          aria-expanded={expanded}
-          onClick={toggleExpanded}
-        >
-          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        </button>
+        {hasNoSubdirectories
+          ? <span className="remote-directory-tree-toggle-placeholder" aria-hidden="true" />
+          : <button
+              type="button"
+              className="remote-directory-tree-toggle"
+              aria-label={`${isExpanded ? t("折叠") : t("展开")} ${name}`}
+              aria-expanded={isExpanded}
+              onClick={toggleExpanded}
+            >
+              {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>}
         <button
           type="button"
           className="remote-directory-tree-label"
           aria-current={currentPath === path ? "location" : undefined}
-          title={path}
+          data-tooltip={path}
           onClick={() => onOpenPath(path)}
         >
           <FileEntryIcon name={name} kind="directory" />
           <span>{name}</span>
         </button>
       </div>
-      {expanded && (
+      {isExpanded && (
         <div className="remote-directory-tree-children">
           {loading && <div className="remote-directory-tree-note" role="status">{t("正在读取…")}</div>}
           {!loading && error && (
@@ -198,7 +206,6 @@ function DirectoryBranch({ hostId, sessionId, path, name, currentPath, reloadKey
               <button type="button" onClick={() => void loadDirectory()}>{t("重试")}</button>
             </div>
           )}
-          {!loading && !error && hasAttempted && entries.length === 0 && nextOffset === null && <div className="remote-directory-tree-note">{t("没有子文件夹")}</div>}
           {!loading && !error && entries.map((entry) => (
             <DirectoryBranch
               key={entry.path}

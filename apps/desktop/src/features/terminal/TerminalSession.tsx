@@ -45,6 +45,7 @@ export function TerminalSession({
   onClosed,
   onReconnect,
     onTaskActivityChange,
+    onCommandExecuted,
 }: {
   clientKey: string;
   host: TerminalHost;
@@ -62,6 +63,7 @@ export function TerminalSession({
   onClosed: (clientKey: string, reason: string | null) => void;
   onReconnect: (clientKey: string) => void;
     onTaskActivityChange: (clientKey: string, hasRunningTask: boolean) => void;
+    onCommandExecuted: (clientKey: string, command: string) => void;
 }) {
   const t = useLocaleText();
   const tRef = useRef(t);
@@ -75,6 +77,8 @@ export function TerminalSession({
   const lastInsertTextRequestRef = useRef(0);
   const promptColorizerRef = useRef<ShellPromptColorizer | null>(null);
   const shellPromptDetectedRef = useRef(false);
+  const commandHistoryDraftRef = useRef("");
+  const commandHistoryCaptureRef = useRef(false);
   const sessionIdRef = useRef("");
   const fontFamilyRef = useRef(fontFamily);
   const themeRef = useRef(theme);
@@ -97,6 +101,7 @@ export function TerminalSession({
   const onClosedRef = useRef(onClosed);
   const onReconnectRef = useRef(onReconnect);
   const onTaskActivityChangeRef = useRef(onTaskActivityChange);
+  const onCommandExecutedRef = useRef(onCommandExecuted);
 
   const fitTerminal = useCallback((fitAddon: FitAddon) => {
     try {
@@ -133,9 +138,10 @@ export function TerminalSession({
     onClosedRef.current = onClosed;
     onReconnectRef.current = onReconnect;
     onTaskActivityChangeRef.current = onTaskActivityChange;
+    onCommandExecutedRef.current = onCommandExecuted;
     autoReconnectRef.current = autoReconnect;
     if (!autoReconnect) reconnectScheduler.cancelRetry(true);
-  }, [autoReconnect, onClosed, onReconnect, onStarted, onTaskActivityChange, reconnectScheduler]);
+  }, [autoReconnect, onClosed, onCommandExecuted, onReconnect, onStarted, onTaskActivityChange, reconnectScheduler]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -162,6 +168,7 @@ export function TerminalSession({
     const sendInput = (value: string) => {
       const sessionId = sessionIdRef.current;
       if (!sessionId) return;
+        trackCommandHistoryInput(value);
       if (shellPromptDetectedRef.current && /[\r\n]/.test(value)) {
         shellPromptDetectedRef.current = false;
         onTaskActivityChangeRef.current(clientKey, true);
@@ -174,6 +181,51 @@ export function TerminalSession({
           .catch((error: unknown) => terminal.write(`\r\n[${tRef.current("发送终端输入失败：")}${String(error)}]\r\n`));
       }
     };
+
+      const trackCommandHistoryInput = (value: string) => {
+        if (!shellPromptDetectedRef.current && isRecognizedShellPrompt(
+          terminal.buffer.active.getLine(terminal.buffer.active.cursorY)?.translateToString(true) ?? "",
+        )) {
+          shellPromptDetectedRef.current = true;
+          commandHistoryDraftRef.current = "";
+          commandHistoryCaptureRef.current = true;
+        }
+        if (!commandHistoryCaptureRef.current || !shellPromptDetectedRef.current) return;
+        if (value === "\r" || value === "\n" || value === "\r\n") {
+          const command = commandHistoryDraftRef.current.trim();
+          if (command) onCommandExecutedRef.current(clientKey, command);
+          commandHistoryDraftRef.current = "";
+          commandHistoryCaptureRef.current = false;
+          return;
+        }
+        if (/[\r\n]/.test(value)) {
+          commandHistoryDraftRef.current = "";
+          commandHistoryCaptureRef.current = false;
+          return;
+        }
+        if (value === "\u007f" || value === "\b") {
+          commandHistoryDraftRef.current = Array.from(commandHistoryDraftRef.current).slice(0, -1).join("");
+          return;
+        }
+        if (value === "\u0015") {
+          commandHistoryDraftRef.current = "";
+          return;
+        }
+        if (value === "\u0017") {
+          commandHistoryDraftRef.current = commandHistoryDraftRef.current.replace(/\s*\S+\s*$/, "");
+          return;
+        }
+        const hasControlCharacter = Array.from(value).some((character) => {
+          const codePoint = character.codePointAt(0) ?? 0;
+          return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f);
+        });
+        if (hasControlCharacter || commandHistoryDraftRef.current.length + value.length > 4096) {
+          commandHistoryDraftRef.current = "";
+          commandHistoryCaptureRef.current = false;
+          return;
+        }
+        commandHistoryDraftRef.current += value;
+      };
 
     terminal.onData(sendInput);
     terminal.attachCustomKeyEventHandler((event) => {
@@ -309,6 +361,8 @@ export function TerminalSession({
     const terminal = terminalRef.current;
     if (!terminal) return;
     shellPromptDetectedRef.current = false;
+      commandHistoryDraftRef.current = "";
+      commandHistoryCaptureRef.current = false;
     onTaskActivityChangeRef.current(clientKey, false);
     const isAutomaticAttempt = automaticAttemptRef.current;
     automaticAttemptRef.current = false;
@@ -335,6 +389,8 @@ export function TerminalSession({
     const output = new Channel<TerminalStreamMessage>();
     const promptColorizer = new ShellPromptColorizer(terminal, () => themeRef.current, () => {
       shellPromptDetectedRef.current = true;
+        commandHistoryDraftRef.current = "";
+        commandHistoryCaptureRef.current = true;
       onTaskActivityChangeRef.current(clientKey, false);
     });
     promptColorizerRef.current = promptColorizer;
@@ -346,6 +402,8 @@ export function TerminalSession({
         channelClosed = true;
         resizeRequestRef.current += 1;
         shellPromptDetectedRef.current = false;
+          commandHistoryDraftRef.current = "";
+          commandHistoryCaptureRef.current = false;
         onTaskActivityChangeRef.current(clientKey, false);
         reconnectScheduler.cancelStableReset();
         sessionIdRef.current = "";
@@ -408,17 +466,14 @@ export function TerminalSession({
         if (event.key === "Enter") {
           event.preventDefault();
           findMatch(searchQuery, event.shiftKey ? "previous" : "next");
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          closeSearch();
         } else if (event.ctrlKey && event.key.toLowerCase() === "f") {
           event.preventDefault();
         }
       }} />
       <span className={`terminal-search-count${searchResult?.resultCount === 0 && searchQuery ? " empty" : ""}`} aria-live="polite">{searchResultLabel}</span>
-      <button type="button" className="terminal-search-action" aria-label={t("上一个匹配项")} title={t("上一个匹配项（Shift+Enter）")} disabled={!searchQuery} onClick={() => findMatch(searchQuery, "previous")}><ArrowUp size={16} /></button>
-      <button type="button" className="terminal-search-action" aria-label={t("下一个匹配项")} title={t("下一个匹配项（Enter）")} disabled={!searchQuery} onClick={() => findMatch(searchQuery, "next")}><ArrowDown size={16} /></button>
-      <button type="button" className="terminal-search-close" aria-label={t("关闭搜索")} title={t("关闭搜索（Esc）")} onClick={closeSearch}><X size={16} /></button>
+      <button type="button" className="terminal-search-action" aria-label={t("上一个匹配项")} data-tooltip={t("上一个匹配项（Shift+Enter）")} disabled={!searchQuery} onClick={() => findMatch(searchQuery, "previous")}><ArrowUp size={16} /></button>
+      <button type="button" className="terminal-search-action" aria-label={t("下一个匹配项")} data-tooltip={t("下一个匹配项（Enter）")} disabled={!searchQuery} onClick={() => findMatch(searchQuery, "next")}><ArrowDown size={16} /></button>
+      <button type="button" className="terminal-search-close" aria-label={t("关闭搜索")} data-tooltip={t("关闭搜索")} onClick={closeSearch}><X size={16} /></button>
     </div>}
     {message && <div className="terminal-session-message" role="status"><span>{t(message)}</span></div>}
     {!message && resizeError && <div className="terminal-session-warning" role="alert">{t(resizeError)}</div>}
@@ -488,10 +543,10 @@ class ShellPromptColorizer {
     if (!this.pending) return;
 
     const prompt = colorizeShellPrompt(this.pending, this.getTheme());
-    if (prompt) {
+    if (prompt || isRecognizedShellPrompt(this.pending)) {
       this.clearFlushTimer();
       this.onPromptDetected();
-      this.write(prompt);
+      this.write(prompt ?? this.pending);
       this.pending = "";
       return;
     }
@@ -507,7 +562,7 @@ class ShellPromptColorizer {
     this.pending += this.decoder.decode();
     this.writeCompleteLines();
     const prompt = colorizeShellPrompt(this.pending, this.getTheme());
-    if (prompt) this.onPromptDetected();
+    if (prompt || isRecognizedShellPrompt(this.pending)) this.onPromptDetected();
     this.writeCompleteLine(prompt ?? this.pending);
     this.pending = "";
     this.clearFlushTimer();
@@ -572,7 +627,7 @@ class ShellPromptColorizer {
     this.flushTimer = window.setTimeout(() => {
       this.flushTimer = null;
       const prompt = colorizeShellPrompt(this.pending, this.getTheme());
-      if (prompt) this.onPromptDetected();
+      if (prompt || isRecognizedShellPrompt(this.pending)) this.onPromptDetected();
       this.write(prompt ?? this.pending);
       this.pending = "";
     }, 60);
@@ -729,4 +784,12 @@ function colorizeShellPrompt(text: string, theme: "light" | "dark"): string | nu
   };
 
   return `${prefix}${colorize(identity, colors.identity)}${colorize(path, colors.path)}${colorize(marker, marker === "#" ? colors.root : colors.user)}${trailingSpace}`;
+}
+
+function isRecognizedShellPrompt(text: string): boolean {
+  const prefix = harmlessShellPromptPrefix.exec(text)?.[0] ?? "";
+  const promptText = text.slice(prefix.length).replace(shellPromptControlSequences, "");
+  if (promptText.includes(terminalEscapeCharacter)) return false;
+  return /^([^@\s:]+@[^:\s]+):[^\r\n]*?[#$][ \t]*$/.test(promptText)
+    || /^\[[^@\s\]]+@[^\s\]]+\s+[^\]\r\n]*\][#$][ \t]*$/.test(promptText);
 }

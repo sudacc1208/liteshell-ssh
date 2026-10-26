@@ -1,9 +1,10 @@
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -22,10 +23,11 @@ use russh_sftp::{
 use termarc_ssh::{
     Authentication, DynamicSocksOpenRequest, LocalForwardOpenError, LocalForwardOpenRequest,
     McpCommandAction, McpCommandRequest, ProbeResult, ProxyJumpHop, RemoteForwardOpenRequest,
-    SftpMutation, SftpMutationError, SftpMutationOutcome, SftpMutationRequest, TerminalOpenError,
-    TerminalOpenRequest, TerminalOutputEvent, execute_mcp_command_action, matches_host_key_pin,
-    mutate_remote_path, open_dynamic_socks, open_local_forward, open_remote_forward, open_terminal,
-    ssh_sha256_fingerprint, test_connection,
+    SftpMutation, SftpMutationError, SftpMutationOutcome, SftpMutationRequest, SftpTransferControl,
+    SftpTransferDirection, SftpTransferError, SftpTransferOutcome, SftpTransferRequest,
+    TerminalOpenError, TerminalOpenRequest, TerminalOutputEvent, execute_mcp_command_action,
+    matches_host_key_pin, mutate_remote_path, open_dynamic_socks, open_local_forward,
+    open_remote_forward, open_terminal, ssh_sha256_fingerprint, test_connection, transfer_file,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
@@ -38,9 +40,20 @@ struct TestServer {
     window_changes: Arc<Mutex<Vec<(u32, u32)>>>,
     authorized_key: Option<PublicKey>,
     disconnect_on_next_data: Arc<AtomicBool>,
+    sftp_fail_first_read: Arc<AtomicBool>,
     command_stdout: Vec<u8>,
     command_stderr: Vec<u8>,
     command_exit_status: u32,
+    monitor_fixture: bool,
+    monitor_execs: Arc<AtomicUsize>,
+}
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 impl server::Server for TestServer {
@@ -51,9 +64,12 @@ impl server::Server for TestServer {
             window_changes: self.window_changes.clone(),
             authorized_key: self.authorized_key.clone(),
             disconnect_on_next_data: self.disconnect_on_next_data.clone(),
+            sftp_fail_first_read: self.sftp_fail_first_read.clone(),
             command_stdout: self.command_stdout.clone(),
             command_stderr: self.command_stderr.clone(),
             command_exit_status: self.command_exit_status,
+            monitor_fixture: self.monitor_fixture,
+            monitor_execs: self.monitor_execs.clone(),
             ..Default::default()
         }
     }
@@ -66,9 +82,12 @@ struct TestSession {
     window_changes: Arc<Mutex<Vec<(u32, u32)>>>,
     authorized_key: Option<PublicKey>,
     disconnect_on_next_data: Arc<AtomicBool>,
+    sftp_fail_first_read: Arc<AtomicBool>,
     command_stdout: Vec<u8>,
     command_stderr: Vec<u8>,
     command_exit_status: u32,
+    monitor_fixture: bool,
+    monitor_execs: Arc<AtomicUsize>,
     remote_forward_bind_address: Option<String>,
     remote_forward_port: Option<u16>,
     remote_forward_cancel: Option<tokio::sync::watch::Sender<bool>>,
@@ -240,15 +259,23 @@ impl server::Handler for TestSession {
         command: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        if !matches!(
-            command,
-            b"ps -eo pid,comm,%cpu,%mem --sort=-%cpu | head -n 101" | b"ss -lnt"
-        ) {
+        let monitor_command = command == b"printf '__TERMARC_ARCH__\\n'; uname -m; printf '__TERMARC_PROCESSES__\\n'; LC_ALL=C ps -eo pid=,pcpu=,rss=,comm= --sort=-pcpu | head -n 5; LC_ALL=C ps -eo pid=,pcpu=,rss=,comm= --sort=-rss | head -n 5";
+        if !(self.monitor_fixture && monitor_command)
+            && !matches!(
+                command,
+                b"ps -eo pid,comm,%cpu,%mem --sort=-%cpu | head -n 101"
+                    | b"ss -lnt"
+                    | b"printf 'phase3-approval-ok'"
+            )
+        {
             session.channel_failure(channel)?;
             return Ok(());
         }
 
         session.channel_success(channel)?;
+        if monitor_command {
+            self.monitor_execs.fetch_add(1, Ordering::SeqCst);
+        }
         if !self.command_stdout.is_empty() {
             session.data(channel, self.command_stdout.clone())?;
         }
@@ -313,15 +340,25 @@ impl server::Handler for TestSession {
             return Err(russh::Error::Disconnect);
         };
         session.channel_success(channel)?;
-        russh_sftp::server::run(channel_stream.into_stream(), SftpProbe::default()).await;
+        russh_sftp::server::run(
+            channel_stream.into_stream(),
+            SftpProbe::with_fail_first_read(
+                self.sftp_fail_first_read.clone(),
+                self.monitor_fixture,
+            ),
+        )
+        .await;
         Ok(())
     }
 }
+
+const MAX_LOOPBACK_SFTP_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 struct SftpProbe {
     root_read: bool,
     files: HashMap<String, Vec<u8>>,
     directories: HashSet<String>,
+    fail_first_read: Arc<AtomicBool>,
 }
 
 impl Default for SftpProbe {
@@ -330,6 +367,10 @@ impl Default for SftpProbe {
             root_read: false,
             files: HashMap::from([
                 ("/authorized/file.txt".to_owned(), b"authorized".to_vec()),
+                (
+                    "/phase2-retry.txt".to_owned(),
+                    b"phase2 retry fixture payload\n".to_vec(),
+                ),
                 (
                     "/authorized-neighbor/file.txt".to_owned(),
                     b"neighbor".to_vec(),
@@ -346,11 +387,29 @@ impl Default for SftpProbe {
                 "/authorized/non-empty".to_owned(),
                 "/authorized-neighbor".to_owned(),
             ]),
+            fail_first_read: Arc::new(AtomicBool::new(false)),
         }
     }
 }
 
 impl SftpProbe {
+    fn with_fail_first_read(fail_first_read: Arc<AtomicBool>, monitor_fixture: bool) -> Self {
+        let mut probe = Self {
+            fail_first_read,
+            ..Self::default()
+        };
+        if monitor_fixture {
+            probe.files.extend([
+                ("/proc/stat".to_owned(), b"cpu 10 0 10 80 0 0 0 0\n".to_vec()),
+                ("/proc/meminfo".to_owned(), b"MemTotal: 4096 kB\nMemAvailable: 1024 kB\nSwapTotal: 2048 kB\nSwapFree: 512 kB\n".to_vec()),
+                ("/proc/cpuinfo".to_owned(), b"processor : 0\nmodel name : Fixture CPU\n".to_vec()),
+                ("/proc/net/dev".to_owned(), b"eth0: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\n".to_vec()),
+                ("/etc/os-release".to_owned(), b"PRETTY_NAME=\"Fixture Linux\"\n".to_vec()),
+            ]);
+        }
+        probe
+    }
+
     fn attributes(&self, path: &str) -> Result<FileAttributes, StatusCode> {
         let mut attributes = FileAttributes::default();
         if self.directories.contains(path) {
@@ -397,7 +456,9 @@ impl russh_sftp::server::Handler for SftpProbe {
         _pflags: russh_sftp::protocol::OpenFlags,
         _attrs: FileAttributes,
     ) -> Result<Handle, Self::Error> {
-        if filename != "/roundtrip.txt" {
+        let monitor_file = self.files.contains_key(&filename)
+            && (filename.starts_with("/proc/") || filename == "/etc/os-release");
+        if !monitor_file && !matches!(filename.as_str(), "/roundtrip.txt" | "/phase2-retry.txt") {
             return Err(StatusCode::NoSuchFile);
         }
         self.files.entry(filename.clone()).or_default();
@@ -414,6 +475,9 @@ impl russh_sftp::server::Handler for SftpProbe {
         offset: u64,
         len: u32,
     ) -> Result<Data, Self::Error> {
+        if self.fail_first_read.swap(false, Ordering::AcqRel) {
+            return Err(StatusCode::Failure);
+        }
         let Some(contents) = self.files.get(&handle) else {
             return Err(StatusCode::NoSuchFile);
         };
@@ -444,7 +508,7 @@ impl russh_sftp::server::Handler for SftpProbe {
             return Err(StatusCode::Failure);
         };
         let end = start.saturating_add(data.len());
-        if end > 1024 * 1024 {
+        if end > MAX_LOOPBACK_SFTP_FILE_BYTES {
             return Err(StatusCode::Failure);
         }
         contents.resize(contents.len().max(end), 0);
@@ -466,7 +530,10 @@ impl russh_sftp::server::Handler for SftpProbe {
             self.root_read = true;
             return Ok(Name {
                 id,
-                files: vec![File::new("phase0.txt", FileAttributes::default())],
+                files: vec![
+                    File::new("phase0.txt", FileAttributes::default()),
+                    File::new("phase2-retry.txt", FileAttributes::default()),
+                ],
             });
         }
         Err(StatusCode::Eof)
@@ -584,6 +651,16 @@ async fn spawn_loopback_ssh_server() -> anyhow::Result<(
     String,
     tokio::task::JoinHandle<anyhow::Result<()>>,
 )> {
+    spawn_loopback_ssh_server_with(TestServer::default()).await
+}
+
+async fn spawn_loopback_ssh_server_with(
+    mut test_server: TestServer,
+) -> anyhow::Result<(
+    SocketAddr,
+    String,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+)> {
     let host_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519)?;
     let fingerprint = ssh_sha256_fingerprint(host_key.public_key());
     let config = Arc::new(server::Config {
@@ -594,13 +671,233 @@ async fn spawn_loopback_ssh_server() -> anyhow::Result<(
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let task = tokio::spawn(async move {
-        let mut server = TestServer::default();
-        server
+        test_server
             .run_on_socket(config, &listener)
             .await
             .map_err(anyhow::Error::from)
     });
     Ok((address, fingerprint, task))
+}
+
+fn loopback_download_request(
+    address: SocketAddr,
+    fingerprint: &str,
+    local_path: &std::path::Path,
+) -> SftpTransferRequest<'static> {
+    SftpTransferRequest {
+        hostname: "127.0.0.1",
+        port: address.port(),
+        username: "phase0",
+        authentication: Authentication::Password("phase0-test".to_owned()),
+        confirmed_pins: HashMap::from([("ssh-ed25519".to_owned(), fingerprint.to_owned())]),
+        timeout_duration: Duration::from_secs(10),
+        direction: SftpTransferDirection::Download,
+        local_path: Some(local_path.to_path_buf()),
+        source_remote_path: None,
+        remote_path: "/phase2-retry.txt".to_owned(),
+        overwrite: false,
+    }
+}
+
+#[tokio::test]
+async fn monitor_metrics_keep_sftp_data_when_optional_process_output_is_unavailable()
+-> anyhow::Result<()> {
+    for (output, expected_process) in [
+        (
+            b"__TERMARC_ARCH__\nx86_64\n__TERMARC_PROCESSES__\n42 12.5 2048 worker\n".to_vec(),
+            true,
+        ),
+        (vec![b'x'; 16 * 1024 + 1], false),
+        (Vec::new(), false),
+    ] {
+        let monitor_execs = Arc::new(AtomicUsize::new(0));
+        let (address, fingerprint, task) = spawn_loopback_ssh_server_with(TestServer {
+            monitor_fixture: true,
+            monitor_execs: monitor_execs.clone(),
+            command_stdout: output,
+            ..Default::default()
+        })
+        .await?;
+        let request = |include_processes, pins| termarc_ssh::LinuxMetricsRequest {
+            hostname: "127.0.0.1",
+            port: address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: pins,
+            timeout_duration: Duration::from_secs(5),
+            include_processes,
+        };
+        let result = async {
+            let unknown = termarc_ssh::read_linux_metrics(request(true, HashMap::new())).await;
+            anyhow::ensure!(matches!(
+                unknown,
+                Err(termarc_ssh::LinuxMetricsError::HostKeyRejected { .. })
+            ));
+            anyhow::ensure!(monitor_execs.load(Ordering::SeqCst) == 0);
+            let pins = HashMap::from([("ssh-ed25519".to_owned(), fingerprint)]);
+            let sftp_only = termarc_ssh::read_linux_metrics(request(false, pins.clone()))
+                .await
+                .map_err(|error| anyhow::anyhow!("SFTP-only metrics failed: {error:?}"))?;
+            anyhow::ensure!(sftp_only.processes.is_none() && sftp_only.architecture.is_none());
+            anyhow::ensure!(monitor_execs.load(Ordering::SeqCst) == 0);
+            let desktop = termarc_ssh::read_linux_metrics(request(true, pins))
+                .await
+                .map_err(|error| anyhow::anyhow!("desktop metrics failed: {error:?}"))?;
+            anyhow::ensure!(desktop.memory_total_bytes == 4096 * 1024);
+            anyhow::ensure!(desktop.swap_total_bytes == Some(2048 * 1024));
+            anyhow::ensure!(desktop.cpu_model.as_deref() == Some("Fixture CPU"));
+            anyhow::ensure!(desktop.network_interfaces.len() == 1);
+            anyhow::ensure!(desktop.processes.is_some() == expected_process);
+            if expected_process {
+                anyhow::ensure!(desktop.architecture.as_deref() == Some("x86_64"));
+                anyhow::ensure!(desktop.processes.unwrap()[0].memory_used_bytes == 2048 * 1024);
+            }
+            anyhow::ensure!(monitor_execs.load(Ordering::SeqCst) == 1);
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        task.abort();
+        let _ = task.await;
+        result?;
+    }
+    Ok(())
+}
+
+async fn transfer_loopback_download(
+    address: SocketAddr,
+    fingerprint: &str,
+    local_path: &std::path::Path,
+) -> std::result::Result<SftpTransferOutcome, SftpTransferError> {
+    let (progress, _progress_receiver) = tokio::sync::mpsc::channel(16);
+    transfer_file(
+        loopback_download_request(address, fingerprint, local_path),
+        SftpTransferControl::new(),
+        progress,
+    )
+    .await
+}
+
+async fn roundtrip_loopback_sftp_file(
+    address: SocketAddr,
+    fingerprint: &str,
+    contents: &[u8],
+) -> anyhow::Result<Vec<u8>> {
+    let mut session = russh::client::connect(
+        Arc::new(russh::client::Config::default()),
+        address,
+        PinnedHostKey {
+            fingerprint: fingerprint.to_owned(),
+        },
+    )
+    .await?;
+    let auth = session
+        .authenticate_password("phase0", "phase0-test")
+        .await?;
+    anyhow::ensure!(auth.success(), "test password authentication failed");
+
+    let channel = session.channel_open_session().await?;
+    channel.request_subsystem(true, "sftp").await?;
+    let sftp = SftpSession::new(channel.into_stream()).await?;
+    sftp.write("/roundtrip.txt", contents).await?;
+    let downloaded = sftp.read("/roundtrip.txt").await?;
+    session
+        .disconnect(Disconnect::ByApplication, "roundtrip complete", "en")
+        .await?;
+    Ok(downloaded)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "manual isolated LiteShell approval fixture"]
+async fn phase3_manual_approval_loopback_fixture() -> anyhow::Result<()> {
+    let test_server = TestServer {
+        command_stdout: b"phase3 approval fixture output\n".to_vec(),
+        command_exit_status: 0,
+        ..Default::default()
+    };
+    let (address, fingerprint, _server_task) = spawn_loopback_ssh_server_with(test_server).await?;
+
+    println!(
+        "PHASE3_APPROVAL_FIXTURE host=127.0.0.1 port={} user=phase0 password=phase0-test fingerprint={} shell_command=printf 'phase3-approval-ok' delete_path=/authorized/file.txt",
+        address.port(),
+        fingerprint
+    );
+
+    std::future::pending::<anyhow::Result<()>>().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "manual isolated LiteShell SFTP retry fixture"]
+async fn phase2_manual_sftp_retry_loopback_fixture() -> anyhow::Result<()> {
+    let test_server = TestServer {
+        sftp_fail_first_read: Arc::new(AtomicBool::new(true)),
+        ..Default::default()
+    };
+    let (address, fingerprint, _server_task) = spawn_loopback_ssh_server_with(test_server).await?;
+
+    println!(
+        "PHASE2_SFTP_RETRY_FIXTURE host=127.0.0.1 port={} user=phase0 fingerprint={} download=/phase2-retry.txt first_read=fails retry_read=succeeds",
+        address.port(),
+        fingerprint
+    );
+
+    std::future::pending::<anyhow::Result<()>>().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loopback_sftp_retry_fixture_fails_once_then_serves_the_file() -> anyhow::Result<()> {
+    let test_server = TestServer {
+        sftp_fail_first_read: Arc::new(AtomicBool::new(true)),
+        ..Default::default()
+    };
+    let (address, fingerprint, server) = spawn_loopback_ssh_server_with(test_server).await?;
+
+    let local_path = TempFileGuard(std::env::temp_dir().join(format!(
+        "termarc-phase2-sftp-retry-{}-{}.txt",
+        std::process::id(),
+        address.port()
+    )));
+    let first_transfer = transfer_loopback_download(address, &fingerprint, &local_path.0).await;
+    anyhow::ensure!(
+        first_transfer.is_err(),
+        "the first SFTP download should fail"
+    );
+    anyhow::ensure!(
+        !local_path.0.exists(),
+        "a failed SFTP download must not create the destination"
+    );
+
+    let retry_transfer = transfer_loopback_download(address, &fingerprint, &local_path.0).await;
+    anyhow::ensure!(
+        matches!(retry_transfer, Ok(SftpTransferOutcome::Completed)),
+        "the retry should complete the SFTP download"
+    );
+    let retry_read = std::fs::read(&local_path.0)?;
+    anyhow::ensure!(
+        retry_read == b"phase2 retry fixture payload\n",
+        "the retry should save the complete fixture file"
+    );
+
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loopback_sftp_roundtrips_a_64_mib_file() -> anyhow::Result<()> {
+    let (address, fingerprint, server) = spawn_loopback_ssh_server().await?;
+    let upload = (0..MAX_LOOPBACK_SFTP_FILE_BYTES)
+        .map(|offset| (offset % 251) as u8)
+        .collect::<Vec<_>>();
+
+    let download = roundtrip_loopback_sftp_file(address, &fingerprint, &upload).await?;
+    anyhow::ensure!(
+        download == upload,
+        "64 MiB SFTP roundtrip changed file contents"
+    );
+
+    server.abort();
+    let _ = server.await;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

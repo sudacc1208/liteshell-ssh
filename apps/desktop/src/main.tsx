@@ -3,6 +3,8 @@ import ReactDOM from "react-dom/client";
 import App from "./App.tsx";
 import { LocaleContext, type AppLocale } from "./lib/localization";
 import { RemoteTextFileWindow, type RemoteTextFilePreviewRequest } from "./features/sftp/RemoteTextFileWindow";
+import { MessageDialogHost, MessageDialogProvider } from "./components/MessageDialogProvider";
+import { TooltipLayer } from "./components/TooltipLayer";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 
@@ -16,14 +18,20 @@ if (isFilePreviewWindow) {
   root.render(
     <React.StrictMode>
       <LocaleContext.Provider value={locale}>
-        <RemoteTextFileWindow request={request} />
+        <MessageDialogProvider>
+          <RemoteTextFileWindow request={request} />
+          <MessageDialogHost />
+          <TooltipLayer />
+        </MessageDialogProvider>
       </LocaleContext.Provider>
     </React.StrictMode>,
   );
 } else {
   root.render(
     <React.StrictMode>
-      <App />
+      <MessageDialogProvider>
+        <App />
+      </MessageDialogProvider>
     </React.StrictMode>,
   );
 }

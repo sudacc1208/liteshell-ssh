@@ -291,6 +291,7 @@ async fn confirmed_linux_host_accepts_private_key_and_interactive_pty() -> anyho
         authentication: authenticate(),
         confirmed_pins: confirmed_pins.clone(),
         timeout_duration,
+        include_processes: false,
     })
     .await
     .map_err(|error| anyhow::anyhow!("collect Linux metrics over SFTP: {error:?}"))?;

@@ -2,9 +2,9 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { emit } from "@tauri-apps/api/event";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { Folder, Pencil, Save } from "lucide-react";
 import { useLocaleText, type AppLocale } from "../../lib/localization";
+import { useMessageDialogs } from "../../components/messageDialogContext";
 import { listenForRemoteTextFileWindowClose } from "./remoteTextFileWindowClose";
 
 const RemoteCodeEditor = lazy(() => import("./RemoteCodeEditor"));
@@ -44,6 +44,7 @@ const maxEditableRemoteTextFileBytes = 1024 * 1024;
 
 export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePreviewRequest | null }) {
   const t = useLocaleText();
+  const { confirm } = useMessageDialogs();
   const [textEditor, setTextEditor] = useState<RemoteTextEditorState | null>(null);
   const textEditorRef = useRef<RemoteTextEditorState | null>(null);
   const currentWindow = useMemo(() => isTauri() ? getCurrentWindow() : null, []);
@@ -139,7 +140,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
     void listenForRemoteTextFileWindowClose(
       currentWindow,
       () => textEditorRef.current,
-      () => confirmDialog(t("修改尚未保存，确定关闭吗？"), { title: t("关闭文件"), kind: "warning" }),
+      () => confirm({ title: t("关闭文件"), message: t("修改尚未保存，确定关闭吗？"), kind: "warning" }),
       (reason) => setTextEditor((value) => value ? { ...value, error: `关闭文件失败：${String(reason)}` } : value),
     ).then((cleanup) => {
       if (disposed) cleanup();
@@ -149,7 +150,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
       disposed = true;
       unlisten?.();
     };
-  }, [currentWindow, t]);
+  }, [confirm, currentWindow, t]);
 
   const navigateTextPreviewPage = async (pageNumber: number) => {
     const current = textEditor;
@@ -191,7 +192,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
     }
     let approved: boolean;
     try {
-      approved = await confirmDialog(`${t("确认覆盖远程文件吗？")}\n${textEditor.entry.path}`, { title: t("确认覆盖"), kind: "warning" });
+      approved = await confirm({ title: t("确认覆盖"), message: `${t("确认覆盖远程文件吗？")}\n${textEditor.entry.path}`, kind: "warning" });
     } catch (reason) {
       setTextEditor((current) => current ? { ...current, error: `无法确认文件覆盖：${String(reason)}` } : current);
       return;
@@ -260,7 +261,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
                   <header className="remote-text-editor-toolbar">
                     <Folder size={16} className="remote-text-editor-toolbar-icon" aria-hidden="true" />
                     <div className="remote-text-editor-toolbar-copy">
-                      <span title={textEditor.entry.path}>{remoteDirectoryPath}</span>
+                      <span data-tooltip={textEditor.entry.path}>{remoteDirectoryPath}</span>
                       {!textEditor.loadFailed && <span role="status" className={`remote-text-editor-toolbar-status${textEditor.isEditing ? " is-editing" : ""}${textEditor.isEditing && textEditor.content !== textEditor.originalContents ? " is-dirty" : ""}`}>
                         {textEditor.isEditing ? textEditor.content === textEditor.originalContents ? t("编辑中") : t("有未保存修改") : textEditor.isPagedPreview ? t("大文件只读分页预览") : t("预览模式")}
                       </span>}
@@ -269,7 +270,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
                       {textEditor.isEditing
                         ? <>
                             <button type="button" className="secondary-button" disabled={textEditor.isSaving} onClick={() => setTextEditor((current) => current ? { ...current, content: current.originalContents, isEditing: false, error: "" } : current)}>{t("取消编辑")}</button>
-                            <button type="button" className="primary-button remote-text-editor-save" title={t("保存（Ctrl+S）")} aria-keyshortcuts="Control+S Meta+S" disabled={textEditor.isSaving || textEditor.content === textEditor.originalContents} onClick={() => void saveTextFile()}><Save size={15} />{textEditor.isSaving ? t("保存中…") : t("保存")}</button>
+                            <button type="button" className="primary-button remote-text-editor-save" data-tooltip={t("保存（Ctrl+S）")} aria-keyshortcuts="Control+S Meta+S" disabled={textEditor.isSaving || textEditor.content === textEditor.originalContents} onClick={() => void saveTextFile()}><Save size={15} />{textEditor.isSaving ? t("保存中…") : t("保存")}</button>
                           </>
                         : <button type="button" className="primary-button" onClick={() => setTextEditor((current) => current ? { ...current, isEditing: true } : current)}><Pencil size={15} />{t("编辑")}</button>}
                     </div>}

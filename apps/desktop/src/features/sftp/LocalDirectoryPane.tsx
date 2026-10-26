@@ -1,8 +1,8 @@
 import { useContext, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { ChevronUp, Download, FolderOpen, RefreshCw, Search } from "lucide-react";
 import { LocaleContext, useLocaleText } from "../../lib/localization";
+import { useMessageDialogs } from "../../components/messageDialogContext";
 import { FileEntryIcon } from "./FileEntryIcon";
 import type { RemoteDirectoryEntry } from "./RemoteDirectoryPane";
 
@@ -25,6 +25,7 @@ type Props = {
 
 export function LocalDirectoryPane({ reloadKey, selectedPaths, selectedRemoteFiles, onSelectEntries, onDownload }: Props) {
   const t = useLocaleText();
+  const { alert, confirm } = useMessageDialogs();
   const locale = useContext(LocaleContext);
   const [requestedPath, setRequestedPath] = useState<string | null>(null);
   const [pathInput, setPathInput] = useState("");
@@ -118,7 +119,7 @@ export function LocalDirectoryPane({ reloadKey, selectedPaths, selectedRemoteFil
     }));
     const blocked = plans.find((plan) => plan.existing && plan.existing.kind !== "file");
     if (blocked?.existing) {
-      window.alert(`${t("无法覆盖，目标已存在：")}${blocked.existing.path}`);
+      await alert({ title: t("无法覆盖"), message: `${t("无法覆盖，目标已存在：")}${blocked.existing.path}`, kind: "error" });
       return;
     }
     const conflicts = plans.filter((plan) => plan.existing);
@@ -126,7 +127,7 @@ export function LocalDirectoryPane({ reloadKey, selectedPaths, selectedRemoteFil
       let approved: boolean;
       try {
         const message = t("覆盖冲突确认").replace("{count}", String(conflicts.length)).replace("{location}", t("本地"));
-        approved = await confirmDialog(`${message}\n${conflicts.slice(0, 4).map((plan) => plan.file.name).join("\n")}${conflicts.length > 4 ? "\n…" : ""}`, { title: t("确认覆盖"), kind: "warning" });
+        approved = await confirm({ title: t("确认覆盖"), message: `${message}\n${conflicts.slice(0, 4).map((plan) => plan.file.name).join("\n")}${conflicts.length > 4 ? "\n…" : ""}`, kind: "warning" });
       } catch (reason) {
         setError(`无法确认文件覆盖：${String(reason)}`);
         return;
@@ -156,8 +157,8 @@ export function LocalDirectoryPane({ reloadKey, selectedPaths, selectedRemoteFil
       <div className="remote-directory-toolbar">
         <div className="remote-directory-host"><strong>{t("本机")}</strong><span>{t("本地目录")}</span></div>
         <div className="remote-directory-navigation" role="group" aria-label={t("本地目录导航")}>
-          <button type="button" className="remote-directory-button" title={t("上一级目录")} aria-label={t("本地上一级目录")} disabled={!parent || loading} onClick={() => parent && openPath(parent)}><ChevronUp size={16} /></button>
-          <button type="button" className="remote-directory-button" title={t("刷新本地目录")} aria-label={t("刷新本地目录")} disabled={loading} onClick={() => setRefreshVersion((version) => version + 1)}><RefreshCw size={15} /></button>
+          <button type="button" className="remote-directory-button" data-tooltip={t("上一级目录")} aria-label={t("本地上一级目录")} disabled={!parent || loading} onClick={() => parent && openPath(parent)}><ChevronUp size={16} /></button>
+          <button type="button" className="remote-directory-button" data-tooltip={t("刷新本地目录")} aria-label={t("刷新本地目录")} disabled={loading} onClick={() => setRefreshVersion((version) => version + 1)}><RefreshCw size={15} /></button>
         </div>
         <form className="remote-directory-path-form" onSubmit={(event) => { event.preventDefault(); openPath(pathInput); }}>
           <input aria-label={t("本地目录路径")} value={pathInput} onChange={(event) => setPathInput(event.target.value)} />

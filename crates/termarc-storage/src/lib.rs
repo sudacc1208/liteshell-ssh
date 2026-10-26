@@ -1783,6 +1783,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn monitor_history_migration_keeps_latest_minute_sample_and_prunes_expired_rows() {
+        let database = TestDatabase::new();
+        let store = create_current_database(database.path()).await;
+        sqlx::raw_sql(
+            "DROP TABLE monitor_history; \
+             DELETE FROM schema_migrations WHERE version = 11; \
+             PRAGMA user_version = 10;",
+        )
+        .execute(&store.pool)
+        .await
+        .expect("simulate a schema v10 database");
+        drop(store);
+
+        let store = Store::open_writable(database.path())
+            .await
+            .expect("reopen schema v10 database");
+        store.migrate().await.expect("migrate schema v10 database");
+        let schema_version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&store.pool)
+            .await
+            .expect("read the migrated schema version");
+        assert_eq!(schema_version, 11);
+        let migration_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM schema_migrations WHERE version = 11")
+                .fetch_one(&store.pool)
+                .await
+                .expect("read the monitor history migration record");
+        assert_eq!(migration_count, 1);
+
+        insert_test_host(&store).await;
+        let sample =
+            |sampled_at_unix_ms: i64, cpu_usage_percent: f64, network_receive_rate: u64| {
+                MonitorHistorySampleInput {
+                    host_id: "host-1".to_owned(),
+                    sampled_at_unix_ms,
+                    cpu_usage_percent: Some(cpu_usage_percent),
+                    memory_usage_percent: Some(cpu_usage_percent / 2.0),
+                    network_receive_bytes_per_second: Some(network_receive_rate),
+                    network_transmit_bytes_per_second: Some(network_receive_rate * 2),
+                    retention_days: 1,
+                }
+            };
+
+        store
+            .record_monitor_history_sample(&sample(1, 5.0, 50))
+            .await
+            .expect("insert an old sample");
+        store
+            .record_monitor_history_sample(&sample(60_001, 10.0, 100))
+            .await
+            .expect("insert the first sample in a minute");
+        store
+            .record_monitor_history_sample(&sample(119_999, 40.0, 400))
+            .await
+            .expect("replace it with the latest sample in that minute");
+        store
+            .record_monitor_history_sample(&sample(90_000, 90.0, 900))
+            .await
+            .expect("ignore an out-of-order sample");
+
+        let latest_in_minute = store
+            .list_monitor_history("host-1", 60_000, 119_999, 60_000, 600)
+            .await
+            .expect("read the sample for that minute");
+        assert_eq!(latest_in_minute.len(), 1);
+        assert_eq!(latest_in_minute[0].sampled_at_unix_ms, 119_999);
+        assert_eq!(latest_in_minute[0].cpu_usage_percent, Some(40.0));
+        assert_eq!(latest_in_minute[0].memory_usage_percent, Some(20.0));
+        assert_eq!(
+            latest_in_minute[0].network_receive_bytes_per_second,
+            Some(400)
+        );
+        assert_eq!(
+            latest_in_minute[0].network_transmit_bytes_per_second,
+            Some(800)
+        );
+
+        store
+            .record_monitor_history_sample(&sample(86_400_001, 70.0, 700))
+            .await
+            .expect("insert a later sample and prune expired history");
+        let expired_minute = store
+            .list_monitor_history("host-1", 0, 0, 60_000, 600)
+            .await
+            .expect("query the expired minute");
+        assert!(expired_minute.is_empty());
+
+        let retained_samples = store
+            .list_monitor_history("host-1", 60_000, 86_400_000, 60_000, 600)
+            .await
+            .expect("read samples that remain within retention");
+        assert_eq!(retained_samples.len(), 2);
+        assert_eq!(retained_samples[0].sampled_at_unix_ms, 119_999);
+        assert_eq!(retained_samples[0].cpu_usage_percent, Some(40.0));
+        assert_eq!(retained_samples[1].sampled_at_unix_ms, 86_400_001);
+    }
+
+    #[tokio::test]
     async fn jump_host_schema_persists_routes_and_restricts_referenced_deletion() {
         let database = TestDatabase::new();
         let store = create_current_database(database.path()).await;

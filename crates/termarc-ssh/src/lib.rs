@@ -593,6 +593,8 @@ pub struct LinuxMetricsRequest<'a> {
     pub authentication: Authentication,
     pub confirmed_pins: HashMap<String, String>,
     pub timeout_duration: Duration,
+    /// 仅桌面监控请求固定的进程排行和架构信息
+    pub include_processes: bool,
 }
 
 /// MCP 可显式授权的固定只读 Linux 命令动作
@@ -690,21 +692,44 @@ pub struct LinuxDiskSnapshot {
     pub used_bytes: u64,
 }
 
-/// 从 Linux 系统接口读取的原始指标
+/// 进程名称与资源占用，不包含启动参数
 #[derive(Debug, Clone, PartialEq)]
+pub struct LinuxProcessSnapshot {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_usage_percent: f64,
+    pub memory_used_bytes: u64,
+}
+
+/// 单个网卡的累计收发字节数
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinuxNetworkSnapshot {
+    pub name: String,
+    pub received_bytes: u64,
+    pub transmitted_bytes: u64,
+}
+
+/// 从 Linux 系统接口读取的原始指标
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LinuxMetricsSnapshot {
     pub hostname: Option<String>,
     pub os_name: Option<String>,
     pub kernel_release: Option<String>,
     pub cpu_core_count: Option<u32>,
+    pub cpu_model: Option<String>,
+    pub architecture: Option<String>,
     pub uptime_seconds: Option<u64>,
     pub load_average: Option<[f64; 3]>,
     pub cpu_total_ticks: u64,
     pub cpu_idle_ticks: u64,
     pub memory_total_bytes: u64,
     pub memory_available_bytes: u64,
+    pub swap_total_bytes: Option<u64>,
+    pub swap_free_bytes: Option<u64>,
     pub network_received_bytes: Option<u64>,
     pub network_transmitted_bytes: Option<u64>,
+    pub network_interfaces: Vec<LinuxNetworkSnapshot>,
+    pub processes: Option<Vec<LinuxProcessSnapshot>>,
     pub disks: Vec<LinuxDiskSnapshot>,
 }
 
@@ -1886,7 +1911,7 @@ fn remote_path_is_within(path: &str, root: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
-/// 通过经过主机密钥校验的 SFTP 接口读取 Linux 系统指标
+/// 通过经过主机密钥校验的 SSH/SFTP 会话读取 Linux 系统指标
 pub async fn read_linux_metrics(
     request: LinuxMetricsRequest<'_>,
 ) -> std::result::Result<LinuxMetricsSnapshot, LinuxMetricsError> {
@@ -1899,7 +1924,9 @@ pub async fn read_linux_metrics(
         rejected_key: rejected_key.clone(),
     };
     let timeout_duration = request.timeout_duration;
+    let include_processes = request.include_processes;
     let operation = async move {
+        let started_at = Instant::now();
         let mut session =
             connect_transport(request.hostname, request.port, handler, proxy_jumps).await?;
         let auth_result = match prepared_authentication {
@@ -1936,10 +1963,24 @@ pub async fn read_linux_metrics(
         sftp.set_timeout(timeout_duration.as_secs().max(1));
         let snapshot = collect_linux_metrics(&sftp).await;
         let _ = sftp.close().await;
+        let mut snapshot = snapshot?;
+        let remaining = timeout_duration
+            .saturating_sub(started_at.elapsed())
+            .saturating_sub(Duration::from_millis(100))
+            .min(Duration::from_secs(2));
+        // 固定查询不可用时保留已经取得的系统指标
+        if include_processes
+            && !remaining.is_zero()
+            && let Ok(Ok((architecture, processes))) =
+                tokio::time::timeout(remaining, collect_monitor_processes(&session)).await
+        {
+            snapshot.architecture = architecture;
+            snapshot.processes = processes;
+        }
         let _ = session
             .disconnect(Disconnect::ByApplication, "Linux metrics collected", "en")
             .await;
-        snapshot.map(Some)
+        Ok(Some(snapshot))
     };
 
     match tokio::time::timeout(timeout_duration, operation).await {
@@ -2662,6 +2703,10 @@ async fn collect_linux_metrics(sftp: &SftpSession) -> Result<LinuxMetricsSnapsho
         .as_deref()
         .map(parse_network_bytes)
         .unwrap_or((None, None));
+    let network_interfaces = network_info
+        .as_deref()
+        .map(parse_network_interfaces)
+        .unwrap_or_default();
     let uptime_seconds = read_optional_sftp_text(sftp, "/proc/uptime")
         .await?
         .and_then(|value| value.split_whitespace().next()?.parse::<f64>().ok())
@@ -2669,9 +2714,9 @@ async fn collect_linux_metrics(sftp: &SftpSession) -> Result<LinuxMetricsSnapsho
     let load_average = read_optional_sftp_text(sftp, "/proc/loadavg")
         .await?
         .and_then(|value| parse_load_average(&value));
-    let cpu_core_count = read_optional_sftp_text(sftp, "/proc/cpuinfo")
-        .await?
-        .and_then(|value| parse_cpu_core_count(&value));
+    let cpu_info = read_optional_sftp_text(sftp, "/proc/cpuinfo").await?;
+    let cpu_core_count = cpu_info.as_deref().and_then(parse_cpu_core_count);
+    let cpu_model = cpu_info.as_deref().and_then(parse_cpu_model);
     let hostname = read_optional_sftp_text(sftp, "/proc/sys/kernel/hostname")
         .await?
         .map(|value| value.trim().to_owned())
@@ -2712,16 +2757,121 @@ async fn collect_linux_metrics(sftp: &SftpSession) -> Result<LinuxMetricsSnapsho
         os_name,
         kernel_release,
         cpu_core_count,
+        cpu_model,
+        architecture: None,
         uptime_seconds,
         load_average,
         cpu_total_ticks,
         cpu_idle_ticks,
         memory_total_bytes: memory_total_kib.saturating_mul(1024),
         memory_available_bytes: memory_available_kib.saturating_mul(1024),
+        swap_total_bytes: parse_memory_kib(&memory_info, "SwapTotal")
+            .map(|value| value.saturating_mul(1024)),
+        swap_free_bytes: parse_memory_kib(&memory_info, "SwapFree")
+            .map(|value| value.saturating_mul(1024)),
         network_received_bytes,
         network_transmitted_bytes,
+        network_interfaces,
+        processes: None,
         disks,
     })
+}
+
+/// 在已经鉴权的会话中读取架构与 CPU、内存占用前五的进程
+async fn collect_monitor_processes(
+    session: &russh::client::Handle<PinningHandler>,
+) -> Result<(Option<String>, Option<Vec<LinuxProcessSnapshot>>)> {
+    const COMMAND: &str = "printf '__TERMARC_ARCH__\\n'; uname -m; printf '__TERMARC_PROCESSES__\\n'; LC_ALL=C ps -eo pid=,pcpu=,rss=,comm= --sort=-pcpu | head -n 5; LC_ALL=C ps -eo pid=,pcpu=,rss=,comm= --sort=-rss | head -n 5";
+    let mut channel = session.channel_open_session().await?;
+    channel.exec(true, COMMAND.as_bytes()).await?;
+    let mut stdout = Vec::new();
+    let mut total_bytes = 0usize;
+    while let Some(message) = channel.wait().await {
+        let data = match message {
+            ChannelMsg::Data { data } => Some((data, true)),
+            ChannelMsg::ExtendedData { data, .. } => Some((data, false)),
+            _ => None,
+        };
+        if let Some((data, is_stdout)) = data {
+            total_bytes = total_bytes.saturating_add(data.len());
+            if total_bytes > 16 * 1024 {
+                let _ = channel.close().await;
+                bail!("监控进程查询输出超过限制");
+            }
+            if is_stdout {
+                stdout.extend_from_slice(&data);
+            }
+        }
+    }
+    let _ = channel.close().await;
+    Ok(parse_monitor_processes(std::str::from_utf8(&stdout)?))
+}
+
+fn parse_monitor_processes(contents: &str) -> (Option<String>, Option<Vec<LinuxProcessSnapshot>>) {
+    let architecture = contents
+        .split_once("__TERMARC_ARCH__\n")
+        .and_then(|(_, value)| value.lines().next())
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        })
+        .map(str::to_owned);
+    let mut processes = Vec::new();
+    if let Some((_, rows)) = contents.split_once("__TERMARC_PROCESSES__\n") {
+        for line in rows.lines().take(10) {
+            let mut fields = line.split_whitespace();
+            let Some(pid) = fields.next().and_then(|value| value.parse::<u32>().ok()) else {
+                continue;
+            };
+            let Some(cpu_usage_percent) = fields.next().and_then(|value| value.parse::<f64>().ok())
+            else {
+                continue;
+            };
+            let Some(memory_used_bytes) = fields
+                .next()
+                .and_then(|value| value.parse::<u64>().ok())
+                .and_then(|value| value.checked_mul(1024))
+            else {
+                continue;
+            };
+            let name = fields.collect::<Vec<_>>().join(" ");
+            if pid == 0
+                || !cpu_usage_percent.is_finite()
+                || cpu_usage_percent < 0.0
+                || name.is_empty()
+                || name.len() > 256
+                || name.chars().any(char::is_control)
+                || processes
+                    .iter()
+                    .any(|process: &LinuxProcessSnapshot| process.pid == pid)
+            {
+                continue;
+            }
+            processes.push(LinuxProcessSnapshot {
+                pid,
+                name,
+                cpu_usage_percent,
+                memory_used_bytes,
+            });
+        }
+    }
+    (architecture, (!processes.is_empty()).then_some(processes))
+}
+
+fn parse_cpu_model(contents: &str) -> Option<String> {
+    for name in ["model name", "Hardware", "Processor"] {
+        if let Some(value) = contents.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            (key.trim() == name && !value.trim().is_empty()).then(|| value.trim().to_owned())
+        }) {
+            return Some(value);
+        }
+    }
+    None
 }
 
 async fn read_required_sftp_text(sftp: &SftpSession, path: &str) -> Result<String> {
@@ -2783,14 +2933,27 @@ fn fallback_memory_available_kib(contents: &str) -> u64 {
 }
 
 fn parse_network_bytes(contents: &str) -> (Option<u64>, Option<u64>) {
-    let mut received = 0u64;
-    let mut transmitted = 0u64;
-    let mut found_interface = false;
+    let interfaces = parse_network_interfaces(contents);
+    if interfaces.is_empty() {
+        return (None, None);
+    }
+    let received = interfaces.iter().fold(0u64, |total, interface| {
+        total.saturating_add(interface.received_bytes)
+    });
+    let transmitted = interfaces.iter().fold(0u64, |total, interface| {
+        total.saturating_add(interface.transmitted_bytes)
+    });
+    (Some(received), Some(transmitted))
+}
+
+fn parse_network_interfaces(contents: &str) -> Vec<LinuxNetworkSnapshot> {
+    let mut interfaces = Vec::new();
     for line in contents.lines() {
         let Some((interface, counters)) = line.split_once(':') else {
             continue;
         };
-        if interface.trim() == "lo" {
+        let name = interface.trim();
+        if name == "lo" || name.is_empty() || name.chars().any(char::is_control) {
             continue;
         }
         let Ok(values) = counters
@@ -2803,15 +2966,13 @@ fn parse_network_bytes(contents: &str) -> (Option<u64>, Option<u64>) {
         if values.len() < 9 {
             continue;
         }
-        received = received.saturating_add(values[0]);
-        transmitted = transmitted.saturating_add(values[8]);
-        found_interface = true;
+        interfaces.push(LinuxNetworkSnapshot {
+            name: name.to_owned(),
+            received_bytes: values[0],
+            transmitted_bytes: values[8],
+        });
     }
-    if found_interface {
-        (Some(received), Some(transmitted))
-    } else {
-        (None, None)
-    }
+    interfaces
 }
 
 fn parse_linux_mount_points(contents: &str) -> Vec<String> {
@@ -2837,9 +2998,10 @@ fn parse_linux_mount_points(contents: &str) -> Vec<String> {
         "tmpfs",
     ];
     let mut mount_points = HashSet::from(["/".to_owned()]);
+    let mut sources = HashMap::new();
     for line in contents.lines() {
         let mut fields = line.split_whitespace();
-        let _source = fields.next();
+        let source = fields.next().unwrap_or_default();
         let Some(raw_mount_point) = fields.next() else {
             continue;
         };
@@ -2852,7 +3014,14 @@ fn parse_linux_mount_points(contents: &str) -> Vec<String> {
         let Some(mount_point) = unescape_proc_mount_field(raw_mount_point) else {
             continue;
         };
+        if (filesystem == "overlay" && mount_point != "/")
+            || mount_point.starts_with("/var/lib/docker/")
+            || mount_point.starts_with("/var/lib/containers/")
+        {
+            continue;
+        }
         if mount_point.starts_with('/') && !mount_point.contains('\0') {
+            sources.insert(mount_point.clone(), source.to_owned());
             mount_points.insert(mount_point);
         }
     }
@@ -2865,6 +3034,12 @@ fn parse_linux_mount_points(contents: &str) -> Vec<String> {
         } else {
             left.cmp(right)
         }
+    });
+    let mut seen_devices = HashSet::new();
+    mount_points.retain(|mount_point| {
+        sources.get(mount_point).is_none_or(|source| {
+            !source.starts_with("/dev/") || seen_devices.insert(source.clone())
+        })
     });
     mount_points.truncate(32);
     mount_points
@@ -5882,6 +6057,51 @@ mod tests {
     }
 
     #[test]
+    fn linux_mount_parser_hides_container_mounts_and_duplicate_devices() {
+        let mounts = concat!(
+            "/dev/vda1 /bind ext4 rw 0 0\n",
+            "/dev/vda1 / ext4 rw 0 0\n",
+            "overlay /var/lib/docker/overlay2/example/merged overlay rw 0 0\n",
+            "overlay /run/container/merged overlay rw 0 0\n",
+            "/dev/sdb1 /data xfs rw 0 0\n",
+        );
+        assert_eq!(parse_linux_mount_points(mounts), vec!["/", "/data"]);
+        assert_eq!(
+            parse_linux_mount_points("overlay / overlay rw 0 0\n"),
+            vec!["/"]
+        );
+    }
+
+    #[test]
+    fn linux_monitor_process_parser_bounds_rows_and_rejects_invalid_metrics() {
+        let output = concat!(
+            "__TERMARC_ARCH__\nx86_64\n__TERMARC_PROCESSES__\n",
+            "42 120.5 2048 worker pool\n",
+            "42 120.5 2048 worker pool\n",
+            "43 NaN 20 bad\n",
+            "44 -1 20 bad\n",
+            "45 0 18446744073709551615 overflow\n",
+            "0 0 0 invalid\n",
+            "46 0.0 4096 postgres\n",
+        );
+        let (architecture, processes) = parse_monitor_processes(output);
+        assert_eq!(architecture.as_deref(), Some("x86_64"));
+        let processes = processes.unwrap();
+        assert_eq!(processes.len(), 2);
+        assert_eq!(processes[0].name, "worker pool");
+        assert_eq!(processes[0].memory_used_bytes, 2 * 1024 * 1024);
+        assert_eq!(processes[0].cpu_usage_percent, 120.5);
+        assert_eq!(parse_monitor_processes("ps: unavailable"), (None, None));
+        let many = format!(
+            "__TERMARC_PROCESSES__\n{}",
+            (1..=100)
+                .map(|pid| format!("{pid} 0 1 process\n"))
+                .collect::<String>()
+        );
+        assert_eq!(parse_monitor_processes(&many).1.unwrap().len(), 10);
+    }
+
+    #[test]
     fn linux_cpu_parser_sums_ticks_and_idle_fields() {
         assert_eq!(
             parse_cpu_ticks("cpu 10 2 3 40 5 6 7 8 9\ncpu0 1 2 3 4").unwrap(),
@@ -5916,6 +6136,11 @@ mod tests {
         );
 
         assert_eq!(parse_network_bytes(network), (Some(120), Some(230)));
+        let interfaces = parse_network_interfaces(network);
+        assert_eq!(interfaces.len(), 2);
+        assert_eq!(interfaces[0].name, "eth0");
+        assert_eq!(interfaces[0].received_bytes, 100);
+        assert_eq!(interfaces[1].transmitted_bytes, 30);
         assert_eq!(
             parse_network_bytes("bad0: 10 invalid 0 0 0 0 0 0 20"),
             (None, None)
@@ -5937,6 +6162,11 @@ mod tests {
     fn linux_system_identity_parsers_handle_common_proc_and_os_release_values() {
         let cpu_info = "processor : 0\nmodel name : Sample\nprocessor : 1\n";
         assert_eq!(parse_cpu_core_count(cpu_info), Some(2));
+        assert_eq!(parse_cpu_model(cpu_info).as_deref(), Some("Sample"));
+        assert_eq!(
+            parse_cpu_model("Hardware : ARM board\n").as_deref(),
+            Some("ARM board")
+        );
         assert_eq!(parse_cpu_core_count("model name : Sample"), None);
         assert_eq!(
             parse_os_name("ID=ubuntu\nPRETTY_NAME=\"Ubuntu 24.04 LTS\"\n"),

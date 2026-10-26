@@ -17,7 +17,7 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
 
   return (
     <div className="transfer-queue-pane">
-      <div className="transfer-queue-heading"><strong>{t("文件传输")}</strong><div className="transfer-queue-heading-actions"><span>{items.length} {t("项")}</span>{cancellableItems.length > 0 && <button type="button" className="danger-button transfer-clear-button transfer-cancel-all-button" title={t("取消所有未完成传输")} onClick={() => cancellableItems.forEach((item) => onCancel(item.id))}>{t("取消未完成")}</button>}{hasFinishedItems && <button type="button" className="secondary-button transfer-clear-button" onClick={onClearFinished}>{t("清除已结束")}</button>}</div></div>
+      <div className="transfer-queue-heading"><strong>{t("文件传输")}</strong><div className="transfer-queue-heading-actions"><span>{items.length} {t("项")}</span>{cancellableItems.length > 0 && <button type="button" className="danger-button transfer-clear-button transfer-cancel-all-button" data-tooltip={t("取消所有未完成传输")} onClick={() => cancellableItems.forEach((item) => onCancel(item.id))}>{t("取消未完成")}</button>}{hasFinishedItems && <button type="button" className="secondary-button transfer-clear-button" onClick={onClearFinished}>{t("清除已结束")}</button>}</div></div>
       <div className="transfer-queue-list">
         {items.slice().reverse().map((item) => {
           const progress = item.totalBytes && item.totalBytes > 0
@@ -46,8 +46,8 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
                       : item.status === "failed" || item.status === "cancelled" ? <CircleX size={15} /> : null}
                   {t(statusLabel)}
                 </span>
-                {(item.status === "queued" || item.status === "running") && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("取消")} ${item.fileName}`} onClick={() => onCancel(item.id)}><X size={16} /></button>}
-                {canRetryFileTransfer(item.status, item.retryable !== false) && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("重试")} ${item.fileName}`} title={t("重试")} onClick={() => onRetry(item.id)}><RotateCcw size={16} /></button>}
+                {(item.status === "queued" || item.status === "running") && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("取消")} ${item.fileName}`} data-tooltip={`${t("取消")} ${item.fileName}`} onClick={() => onCancel(item.id)}><X size={16} /></button>}
+                {canRetryFileTransfer(item.status, item.retryable !== false) && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("重试")} ${item.fileName}`} data-tooltip={t("重试")} onClick={() => onRetry(item.id)}><RotateCcw size={16} /></button>}
               </div>
               {(hasDeterminateProgress || hasIndeterminateProgress) && <div
                 className={`transfer-queue-progress ${item.status}${hasIndeterminateProgress ? " indeterminate" : ""}`}

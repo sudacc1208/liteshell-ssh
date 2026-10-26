@@ -389,6 +389,25 @@ pub mod domain {
         pub usage_percent: Option<f64>,
     }
 
+    /// 单个网卡的实时收发速率
+    #[derive(Debug, Clone, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ServerNetworkMetrics {
+        pub name: String,
+        pub receive_bytes_per_second: Option<u64>,
+        pub transmit_bytes_per_second: Option<u64>,
+    }
+
+    /// 桌面监控中的进程资源占用，不返回启动参数
+    #[derive(Debug, Clone, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ServerProcessMetrics {
+        pub pid: u32,
+        pub name: String,
+        pub cpu_usage_percent: f64,
+        pub memory_used_bytes: u64,
+    }
+
     /// 一次 Linux 服务器指标采集结果
     #[derive(Debug, Clone, PartialEq, Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -397,14 +416,22 @@ pub mod domain {
         pub os_name: Option<String>,
         pub kernel_release: Option<String>,
         pub cpu_core_count: Option<u32>,
+        pub cpu_model: Option<String>,
+        pub architecture: Option<String>,
         pub uptime_seconds: Option<u64>,
         pub load_average: Option<[f64; 3]>,
         pub cpu_usage_percent: Option<f64>,
         pub memory_total_bytes: u64,
         pub memory_used_bytes: u64,
         pub memory_usage_percent: Option<f64>,
+        pub swap_total_bytes: Option<u64>,
+        pub swap_used_bytes: Option<u64>,
+        pub swap_usage_percent: Option<f64>,
         pub network_receive_bytes_per_second: Option<u64>,
         pub network_transmit_bytes_per_second: Option<u64>,
+        pub network_interfaces: Vec<ServerNetworkMetrics>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub processes: Option<Vec<ServerProcessMetrics>>,
         pub disks: Vec<ServerDiskMetrics>,
     }
 
@@ -893,7 +920,7 @@ pub mod domain {
     )]
     pub enum ServerMetricsResult {
         Collected {
-            metrics: ServerMetrics,
+            metrics: Box<ServerMetrics>,
         },
         AuthenticationRejected,
         HostKeyConfirmationRequired {
@@ -1015,6 +1042,7 @@ struct PreviousMetricsSample {
     cpu_idle_ticks: u64,
     network_received_bytes: Option<u64>,
     network_transmitted_bytes: Option<u64>,
+    network_interfaces: Vec<termarc_ssh::LinuxNetworkSnapshot>,
 }
 
 impl Drop for FileTransferGuard {
@@ -2154,6 +2182,7 @@ impl AppCore {
             authentication,
             confirmed_pins: pins,
             timeout_duration: Duration::from_secs(u64::from(connection.connect_timeout_secs)),
+            include_processes: true,
         })
         .await
         {
@@ -2187,7 +2216,9 @@ impl AppCore {
 
         let metrics = self.server_metrics_from_snapshot(id, snapshot)?;
         self.record_monitor_history_sample(id, &metrics).await;
-        Ok(ServerMetricsResult::Collected { metrics })
+        Ok(ServerMetricsResult::Collected {
+            metrics: Box::new(metrics),
+        })
     }
 
     async fn record_monitor_history_sample(&self, host_id: &str, metrics: &ServerMetrics) {
@@ -2275,6 +2306,7 @@ impl AppCore {
                     cpu_idle_ticks: snapshot.cpu_idle_ticks,
                     network_received_bytes: snapshot.network_received_bytes,
                     network_transmitted_bytes: snapshot.network_transmitted_bytes,
+                    network_interfaces: snapshot.network_interfaces.clone(),
                 },
             )
         };
@@ -2297,6 +2329,47 @@ impl AppCore {
         );
         let memory_usage_percent = (snapshot.memory_total_bytes > 0)
             .then(|| memory_used_bytes as f64 / snapshot.memory_total_bytes as f64 * 100.0);
+        let swap_used_bytes = snapshot
+            .swap_total_bytes
+            .zip(snapshot.swap_free_bytes)
+            .map(|(total, free)| total.saturating_sub(free.min(total)));
+        let swap_usage_percent = snapshot
+            .swap_total_bytes
+            .zip(swap_used_bytes)
+            .and_then(|(total, used)| (total > 0).then(|| used as f64 / total as f64 * 100.0));
+        let network_interfaces = snapshot
+            .network_interfaces
+            .into_iter()
+            .map(|interface| {
+                let previous_interface = previous.as_ref().and_then(|sample| {
+                    sample
+                        .network_interfaces
+                        .iter()
+                        .find(|value| value.name == interface.name)
+                });
+                domain::ServerNetworkMetrics {
+                    name: interface.name,
+                    receive_bytes_per_second: previous_interface.and_then(|sample| {
+                        elapsed.and_then(|elapsed| {
+                            bytes_per_second(
+                                Some(sample.received_bytes),
+                                Some(interface.received_bytes),
+                                elapsed,
+                            )
+                        })
+                    }),
+                    transmit_bytes_per_second: previous_interface.and_then(|sample| {
+                        elapsed.and_then(|elapsed| {
+                            bytes_per_second(
+                                Some(sample.transmitted_bytes),
+                                Some(interface.transmitted_bytes),
+                                elapsed,
+                            )
+                        })
+                    }),
+                }
+            })
+            .collect();
         let disks = snapshot
             .disks
             .into_iter()
@@ -2313,12 +2386,17 @@ impl AppCore {
             os_name: snapshot.os_name,
             kernel_release: snapshot.kernel_release,
             cpu_core_count: snapshot.cpu_core_count,
+            cpu_model: snapshot.cpu_model,
+            architecture: snapshot.architecture,
             uptime_seconds: snapshot.uptime_seconds,
             load_average: snapshot.load_average,
             cpu_usage_percent,
             memory_total_bytes: snapshot.memory_total_bytes,
             memory_used_bytes,
             memory_usage_percent,
+            swap_total_bytes: snapshot.swap_total_bytes,
+            swap_used_bytes,
+            swap_usage_percent,
             network_receive_bytes_per_second: previous.as_ref().and_then(|sample| {
                 elapsed.and_then(|elapsed| {
                     bytes_per_second(
@@ -2336,6 +2414,18 @@ impl AppCore {
                         elapsed,
                     )
                 })
+            }),
+            network_interfaces,
+            processes: snapshot.processes.map(|processes| {
+                processes
+                    .into_iter()
+                    .map(|process| domain::ServerProcessMetrics {
+                        pid: process.pid,
+                        name: process.name,
+                        cpu_usage_percent: process.cpu_usage_percent,
+                        memory_used_bytes: process.memory_used_bytes,
+                    })
+                    .collect()
             }),
             disks,
         };
@@ -4031,6 +4121,7 @@ impl AppCore {
             authentication,
             confirmed_pins: pins,
             timeout_duration: Duration::from_secs(u64::from(connection.connect_timeout_secs)),
+            include_processes: false,
         })
         .await;
         let (result, execution_result, error_kind) = match collected {
@@ -4065,7 +4156,13 @@ impl AppCore {
                     }
                 }
                 match self.server_metrics_from_snapshot(id, snapshot) {
-                    Ok(metrics) => (ServerMetricsResult::Collected { metrics }, "success", None),
+                    Ok(metrics) => (
+                        ServerMetricsResult::Collected {
+                            metrics: Box::new(metrics),
+                        },
+                        "success",
+                        None,
+                    ),
                     Err(error) => {
                         self.audit_mcp_call(
                             started_at,
@@ -6298,6 +6395,56 @@ mod tests {
             host_id
         );
 
+        for access_level in [0, 1, 0, 1, 0, 1, 0, 1] {
+            let mut concurrent_settings = desktop_core
+                .get_mcp_access_settings()
+                .await
+                .expect("load MCP settings before the concurrent save");
+            concurrent_settings.hosts[0].access_level = access_level;
+
+            let save = desktop_core.save_mcp_access_settings(concurrent_settings);
+            let first_read = mcp_core.get_mcp_host(host_id);
+            let second_read = mcp_core.get_mcp_host(host_id);
+            let (saved, first_read, second_read) = tokio::join!(save, first_read, second_read);
+            assert_eq!(
+                saved
+                    .expect("save MCP settings while requests are active")
+                    .hosts[0]
+                    .access_level,
+                access_level
+            );
+
+            for result in [first_read, second_read] {
+                match result {
+                    Ok(host) => assert_eq!(host.id, host_id),
+                    Err(error) => assert!(
+                        error
+                            .to_string()
+                            .contains("MCP 主机未授权或 MCP 访问已关闭"),
+                        "unexpected MCP read failure during settings save: {error:#}"
+                    ),
+                }
+            }
+        }
+
+        let mut restored_settings = desktop_core
+            .get_mcp_access_settings()
+            .await
+            .expect("reload MCP settings after concurrent saves");
+        restored_settings.hosts[0].access_level = 1;
+        desktop_core
+            .save_mcp_access_settings(restored_settings)
+            .await
+            .expect("restore read-only MCP access before revocation check");
+        assert_eq!(
+            mcp_core
+                .get_mcp_host(host_id)
+                .await
+                .expect("read the restored host")
+                .id,
+            host_id
+        );
+
         let mut revoked_settings = desktop_core
             .get_mcp_access_settings()
             .await
@@ -6328,14 +6475,21 @@ mod tests {
             os_name: Some("Debian 13".to_owned()),
             kernel_release: Some("6.12.0".to_owned()),
             cpu_core_count: Some(4),
+            cpu_model: Some("Test CPU".to_owned()),
+            architecture: Some("x86_64".to_owned()),
             uptime_seconds: Some(86_400),
             load_average: Some([0.1, 0.2, 0.3]),
             cpu_usage_percent: Some(25.0),
             memory_total_bytes: 1024,
             memory_used_bytes: 512,
             memory_usage_percent: Some(50.0),
+            swap_total_bytes: Some(0),
+            swap_used_bytes: Some(0),
+            swap_usage_percent: None,
             network_receive_bytes_per_second: Some(100),
             network_transmit_bytes_per_second: Some(200),
+            network_interfaces: Vec::new(),
+            processes: None,
             disks: vec![ServerDiskMetrics {
                 mount_point: "/".to_owned(),
                 total_bytes: 2048,
@@ -6344,7 +6498,9 @@ mod tests {
             }],
         };
 
-        let result = ServerSystemInfoResult::from(ServerMetricsResult::Collected { metrics });
+        let result = ServerSystemInfoResult::from(ServerMetricsResult::Collected {
+            metrics: Box::new(metrics),
+        });
         let serialized = serde_json::to_value(result).expect("serialize system info");
 
         assert_eq!(serialized["status"], "collected");
@@ -6353,6 +6509,62 @@ mod tests {
         assert!(serialized["systemInfo"].get("cpuUsagePercent").is_none());
         assert!(serialized["systemInfo"].get("memoryTotalBytes").is_none());
         assert!(serialized["systemInfo"].get("disks").is_none());
+        assert!(serialized["systemInfo"].get("processes").is_none());
+        assert!(serialized["systemInfo"].get("swapTotalBytes").is_none());
+    }
+
+    #[tokio::test]
+    async fn monitor_snapshot_handles_swap_and_reset_network_counters() {
+        let database = TestDatabase::new();
+        let store = Store::open_writable(&database.path)
+            .await
+            .expect("open test store");
+        let core = AppCore::new(store);
+        let snapshot = |received_bytes| termarc_ssh::LinuxMetricsSnapshot {
+            memory_total_bytes: 4096,
+            memory_available_bytes: 1024,
+            swap_total_bytes: Some(2048),
+            swap_free_bytes: Some(512),
+            network_interfaces: vec![termarc_ssh::LinuxNetworkSnapshot {
+                name: "eth0".to_owned(),
+                received_bytes,
+                transmitted_bytes: 200,
+            }],
+            ..Default::default()
+        };
+        let first = core
+            .server_metrics_from_snapshot("fixture", snapshot(100))
+            .unwrap();
+        assert_eq!(first.memory_used_bytes, 3072);
+        assert_eq!(first.swap_used_bytes, Some(1536));
+        assert_eq!(first.swap_usage_percent, Some(75.0));
+        assert_eq!(first.network_interfaces[0].receive_bytes_per_second, None);
+        assert!(
+            serde_json::to_value(&first)
+                .unwrap()
+                .get("processes")
+                .is_none()
+        );
+
+        let reset = core
+            .server_metrics_from_snapshot("fixture", snapshot(10))
+            .unwrap();
+        assert_eq!(reset.network_interfaces[0].receive_bytes_per_second, None);
+        assert_eq!(
+            reset.network_interfaces[0].transmit_bytes_per_second,
+            Some(0)
+        );
+
+        let mut no_swap = snapshot(10);
+        no_swap.swap_total_bytes = Some(0);
+        no_swap.swap_free_bytes = Some(4096);
+        no_swap.network_interfaces[0].name = "eth1".to_owned();
+        let result = core
+            .server_metrics_from_snapshot("fixture", no_swap)
+            .unwrap();
+        assert_eq!(result.swap_used_bytes, Some(0));
+        assert_eq!(result.swap_usage_percent, None);
+        assert_eq!(result.network_interfaces[0].receive_bytes_per_second, None);
     }
 
     #[test]

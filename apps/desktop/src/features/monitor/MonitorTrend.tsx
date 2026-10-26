@@ -36,6 +36,48 @@ const chartWidth = 240;
 const chartHeight = 56;
 const chartPadding = { left: 2, right: 2, top: 4, bottom: 4 };
 
+type NetworkSample = {
+  updatedAt: number;
+  metrics: {
+    networkReceiveBytesPerSecond: number | null;
+    networkTransmitBytesPerSecond: number | null;
+    networkInterfaces: { name: string; receiveBytesPerSecond: number | null; transmitBytesPerSecond: number | null }[];
+  };
+};
+
+export function MonitorNetworkTrend({ samples, interfaceName, t, formatRate }: {
+  samples: NetworkSample[];
+  interfaceName: string;
+  t: (text: string) => string;
+  formatRate: (value: number) => string;
+}) {
+  const now = samples.at(-1)?.updatedAt ?? 0;
+  const rangeStart = now - 60_000;
+  const points: MonitorHistoryPoint[] = samples.filter((sample) => sample.updatedAt >= rangeStart).map((sample) => {
+    const network = sample.metrics.networkInterfaces.find((value) => value.name === interfaceName);
+    return {
+      sampledAtUnixMs: sample.updatedAt,
+      cpuUsagePercent: null,
+      memoryUsagePercent: null,
+      networkReceiveBytesPerSecond: interfaceName ? network?.receiveBytesPerSecond ?? null : sample.metrics.networkReceiveBytesPerSecond,
+      networkTransmitBytesPerSecond: interfaceName ? network?.transmitBytesPerSecond ?? null : sample.metrics.networkTransmitBytesPerSecond,
+    };
+  });
+  const maximum = Math.max(1, ...points.flatMap((point) => [point.networkReceiveBytesPerSecond ?? 0, point.networkTransmitBytesPerSecond ?? 0]));
+  const hasTrend = points.filter((point) => point.networkReceiveBytesPerSecond !== null || point.networkTransmitBytesPerSecond !== null).length > 1;
+  return <div className="monitor-live-network">
+    <div className="monitor-history-legend network"><span className="receive"><i />{t("接收")}</span><span className="send"><i />{t("发送")}</span><small>{formatRate(maximum)}</small></div>
+    <svg className="monitor-history-chart network" viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label={t("最近一分钟网络趋势")}>
+      <path className="monitor-history-grid" d={`M0 5H${chartWidth} M0 ${chartHeight / 2}H${chartWidth} M0 ${chartHeight - 5}H${chartWidth}`} />
+      {hasTrend ? <>
+        <path className="receive" d={linePath(points, (point) => point.networkReceiveBytesPerSecond, maximum, rangeStart, now)} />
+        <path className="send" d={linePath(points, (point) => point.networkTransmitBytesPerSecond, maximum, rangeStart, now)} />
+      </> : <text className="monitor-history-empty" x={chartWidth / 2} y={chartHeight / 2 + 4} textAnchor="middle">{t("趋势数据积累中")}</text>}
+    </svg>
+    <div className="monitor-history-time-axis"><span>{t("60 秒前")}</span><span>{t("现在")}</span></div>
+  </div>;
+}
+
 export function MonitorTrend({ hostId, retentionDays, currentSample, t }: MonitorTrendProps) {
   const availableRanges = monitorTrendRanges.filter(({ hours }) => hours <= retentionDays * 24);
   const [rangeHours, setRangeHours] = useState<number>(1);
@@ -137,16 +179,21 @@ function linePath(
   rangeStart: number,
   rangeEnd: number,
 ): string {
+  let connected = false;
   const drawable = points.flatMap((point) => {
     const metric = value(point);
-    if (metric === null) return [];
+    if (metric === null || !Number.isFinite(metric)) {
+      connected = false;
+      return [];
+    }
     const timeRange = Math.max(1, rangeEnd - rangeStart);
     const width = chartWidth - chartPadding.left - chartPadding.right;
     const height = chartHeight - chartPadding.top - chartPadding.bottom;
     const x = chartPadding.left + ((point.sampledAtUnixMs - rangeStart) / timeRange) * width;
     const y = chartHeight - chartPadding.bottom - (Math.max(0, Math.min(maximum, metric)) / maximum) * height;
-    return [`${x.toFixed(1)},${y.toFixed(1)}`];
+    const command = connected ? "L" : "M";
+    connected = true;
+    return [`${command}${x.toFixed(1)},${y.toFixed(1)}`];
   });
-  const path = drawable.map((coordinate, index) => `${index === 0 ? "M" : "L"}${coordinate}`).join(" ");
-  return drawable.length === 1 ? `${path} L${drawable[0]}` : path;
+  return drawable.join(" ");
 }

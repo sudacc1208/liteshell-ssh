@@ -50,14 +50,12 @@ fn command_result<T, E: Display>(
 #[serde(rename_all = "camelCase")]
 struct ApplicationInfo {
     version: String,
-    database_path: PathBuf,
 }
 
 #[tauri::command]
 fn get_application_info() -> Result<ApplicationInfo, String> {
     Ok(ApplicationInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
-        database_path: default_database_path().map_err(|error| error.to_string())?,
     })
 }
 

@@ -1,10 +1,11 @@
-import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { TerminalSessionResult } from "./features/terminal/TerminalSession";
-import { shouldSampleSelectedHostMetrics } from "./features/monitor/monitorSampling";
-import { MonitorTrend } from "./features/monitor/MonitorTrend";
+import { shouldSampleSelectedHostMetrics, type MonitorSessionStatus } from "./features/monitor/monitorSampling";
+import { MonitorNetworkTrend, MonitorTrend } from "./features/monitor/MonitorTrend";
 import { CommandSnippetDialog } from "./features/terminal/CommandSnippetDialog";
+import { CommandHistoryDialog } from "./features/terminal/CommandHistoryDialog";
 import { SshConfigImportDialog } from "./features/connections/SshConfigImportDialog";
 import type { OpenSshConfigHost } from "./features/connections/openSshConfig";
 import { RemoteDirectoryPane, type RemoteDirectoryEntry, type RemoteFileClipboard, type SftpHostKeyEvent } from "./features/sftp/RemoteDirectoryPane";
@@ -12,11 +13,53 @@ import { TransferQueuePane } from "./features/sftp/TransferQueuePane";
 import { canRetryFileTransfer, isFinishedFileTransfer, type FileTransferQueueItem, type FileTransferRequest, type FileTransferResult, type FileTransferStreamMessage, type QueuedFileTransfer } from "./features/sftp/transferTypes";
 import { ForwardPane, type PortForwardDraft, type PortForwardInfo } from "./features/forwarding/ForwardPane";
 import { LocaleContext, translateText, useLocaleText, type AppLocale } from "./lib/localization";
+import { TooltipLayer } from "./components/TooltipLayer";
+import { ApplicationInfoCard, type ApplicationInfo } from "./components/ApplicationInfoCard";
+import { MessageDialogHost } from "./components/MessageDialogProvider";
+import { useMessageDialogs } from "./components/messageDialogContext";
+import { ToastViewport, type ToastNotice, type ToastNoticeInput } from "./components/ToastViewport";
 import {
-  Activity, BookmarkPlus, Check, Columns2, Copy, FileInput, Folder, FolderPlus, History, Maximize2, Minimize2,
-  MoreHorizontal, Pencil, Plus, RotateCcw, Search, Server,
-  Settings2, ShieldCheck, SquareTerminal, Star, Trash2, X,
+  Activity, Clock3, Columns2, Copy, FileInput, Folder, FolderOpen, FolderPlus, History, Maximize2, Minimize2,
+  Moon, MoreHorizontal, Pencil, Plus, RotateCcw, Search, Server,
+  Settings2, ShieldCheck, SquareTerminal, Star, Sun, Trash2, X, Zap,
 } from "lucide-react";
+
+const terminalCopySuffixPattern = /(?:（副本(?:\s+(\d+))?）|\s+\(copy(?:\s+(\d+))?\)|\s*\((\d+)\))$/i;
+const workspaceSidebarWidthStorageKey = "termarc.workspace-sidebar-width.v1";
+const minWorkspaceSidebarWidth = 220;
+const maxWorkspaceSidebarWidth = 420;
+
+function defaultWorkspaceSidebarWidth(viewportWidth: number) {
+  if (viewportWidth <= 520) return 58;
+  if (viewportWidth <= 760) return 222;
+  return 300;
+}
+
+function clampWorkspaceSidebarWidth(width: number, viewportWidth: number) {
+  const maxWidth = Math.max(minWorkspaceSidebarWidth, Math.min(maxWorkspaceSidebarWidth, viewportWidth - 300));
+  return Math.round(Math.max(minWorkspaceSidebarWidth, Math.min(maxWidth, width)));
+}
+
+function readWorkspaceSidebarWidth() {
+  try {
+    const stored = window.localStorage.getItem(workspaceSidebarWidthStorageKey);
+    if (stored === null) return null;
+    const width = Number(stored);
+    return Number.isFinite(width)
+      ? Math.round(Math.max(minWorkspaceSidebarWidth, Math.min(maxWorkspaceSidebarWidth, width)))
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistWorkspaceSidebarWidth(width: number) {
+  try {
+    window.localStorage.setItem(workspaceSidebarWidthStorageKey, String(width));
+  } catch {
+    // 浏览器存储不可用时保留本次运行的宽度
+  }
+}
 
 type AuthKind = "password" | "private_key";
 type ConnectionDialogInitialValues = {
@@ -83,10 +126,6 @@ type ConnectionPreferences = {
   defaultConnectTimeoutSecs: number;
   defaultAutoReconnect: boolean;
 };
-type ApplicationInfo = {
-  version: string;
-  databasePath: string;
-};
 type MonitorPreferences = {
   refreshIntervalSecs: number;
   cpuAlertPercent: number;
@@ -94,7 +133,11 @@ type MonitorPreferences = {
   diskAlertPercent: number;
   historyRetentionDays: number;
 };
-type MonitorSample = { metrics: ServerMetrics; updatedAt: number };
+type MonitorSample = {
+  metrics: ServerMetrics;
+  updatedAt: number;
+  recentSamples?: { metrics: ServerMetrics; updatedAt: number }[];
+};
 type McpCommandActionId = "list_processes" | "list_listening_ports" | "list_services";
 type McpHostPermission = {
   hostId: string;
@@ -189,7 +232,7 @@ const workspacePaneLabels: Record<WorkspacePaneKey, UtilityPane> = {
 const defaultWorkspaceLayoutPreferences: WorkspaceLayoutPreferences = {
   filePaneSharePercent: 38,
   terminalExpanded: false,
-  monitorOpen: false,
+  monitorOpen: true,
   activePane: "files",
 };
 const defaultTerminalPreferences: TerminalPreferences = {
@@ -362,7 +405,13 @@ function runtimeLogStatusClass(level: RuntimeLogEntry["level"]) {
   return "log-event-status success";
 }
 
+function isDuplicateGroupNameError(error: unknown) {
+  const message = String(error).toLowerCase();
+  return message.includes("unique constraint failed") && message.includes("host_groups.name");
+}
+
 function App() {
+  const { confirm } = useMessageDialogs();
   const [hosts, setHosts] = useState<Connection[]>([]);
   const [groups, setGroups] = useState<ConnectionGroup[]>([]);
   const [activePane, setActivePane] = useState<UtilityPane>(workspacePaneLabels[defaultWorkspaceLayoutPreferences.activePane]);
@@ -370,12 +419,25 @@ function App() {
   const [monitorReloadCount, setMonitorReloadCount] = useState(0);
   const [monitorSamples, setMonitorSamples] = useState<Record<string, MonitorSample>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"preferences" | "mcp">("preferences");
+  const [workspaceSidebarWidth, setWorkspaceSidebarWidth] = useState<number | null>(readWorkspaceSidebarWidth);
+  const [compactSidebarViewport, setCompactSidebarViewport] = useState(() => window.matchMedia("(max-width: 520px)").matches);
+  const [resizingWorkspaceSidebar, setResizingWorkspaceSidebar] = useState(false);
+  const [appWindowMaximized, setAppWindowMaximized] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"preferences" | "application-info" | "mcp">("preferences");
   const [applicationInfo, setApplicationInfo] = useState<ApplicationInfo | null>(null);
   const [applicationInfoError, setApplicationInfoError] = useState("");
-  const [applicationInfoCopied, setApplicationInfoCopied] = useState(false);
   const [applicationPreferences, setApplicationPreferences] = useState(defaultApplicationPreferences);
   const t = useCallback((text: string) => translateText(applicationPreferences.locale, text), [applicationPreferences.locale]);
+  const [toastNotices, setToastNotices] = useState<ToastNotice[]>([]);
+  const toastSequenceRef = useRef(0);
+  const notifyToast = useCallback((notice: ToastNoticeInput) => {
+    const id = toastSequenceRef.current + 1;
+    toastSequenceRef.current = id;
+    setToastNotices((current) => [{ ...notice, id }, ...current].slice(0, 3));
+  }, []);
+  const dismissToast = useCallback((id: number) => {
+    setToastNotices((current) => current.filter((notice) => notice.id !== id));
+  }, []);
   const [applicationPreferencesLoaded, setApplicationPreferencesLoaded] = useState(() => !isTauri());
   const [applicationPreferencesError, setApplicationPreferencesError] = useState("");
   const [terminalPreferences, setTerminalPreferences] = useState(defaultTerminalPreferences);
@@ -436,7 +498,12 @@ function App() {
   const [terminalSplitShare, setTerminalSplitShare] = useState(50);
   const [terminalSearchRequest, setTerminalSearchRequest] = useState<{ clientKey: string; requestId: number }>({ clientKey: "", requestId: 0 });
   const [terminalTextInsertRequest, setTerminalTextInsertRequest] = useState<TerminalTextInsertRequest | null>(null);
+  const [terminalCommandHistory, setTerminalCommandHistory] = useState<Record<string, string[]>>({});
+  const [commandHistoryDialogOpen, setCommandHistoryDialogOpen] = useState(false);
   const [commandSnippetDialogOpen, setCommandSnippetDialogOpen] = useState(false);
+  const [commandSnippetCloseRequest, setCommandSnippetCloseRequest] = useState(0);
+  const closeCommandSnippetDialog = useCallback(() => setCommandSnippetDialogOpen(false), []);
+  const closeCommandHistoryDialog = useCallback(() => setCommandHistoryDialogOpen(false), []);
   const [sessionPickerOpen, setSessionPickerOpen] = useState(false);
   const [renamingTerminalKey, setRenamingTerminalKey] = useState("");
   const [terminalLabelDraft, setTerminalLabelDraft] = useState("");
@@ -460,7 +527,8 @@ function App() {
   const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyPrompt | null>(null);
   const [confirmingHostKey, setConfirmingHostKey] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const settingsRef = useRef<HTMLDialogElement>(null);
+  const workspaceSidebarRef = useRef<HTMLElement>(null);
+  const workspaceSidebarResizeStartRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const hostKeyDialogRef = useRef<HTMLDialogElement>(null);
   const mcpApprovalDialogRef = useRef<HTMLDialogElement>(null);
   const sessionContextMenuRef = useRef<HTMLDivElement>(null);
@@ -489,8 +557,10 @@ function App() {
   const selectedHostMonitorSample = selectedHostMonitorCacheKey ? monitorSamples[selectedHostMonitorCacheKey] ?? null : null;
   const selectedRemoteEntries = selectedRemoteFiles && selectedRemoteFiles.hostId === selectedHost?.id ? selectedRemoteFiles.entries : [];
   const showSessionPicker = sessionPickerOpen || terminalSessions.length === 0;
-  const showSessionBar = terminalSessions.length > 0;
-  const workbenchRows = showSessionBar
+  const showSessionBar = terminalSessions.length > 0 || settingsOpen;
+  const workbenchRows = settingsOpen
+    ? "38px minmax(0, 1fr)"
+    : showSessionBar
     ? terminalExpanded || showSessionPicker
       ? "38px minmax(0, 1fr)"
       : `38px minmax(140px, 1fr) 5px minmax(180px, ${fileShare}%)`
@@ -498,8 +568,17 @@ function App() {
   const selectedHostConnectionKey = activeTerminal?.status === "connected" ? activeTerminal.clientKey : null;
   const selectedHostSshSessionId = activeTerminal?.status === "connected" ? activeTerminal.sessionId : null;
   const selectedHostConnected = Boolean(selectedHostConnectionKey);
-  const canShowMonitor = !showSessionPicker && selectedHostConnected && Boolean(selectedHost);
-  const showMonitor = monitorOpen && canShowMonitor;
+  const hasActiveServer = !showSessionPicker && Boolean(activeTerminal && selectedHost);
+  const showMonitor = monitorOpen && hasActiveServer;
+  const showConnectionPicker = showSessionPicker || !selectedHost || !activeTerminal;
+  const showWorkspaceSidebar = settingsOpen || showConnectionPicker || showMonitor;
+  const maxResizableSidebarWidth = Math.max(minWorkspaceSidebarWidth, Math.min(maxWorkspaceSidebarWidth, window.innerWidth - 300));
+  const effectiveWorkspaceSidebarWidth = workspaceSidebarWidth === null
+    ? defaultWorkspaceSidebarWidth(window.innerWidth)
+    : clampWorkspaceSidebarWidth(workspaceSidebarWidth, window.innerWidth);
+  const appShellStyle = workspaceSidebarWidth !== null && !compactSidebarViewport
+    ? { "--workspace-sidebar-width": `${effectiveWorkspaceSidebarWidth}px` } as CSSProperties
+    : undefined;
   const sampleSelectedHostMetrics = shouldSampleSelectedHostMetrics({
     hostId: selectedHost?.id ?? null,
     sessionStatus: activeTerminal?.status ?? null,
@@ -575,7 +654,18 @@ function App() {
   }, [queueHostKeyPrompt, selectedHost]);
 
   const saveMonitorSample = useCallback((cacheKey: string, sample: MonitorSample) => {
-    setMonitorSamples((current) => ({ ...current, [cacheKey]: sample }));
+    setMonitorSamples((current) => ({
+      ...current,
+      [cacheKey]: {
+        ...sample,
+        recentSamples: [
+          ...(current[cacheKey]?.recentSamples ?? [])
+            .filter((point) => point.updatedAt > sample.updatedAt - 60_000 && point.updatedAt < sample.updatedAt)
+            .slice(-119),
+          { metrics: sample.metrics, updatedAt: sample.updatedAt },
+        ],
+      },
+    }));
   }, []);
 
   const invalidateMonitorSample = useCallback((cacheKey: string) => {
@@ -639,9 +729,19 @@ function App() {
     fileTransferQueueRunningRef.current = true;
     void (async () => {
       let remoteDirectoryChanged = false;
+      let completedTransferCount = 0;
+      const failedTransferNames: string[] = [];
       while (fileTransferQueueRef.current.length > 0 && !fileTransferQueuePausedRef.current) {
         const task = fileTransferQueueRef.current.shift();
         if (!task) continue;
+        const markTransferFailed = (error: string, retryable?: boolean) => {
+          failedTransferNames.push(task.fileName);
+          updateFileTransfer(task.id, {
+            status: "failed",
+            error,
+            ...(retryable === undefined ? {} : { retryable }),
+          });
+        };
         updateFileTransfer(task.id, { status: "running", error: "", speedBytesPerSecond: null });
         fileTransferSpeedSamplesRef.current.set(task.id, { bytes: 0, sampledAt: performance.now(), bytesPerSecond: null });
         let waitingForHostKey = false;
@@ -678,6 +778,7 @@ function App() {
           });
           switch (result.status) {
             case "completed":
+              completedTransferCount += 1;
               updateFileTransfer(task.id, { status: "completed", error: "" });
               if (task.direction !== "download") remoteDirectoryChanged = true;
               break;
@@ -685,18 +786,18 @@ function App() {
               updateFileTransfer(task.id, { status: "cancelled" });
               break;
             case "authentication_rejected":
-              updateFileTransfer(task.id, { status: "failed", error: "SSH 服务器拒绝了此认证方式或凭据" });
+              markTransferFailed("SSH 服务器拒绝了此认证方式或凭据");
               break;
             case "destination_exists":
               if (task.direction === "remote_copy" && !task.request.overwrite) {
-                if (await confirmDialog(`${t("目标文件已存在，确认覆盖吗？")}\n${JSON.stringify(result.path)}`, { title: t("确认覆盖"), kind: "warning" })) {
+                if (await confirm({ title: t("确认覆盖"), message: `${t("目标文件已存在，确认覆盖吗？")}\n${JSON.stringify(result.path)}`, kind: "warning" })) {
                   fileTransferQueueRef.current.unshift({ ...task, request: { ...task.request, overwrite: true } });
                   updateFileTransfer(task.id, { status: "queued", error: "" });
                 } else {
                   updateFileTransfer(task.id, { status: "cancelled", error: "已取消覆盖" });
                 }
               } else {
-                updateFileTransfer(task.id, { status: "failed", retryable: false, error: `目标文件已存在，请刷新目录并重新确认覆盖：${result.path}` });
+                markTransferFailed(`目标文件已存在，请刷新目录并重新确认覆盖：${result.path}`, false);
               }
               break;
             case "host_key_confirmation_required":
@@ -723,10 +824,10 @@ function App() {
               });
               break;
             default:
-              updateFileTransfer(task.id, { status: "failed", error: "服务器返回了未知的传输状态" });
+              markTransferFailed("服务器返回了未知的传输状态");
           }
         } catch (error) {
-          updateFileTransfer(task.id, { status: "failed", error: String(error) });
+          markTransferFailed(String(error));
         } finally {
           fileTransferSpeedSamplesRef.current.delete(task.id);
           if (!waitingForHostKey) updateFileTransfer(task.id, { speedBytesPerSecond: null });
@@ -737,9 +838,65 @@ function App() {
       if (!fileTransferQueuePausedRef.current && fileTransferQueueRef.current.length === 0 && remoteDirectoryChanged) {
         setSelectedRemoteFiles(null);
       }
+      if (failedTransferNames.length > 0) {
+        const failedCount = failedTransferNames.length;
+        const message = completedTransferCount > 0
+          ? t("已完成 {completed} 个文件，{failed} 个失败。详情请查看传输队列。")
+            .replace("{completed}", String(completedTransferCount))
+            .replace("{failed}", String(failedCount))
+          : failedCount === 1
+            ? t("失败文件：{name}。详情请查看传输队列。").replace("{name}", failedTransferNames[0] ?? "")
+            : t("{count} 个文件传输失败，详情请查看传输队列。")
+              .replace("{count}", String(failedCount));
+        notifyToast({
+          kind: "error",
+          title: t(completedTransferCount > 0 ? "部分文件传输失败" : "文件传输失败"),
+          message,
+        });
+      } else if (completedTransferCount > 0 && !fileTransferQueuePausedRef.current && fileTransferQueueRef.current.length === 0) {
+        notifyToast({
+          kind: "success",
+          title: t("文件传输完成"),
+          message: completedTransferCount === 1
+            ? t("一个文件已传输完成")
+            : t("{count} 个文件已传输完成").replace("{count}", String(completedTransferCount)),
+        });
+      }
       fileTransferQueueRunningRef.current = false;
     })();
-  }, [queueHostKeyPrompt, t, updateFileTransfer]);
+  }, [confirm, notifyToast, queueHostKeyPrompt, t, updateFileTransfer]);
+  useEffect(() => {
+    if (!isTauri()) return;
+    const appWindow = getCurrentWindow();
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let syncTimer: ReturnType<typeof setTimeout> | undefined;
+    const syncMaximizedState = () => {
+      void appWindow.isMaximized()
+        .then((maximized) => { if (!disposed) setAppWindowMaximized(maximized); })
+        .catch(() => undefined);
+    };
+    const scheduleMaximizedStateSync = () => {
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(syncMaximizedState, 80);
+    };
+    syncMaximizedState();
+    void appWindow.onResized(scheduleMaximizedStateSync).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlisten = cleanup;
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      if (syncTimer) clearTimeout(syncTimer);
+      unlisten?.();
+    };
+  }, []);
+  useEffect(() => {
+    const compactViewport = window.matchMedia("(max-width: 520px)");
+    const syncCompactViewport = () => setCompactSidebarViewport(compactViewport.matches);
+    compactViewport.addEventListener("change", syncCompactViewport);
+    return () => compactViewport.removeEventListener("change", syncCompactViewport);
+  }, []);
   useEffect(() => {
     runFileTransferQueueRef.current = runFileTransferQueue;
   }, [runFileTransferQueue]);
@@ -1284,9 +1441,54 @@ function App() {
   };
 
   const openSessionPicker = useCallback(() => {
+    if (commandSnippetDialogOpen) setCommandSnippetCloseRequest((request) => request + 1);
+    setCommandHistoryDialogOpen(false);
+    setSettingsOpen(false);
     setSessionPickerOpen(true);
     setReloadCount((count) => count + 1);
-  }, []);
+  }, [commandSnippetDialogOpen]);
+
+  const beginWorkspaceSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || compactSidebarViewport) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    workspaceSidebarResizeStartRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: workspaceSidebarRef.current?.getBoundingClientRect().width ?? effectiveWorkspaceSidebarWidth,
+    };
+    setResizingWorkspaceSidebar(true);
+  };
+
+  const moveWorkspaceSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const start = workspaceSidebarResizeStartRef.current;
+    if (!start || start.pointerId !== event.pointerId) return;
+    setWorkspaceSidebarWidth(clampWorkspaceSidebarWidth(start.startWidth + event.clientX - start.startX, window.innerWidth));
+  };
+
+  const endWorkspaceSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const start = workspaceSidebarResizeStartRef.current;
+    if (!start || start.pointerId !== event.pointerId) return;
+    const width = clampWorkspaceSidebarWidth(start.startWidth + event.clientX - start.startX, window.innerWidth);
+    setWorkspaceSidebarWidth(width);
+    persistWorkspaceSidebarWidth(width);
+    workspaceSidebarResizeStartRef.current = null;
+    setResizingWorkspaceSidebar(false);
+  };
+
+  const handleWorkspaceSidebarResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const currentWidth = workspaceSidebarWidth ?? effectiveWorkspaceSidebarWidth;
+    let nextWidth: number;
+    if (event.key === "ArrowLeft") nextWidth = currentWidth - 16;
+    else if (event.key === "ArrowRight") nextWidth = currentWidth + 16;
+    else if (event.key === "Home") nextWidth = minWorkspaceSidebarWidth;
+    else if (event.key === "End") nextWidth = maxResizableSidebarWidth;
+    else return;
+    event.preventDefault();
+    const width = clampWorkspaceSidebarWidth(nextWidth, window.innerWidth);
+    setWorkspaceSidebarWidth(width);
+    persistWorkspaceSidebarWidth(width);
+  };
 
   const copyMcpClientConfiguration = async () => {
     const configuration = mcpClient === "codex"
@@ -1304,28 +1506,10 @@ function App() {
   };
 
   useEffect(() => {
-    if (settingsOpen) settingsRef.current?.showModal();
-    else settingsRef.current?.close();
-  }, [settingsOpen]);
-
-  useEffect(() => {
     const dialog = hostKeyDialogRef.current;
     if (hostKeyPrompt && !dialog?.open) dialog?.showModal();
     else if (!hostKeyPrompt && dialog?.open) dialog.close();
   }, [hostKeyPrompt]);
-
-  useEffect(() => {
-    const focusConnectionSearch = (event: KeyboardEvent) => {
-      const target = event.target instanceof HTMLElement ? event.target : null;
-      if (event.ctrlKey && event.key.toLowerCase() === "k" && !target?.closest("input, textarea, select, [contenteditable='true'], .xterm") && !connectionDialogOpen && !groupDialogOpen && !settingsRef.current?.open) {
-        event.preventDefault();
-        openSessionPicker();
-        requestAnimationFrame(() => searchInputRef.current?.focus());
-      }
-    };
-    window.addEventListener("keydown", focusConnectionSearch);
-    return () => window.removeEventListener("keydown", focusConnectionSearch);
-  }, [connectionDialogOpen, groupDialogOpen, openSessionPicker]);
 
   useEffect(() => {
     if (!sessionContextMenu) return;
@@ -1348,31 +1532,6 @@ function App() {
     setEditingConnection(connection);
     setConnectionDialogInitialValues(initialValues);
     setConnectionDialogOpen(true);
-  }, []);
-
-  useEffect(() => {
-    const openNewConnection = (event: KeyboardEvent) => {
-      if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.key.toLowerCase() !== "n" || event.repeat) return;
-      const target = event.target instanceof HTMLElement ? event.target : null;
-      if (document.querySelector("dialog[open]") || target?.closest("input, textarea, select, [contenteditable='true'], .xterm")) return;
-      event.preventDefault();
-      openConnectionDialog();
-    };
-    window.addEventListener("keydown", openNewConnection);
-    return () => window.removeEventListener("keydown", openNewConnection);
-  }, [openConnectionDialog]);
-
-  useEffect(() => {
-    const openSettings = (event: KeyboardEvent) => {
-      if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.repeat || (event.key !== "," && event.code !== "Comma")) return;
-      const target = event.target instanceof HTMLElement ? event.target : null;
-      if (document.querySelector("dialog[open]") || target?.closest("input, textarea, select, [contenteditable='true'], .xterm")) return;
-      event.preventDefault();
-      setSettingsTab("preferences");
-      setSettingsOpen(true);
-    };
-    window.addEventListener("keydown", openSettings);
-    return () => window.removeEventListener("keydown", openSettings);
   }, []);
 
   const moveConnectionToGroup = async (connection: Connection, groupId: string | null) => {
@@ -1440,7 +1599,7 @@ function App() {
   };
 
   const removeConnection = async (connection: Connection) => {
-    if (!window.confirm(t("连接删除确认").replace("{name}", connection.name))) return;
+    if (!(await confirm({ title: t("删除连接"), message: t("连接删除确认").replace("{name}", connection.name), kind: "warning" }))) return;
     try {
       await invoke("delete_connection", { id: connection.id });
       setReloadCount((value) => value + 1);
@@ -1460,13 +1619,22 @@ function App() {
     setMcpAccessSettingsSaved(false);
   };
 
-  const showSettings = (tab: "preferences" | "mcp" = "preferences") => {
+  const showSettings = (tab: "preferences" | "application-info" | "mcp" = "preferences") => {
+    if (commandSnippetDialogOpen) setCommandSnippetCloseRequest((request) => request + 1);
+    setCommandHistoryDialogOpen(false);
     if (tab === "mcp") beginMcpAccessSettingsLoad();
+    setSessionContextMenu(null);
     setSettingsTab(tab);
     setSettingsOpen(true);
   };
 
-  const selectSettingsTab = (tab: "preferences" | "mcp") => {
+  const toggleAppWindowMaximize = async () => {
+    const appWindow = getCurrentWindow();
+    await appWindow.toggleMaximize();
+    setAppWindowMaximized(await appWindow.isMaximized());
+  };
+
+  const selectSettingsTab = (tab: "preferences" | "application-info" | "mcp") => {
     if (tab === "mcp") beginMcpAccessSettingsLoad();
     setSettingsTab(tab);
   };
@@ -1476,7 +1644,6 @@ function App() {
     setActivePane("日志");
     void loadMcpAuditEvents();
     setSettingsOpen(false);
-    settingsRef.current?.close();
   };
 
   const startPortForward = async (request: PortForwardDraft) => {
@@ -1617,11 +1784,13 @@ function App() {
   };
 
   const openTerminal = useCallback((host: Connection, label = host.name) => {
+    setSettingsOpen(false);
     setSessionPickerOpen(false);
     if (!isTauri()) {
       setConnectionActionMessage({ hostId: host.id, message: "请在 LiteShell 桌面应用中连接服务器" });
       return;
     }
+    setMonitorOpen(true);
     setConnectionActionMessage(null);
     const clientKey = crypto.randomUUID();
     setTerminalSessions((sessions) => [...sessions, {
@@ -1643,24 +1812,34 @@ function App() {
     setActiveTerminalKey(clientKey);
   }, [activeTerminalKey]);
 
+  const getTerminalLabel = useCallback((session: TerminalSessionEntry) => {
+    const match = session.label.match(terminalCopySuffixPattern);
+    if (!match) return session.label;
+    const baseLabel = session.label.replace(terminalCopySuffixPattern, "");
+    const copyNumber = Number(match[1] ?? match[2] ?? match[3] ?? 1);
+    return `${baseLabel}${applicationPreferences.locale === "en_us" ? ` (${copyNumber})` : `(${copyNumber})`}`;
+  }, [applicationPreferences.locale]);
+
   const duplicateTerminal = useCallback((session: TerminalSessionEntry) => {
     const english = applicationPreferences.locale === "en_us";
-    const baseLabel = session.label.replace(/(?:（副本(?:\s+\d+)?）| \(copy(?: \d+)?\))$/i, "");
-    let label = `${baseLabel}${english ? " (copy)" : "（副本）"}`;
-    let copyNumber = 2;
-    while (terminalSessions.some((existing) => existing.label === label)) {
-      label = `${baseLabel}${english ? ` (copy ${copyNumber})` : `（副本 ${copyNumber}）`}`;
-      copyNumber += 1;
-    }
+    const baseLabel = getTerminalLabel(session).replace(terminalCopySuffixPattern, "");
+    const copyNumber = terminalSessions.reduce((highest, existing) => {
+      const match = existing.label.match(terminalCopySuffixPattern);
+      if (!match || existing.label.replace(terminalCopySuffixPattern, "") !== baseLabel) return highest;
+      return Math.max(highest, Number(match[1] ?? match[2] ?? match[3] ?? 1));
+    }, 0) + 1;
+    const label = `${baseLabel}${english ? ` (${copyNumber})` : `(${copyNumber})`}`;
     openTerminal(session.host, label);
-  }, [applicationPreferences.locale, openTerminal, terminalSessions]);
+  }, [applicationPreferences.locale, getTerminalLabel, openTerminal, terminalSessions]);
 
   const requestTerminalSearch = (clientKey: string) => {
     setTerminalSearchRequest((request) => ({ clientKey, requestId: request.requestId + 1 }));
   };
 
   const selectTerminalSession = useCallback((clientKey: string) => {
+    setSettingsOpen(false);
     setSessionPickerOpen(false);
+    setMonitorOpen(true);
     setSplitTerminalKeys((keys) => {
       if (!keys || keys.includes(clientKey)) return keys;
       if (keys[0] === activeTerminalKey) return [clientKey, keys[1]];
@@ -1669,6 +1848,13 @@ function App() {
     });
     setActiveTerminalKey(clientKey);
   }, [activeTerminalKey]);
+
+  const openOrSelectHost = useCallback((host: Connection) => {
+    const existing = terminalSessions.find((session) => session.clientKey === activeTerminalKey && session.host.id === host.id)
+      ?? terminalSessions.find((session) => session.host.id === host.id);
+    if (existing) selectTerminalSession(existing.clientKey);
+    else openTerminal(host);
+  }, [activeTerminalKey, openTerminal, selectTerminalSession, terminalSessions]);
 
   const toggleTerminalSplit = () => {
     if (splitTerminalKeys) {
@@ -1693,6 +1879,8 @@ function App() {
     nextTab.focus();
     if (nextTab.id === "session-picker-tab") {
       openSessionPicker();
+    } else if (nextTab.id === "settings-tab") {
+      setSettingsOpen(true);
     } else {
       selectTerminalSession(nextTab.id.slice("session-".length));
     }
@@ -1729,6 +1917,7 @@ function App() {
   };
 
   const onTerminalClosed = (clientKey: string, reason: string | null) => {
+    if (activeTerminalKey === clientKey) setCommandHistoryDialogOpen(false);
     setTerminalSessions((sessions) => sessions.map((session) => session.clientKey === clientKey
       ? { ...session, sessionId: "", status: "disconnected", hasRunningTask: false, message: reason ? `SSH 会话已断开：${reason}` : "SSH 会话已断开" }
       : session));
@@ -1740,6 +1929,13 @@ function App() {
       : session));
   };
 
+  const onTerminalCommandExecuted = useCallback((clientKey: string, command: string) => {
+    setTerminalCommandHistory((history) => ({
+      ...history,
+      [clientKey]: [command, ...(history[clientKey] ?? [])].slice(0, 50),
+    }));
+  }, []);
+
   const reconnectTerminal = (clientKey: string) => {
     setTerminalSessions((sessions) => sessions.map((session) => session.clientKey === clientKey
       ? { ...session, attempt: session.attempt + 1, status: "connecting", message: "正在重新连接 SSH 终端…" }
@@ -1748,7 +1944,7 @@ function App() {
 
   const beginTerminalRename = (session: TerminalSessionEntry) => {
     cancelTerminalRenameRef.current = false;
-    setTerminalLabelDraft(session.label);
+    setTerminalLabelDraft(getTerminalLabel(session));
     setRenamingTerminalKey(session.clientKey);
   };
 
@@ -1769,11 +1965,18 @@ function App() {
     setRenamingTerminalKey("");
   };
 
-  const closeTerminal = useCallback((clientKey: string) => {
+  const closeTerminal = useCallback(async (clientKey: string) => {
     const session = terminalSessions.find((item) => item.clientKey === clientKey);
     if (!session) return;
-    if (session.hasRunningTask && !window.confirm(t("会话关闭确认").replace("{name}", session.label))) return;
+    if (session.hasRunningTask && !(await confirm({ title: t("关闭会话"), message: t("会话关闭确认").replace("{name}", getTerminalLabel(session)), kind: "warning" }))) return;
     const remaining = terminalSessions.filter((item) => item.clientKey !== clientKey);
+    if (remaining.length === 0) setCommandSnippetDialogOpen(false);
+    if (activeTerminalKey === clientKey) setCommandHistoryDialogOpen(false);
+    setTerminalCommandHistory((history) => {
+      const next = { ...history };
+      delete next[clientKey];
+      return next;
+    });
     setTerminalSessions(remaining);
     setSplitTerminalKeys((keys) => {
       if (!keys?.includes(clientKey)) return keys;
@@ -1785,103 +1988,7 @@ function App() {
       const otherPane = splitTerminalKeys?.find((key) => key !== clientKey && remaining.some((item) => item.clientKey === key));
       setActiveTerminalKey(otherPane ?? remaining.at(-1)?.clientKey ?? "");
     }
-  }, [activeTerminalKey, splitTerminalKeys, t, terminalSessions]);
-
-  useEffect(() => {
-    const handleTerminalShortcuts = (event: KeyboardEvent) => {
-      if (!event.ctrlKey || event.altKey || event.metaKey || document.querySelector("dialog[open]")) return;
-      const target = event.target instanceof HTMLElement ? event.target : null;
-
-      if (event.shiftKey && event.key.toLowerCase() === "p" && !event.repeat) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (sessionPickerOpen) {
-          if (terminalSessions.length > 0) setSessionPickerOpen(false);
-        } else {
-          openSessionPicker();
-        }
-        return;
-      }
-
-      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
-
-      if (event.shiftKey && event.key.toLowerCase() === "t" && !event.repeat && activeTerminalKey) {
-        const session = terminalSessions.find((item) => item.clientKey === activeTerminalKey);
-        if (!session) return;
-        event.preventDefault();
-        event.stopPropagation();
-        duplicateTerminal(session);
-        return;
-      }
-
-      const paneShortcut = event.shiftKey ? event.code.match(/^(?:Digit|Numpad)([1-4])$/)?.[1] : undefined;
-      if (paneShortcut && !event.repeat) {
-        const pane = panes[Number(paneShortcut) - 1];
-        if (!pane) return;
-        event.preventDefault();
-        event.stopPropagation();
-        activateUtilityPane(pane);
-        return;
-      }
-
-      if (target?.closest(".xterm")) {
-        let fontSizeAction: -1 | 0 | 1 | null = null;
-        if ((event.key === "0" && !event.shiftKey) || event.code === "Numpad0") fontSizeAction = 0;
-        else if (event.key === "+" || event.code === "NumpadAdd" || (event.code === "Equal" && event.shiftKey)) fontSizeAction = 1;
-        else if (event.key === "-" || event.code === "NumpadSubtract") fontSizeAction = -1;
-        if (fontSizeAction !== null) {
-          event.preventDefault();
-          event.stopPropagation();
-          if (!terminalPreferencesLoaded) return;
-          const nextFontSize = fontSizeAction === 0
-            ? defaultTerminalPreferences.fontSize
-            : Math.max(12, Math.min(16, terminalPreferences.fontSize + fontSizeAction));
-          if (nextFontSize !== terminalPreferences.fontSize) {
-            terminalPreferencesDirtyRef.current = true;
-            setTerminalPreferencesError("");
-            setTerminalPreferences((current) => ({ ...current, fontSize: nextFontSize }));
-          }
-          return;
-        }
-      }
-
-      const sessionCycleDirection = event.key === "Tab"
-        ? event.shiftKey ? -1 : 1
-        : event.key === "PageUp" ? -1
-          : event.key === "PageDown" ? 1
-            : 0;
-      if (sessionCycleDirection !== 0 && terminalSessions.length > 0) {
-        const activeIndex = terminalSessions.findIndex((session) => session.clientKey === activeTerminalKey);
-        const nextIndex = activeIndex < 0
-          ? sessionCycleDirection < 0 ? terminalSessions.length - 1 : 0
-          : (activeIndex + sessionCycleDirection + terminalSessions.length) % terminalSessions.length;
-        const nextSession = terminalSessions[nextIndex];
-        if (!nextSession) return;
-        event.preventDefault();
-        event.stopPropagation();
-        selectTerminalSession(nextSession.clientKey);
-        return;
-      }
-
-      if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
-        const session = terminalSessions[Number(event.key) - 1];
-        if (!session) return;
-        event.preventDefault();
-        event.stopPropagation();
-        selectTerminalSession(session.clientKey);
-        return;
-      }
-
-      if (!event.shiftKey && event.key.toLowerCase() === "w" && activeTerminalKey && !target?.closest(".xterm")) {
-        event.preventDefault();
-        event.stopPropagation();
-        closeTerminal(activeTerminalKey);
-      }
-    };
-
-    window.addEventListener("keydown", handleTerminalShortcuts, true);
-    return () => window.removeEventListener("keydown", handleTerminalShortcuts, true);
-  }, [activeTerminalKey, activateUtilityPane, closeTerminal, duplicateTerminal, openSessionPicker, selectTerminalSession, sessionPickerOpen, terminalPreferences.fontSize, terminalPreferencesLoaded, terminalSessions]);
+  }, [activeTerminalKey, confirm, getTerminalLabel, splitTerminalKeys, t, terminalSessions]);
 
   const mcpClientConfigText = mcpClient === "codex"
     ? mcpClientConfiguration?.codexToml
@@ -1921,20 +2028,70 @@ function App() {
 
   return (
     <LocaleContext.Provider value={applicationPreferences.locale}>
-    <main className={`app-shell theme-${terminalPreferences.theme}${applicationPreferences.theme === "dark" ? " app-theme-dark" : ""}`}>
-      <header className="titlebar">
-        <span className="app-brand"><SquareTerminal size={20} /><strong>LiteShell</strong></span>
-        <div className="titlebar-spacer" />
-        {canShowMonitor && <button className={`toolbar-button toolbar-button--monitor${monitorOpen ? " active" : ""}`} aria-label={t("监控")} aria-pressed={monitorOpen} title={t("监控")} onClick={() => setMonitorOpen((open) => !open)}><Activity size={15} />{t("监控")}</button>}
-        <button className="icon-button" aria-label={t("设置")} aria-keyshortcuts="Control+," title={t("设置（Ctrl+,）")} onClick={() => showSettings()}><Settings2 size={16} /></button>
+    <main className={`app-shell theme-${terminalPreferences.theme}${applicationPreferences.theme === "dark" ? " app-theme-dark" : ""}`} style={appShellStyle}>
+      <header className="app-toolbar">
+        <nav className="app-toolbar-main" aria-label={t("应用操作")}>
+          <button type="button" className="toolbar-button app-toolbar-primary app-toolbar-action--connect" onClick={() => openConnectionDialog()}><Plus size={16} aria-hidden="true" />{t("新建连接")}</button>
+          {isTauri() && <button type="button" className="toolbar-button app-toolbar-action--import" onClick={() => setSshConfigImportOpen(true)}><FileInput size={15} aria-hidden="true" />{t("导入 SSH 配置")}</button>}
+          <button type="button" className="toolbar-button app-toolbar-action--group" onClick={() => { setEditingGroup(null); setGroupDialogOpen(true); }}><FolderPlus size={15} aria-hidden="true" />{t("新建分组")}</button>
+          <button type="button" className={`toolbar-button app-toolbar-action--settings${settingsOpen ? " active" : ""}`} aria-label={t("设置")} aria-pressed={settingsOpen} onClick={() => showSettings()}><Settings2 size={15} aria-hidden="true" />{t("设置")}</button>
+        </nav>
+        <div className="app-toolbar-spacer" data-tauri-drag-region="" />
+        <button type="button" className="icon-button" aria-label={t(applicationPreferences.theme === "dark" ? "切换到浅色主题" : "切换到深色主题")} data-tooltip={t(applicationPreferences.theme === "dark" ? "切换到浅色主题" : "切换到深色主题")} onClick={() => { applicationPreferencesDirtyRef.current = true; setApplicationPreferencesError(""); setApplicationPreferences((current) => ({ ...current, theme: current.theme === "dark" ? "light" : "dark" })); }}>{applicationPreferences.theme === "dark" ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}</button>
+        {isTauri() && <div className="app-window-controls" role="group" aria-label={t("窗口控制")}>
+          <button type="button" className="icon-button app-window-control" aria-label={t("最小化窗口")} onClick={() => { void getCurrentWindow().minimize(); }}><span className="window-control-glyph window-control-minimize" aria-hidden="true" /></button>
+          <button type="button" className="icon-button app-window-control" aria-label={t(appWindowMaximized ? "还原窗口" : "最大化窗口")} onClick={() => { void toggleAppWindowMaximize(); }}><span className={`window-control-glyph ${appWindowMaximized ? "window-control-restore" : "window-control-maximize"}`} aria-hidden="true" /></button>
+          <button type="button" className="icon-button app-window-control app-window-control-close" aria-label={t("关闭窗口")} onClick={() => { void getCurrentWindow().close(); }}><span className="window-control-glyph window-control-close" aria-hidden="true" /></button>
+        </div>}
       </header>
 
-      <div className="desktop-layout" style={{gridTemplateColumns:`${showMonitor ? "var(--monitor-width) " : ""}minmax(0, 1fr)`}}>
-        {sampleSelectedHostMetrics && selectedHost && <section className="monitor-details" aria-label={t("服务器监控详情")} style={{ display: showMonitor ? undefined : "none" }}><div className="monitor-close"><span>{t("监控详情")}</span><button className="icon-button" aria-label={t("关闭监控详情")} onClick={() => setMonitorOpen(false)}><X size={16} /></button></div><Monitor host={selectedHost} cacheKey={selectedHostMonitorCacheKey} cachedSample={selectedHostMonitorSample} reloadKey={monitorReloadCount + reloadCount} preferences={monitorPreferences} onMetricsCollected={saveMonitorSample} onSampleInvalidated={invalidateMonitorSample} onHostKeyRequired={onMonitorHostKeyRequired} /></section>}
+      <div id="workspace-panel" role="region" aria-label={t("工作区")} className={`desktop-layout${settingsOpen ? " settings-open" : ""}${showMonitor ? " has-monitor" : ""}${showConnectionPicker || settingsOpen ? "" : " without-connection-picker"}${resizingWorkspaceSidebar ? " is-resizing-sidebar" : ""}`} style={{gridTemplateColumns:`${showWorkspaceSidebar ? "var(--workspace-sidebar-width) " : ""}minmax(0, 1fr)`}}>
+        <aside ref={workspaceSidebarRef} className="workspace-sidebar" style={{ display: showWorkspaceSidebar ? undefined : "none" }}>
+        {(showConnectionPicker || settingsOpen) && <ConnectionPicker
+          hosts={hosts}
+          groups={groups}
+          filteredHosts={filteredHosts}
+          sessions={terminalSessions}
+          loading={loadingConnections}
+          error={connectionError}
+          search={search}
+          actionMessage={connectionActionMessage}
+          searchInputRef={searchInputRef}
+          sshConfigImportOpen={sshConfigImportOpen}
+          importedSshConfigAliases={importedSshConfigAliases}
+          importedSshConnections={importedSshConnections}
+          onSearchChange={setSearch}
+          onConnect={openOrSelectHost}
+          onSshConfigImportOpenChange={setSshConfigImportOpen}
+          onUseImportedSshHost={startImportedSshConnection}
+          onManageGroup={(group) => { setEditingGroup(group); setGroupDialogOpen(true); }}
+          onToggleFavorite={(host) => void toggleFavorite(host)}
+          onEditConnection={(host) => openConnectionDialog(host)}
+          onMoveConnection={(host) => setMovingConnection(host)}
+          onDeleteConnection={(host) => void removeConnection(host)}
+          onClearSearch={() => setSearch("")}
+        />}
+        {hasActiveServer && selectedHost && activeTerminal && <section className="monitor-details" aria-label={t("服务器状态")} style={{ display: showMonitor && !settingsOpen ? undefined : "none" }}><div className="monitor-close"><span>{t("服务器状态")}</span><button className="icon-button" aria-label={t("关闭服务器状态")} data-tooltip={t("关闭服务器状态")} onClick={() => setMonitorOpen(false)}><X size={16} /></button></div><Monitor host={selectedHost} sessionStatus={activeTerminal.status} samplingEnabled={sampleSelectedHostMetrics} cacheKey={selectedHostMonitorCacheKey} cachedSample={selectedHostMonitorSample} reloadKey={monitorReloadCount + reloadCount} preferences={monitorPreferences} onMetricsCollected={saveMonitorSample} onSampleInvalidated={invalidateMonitorSample} onHostKeyRequired={onMonitorHostKeyRequired} /></section>}
+        </aside>
+        {showWorkspaceSidebar && !compactSidebarViewport && <div
+          className="workspace-sidebar-resizer"
+          role="separator"
+          aria-label={t("调整侧边栏宽度")}
+          aria-orientation="vertical"
+          aria-valuemin={minWorkspaceSidebarWidth}
+          aria-valuemax={maxResizableSidebarWidth}
+          aria-valuenow={effectiveWorkspaceSidebarWidth}
+          tabIndex={0}
+          onPointerDown={beginWorkspaceSidebarResize}
+          onPointerMove={moveWorkspaceSidebarResize}
+          onPointerUp={endWorkspaceSidebarResize}
+          onPointerCancel={endWorkspaceSidebarResize}
+          onKeyDown={handleWorkspaceSidebarResizeKeyDown}
+        />}
       <section ref={workbenchRef} className={`workbench${terminalExpanded ? " terminal-expanded" : ""}`} aria-label={t("服务器工作区")} style={{ gridTemplateRows: workbenchRows }}>
-          {showSessionBar && <div className="session-bar">
-            {terminalSessions.length > 0 && <div className="session-tabs" role="tablist" aria-label={t("服务器会话")}>
-              {terminalSessions.map((session) => <div key={session.clientKey} className={`session-tab${!sessionPickerOpen && activeTerminalKey === session.clientKey ? " active" : ""}`} onClick={(event) => { if (event.target instanceof Element && event.target.closest(".session-tab-close")) return; selectTerminalSession(session.clientKey); }} onContextMenu={(event) => {
+          {showSessionBar && <div className={`session-bar${settingsOpen ? " settings-open" : ""}`}>
+            <div className="session-tabs" role="tablist" aria-label={t("应用页面")}>
+              {terminalSessions.map((session) => <div key={session.clientKey} className={`session-tab${!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey ? " active" : ""}`} onClick={(event) => { if (event.target instanceof Element && event.target.closest(".session-tab-close")) return; selectTerminalSession(session.clientKey); }} onContextMenu={(event) => {
                 event.preventDefault();
                 const rect = event.currentTarget.getBoundingClientRect();
                 const menuWidth = 236;
@@ -1957,35 +2114,65 @@ function App() {
                       cancelTerminalRename();
                     }
                   }} />
-                  : <button id={`session-${session.clientKey}`} role="tab" className="session-tab-select" aria-selected={!sessionPickerOpen && activeTerminalKey === session.clientKey} aria-controls="session-panel" aria-keyshortcuts={`Control+Tab Control+Shift+Tab Control+PageUp Control+PageDown Control+Shift+T${terminalSessions.indexOf(session) < 9 ? ` Control+${terminalSessions.indexOf(session) + 1}` : ""}`} tabIndex={!sessionPickerOpen && activeTerminalKey === session.clientKey ? 0 : -1} title={t("Ctrl+Tab / Ctrl+Shift+Tab 或 Ctrl+PageUp / PageDown 切换 · Ctrl+1–9 定位 · Ctrl+W 关闭 · Ctrl+Shift+T 复制；双击或 F2 重命名")} onClick={() => { setSessionPickerOpen(false); setActiveTerminalKey(session.clientKey); }} onDoubleClick={() => beginTerminalRename(session)} onKeyDown={(event) => {
+                  : <button id={`session-${session.clientKey}`} role="tab" className="session-tab-select" aria-selected={!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey} aria-controls="session-panel" tabIndex={!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey ? 0 : -1} onClick={() => { setSettingsOpen(false); setSessionPickerOpen(false); setActiveTerminalKey(session.clientKey); }} onDoubleClick={() => beginTerminalRename(session)} onKeyDown={(event) => {
                     handleSessionTabKeyDown(event);
-                    if (event.key === "F2") {
-                      event.preventDefault();
-                      beginTerminalRename(session);
-                    }
-                  }}><ConnectionState status={session.status} /><span className="session-tab-label">{session.label}</span></button>}
-                <button className="session-tab-close" aria-label={`${t("关闭")} ${session.label} ${t("终端会话")}`} onClick={() => closeTerminal(session.clientKey)}><X size={13} /></button>
+                  }}><ConnectionState status={session.status} /><span className="session-tab-label">{getTerminalLabel(session)}</span></button>}
+                <button className="session-tab-close" aria-label={`${t("关闭")} ${getTerminalLabel(session)} ${t("终端会话")}`} data-tooltip={t("关闭终端会话")} onClick={() => void closeTerminal(session.clientKey)}><X size={13} /></button>
               </div>)}
-              <button id="session-picker-tab" type="button" role="tab" className={`session-tab-add${sessionPickerOpen ? " active" : ""}`} aria-label={t("打开会话管理")} aria-keyshortcuts="Control+Shift+P" title={t("打开会话管理（Ctrl+Shift+P）")} aria-selected={sessionPickerOpen} aria-controls="session-panel" tabIndex={sessionPickerOpen ? 0 : -1} onClick={openSessionPicker} onKeyDown={handleSessionTabKeyDown}><Plus size={16} aria-hidden="true" /></button>
+              {settingsOpen && <div className="session-tab session-tab-settings active">
+                <button id="settings-tab" type="button" role="tab" className="session-tab-select" aria-selected="true" aria-controls="settings-panel" tabIndex={0} onClick={() => showSettings(settingsTab)} onKeyDown={handleSessionTabKeyDown}><Settings2 size={15} aria-hidden="true" /><span className="session-tab-label">{t("设置")}</span></button>
+                <button type="button" className="session-tab-close" aria-label={t("关闭设置")} data-tooltip={t("关闭设置")} onClick={() => setSettingsOpen(false)}><X size={13} aria-hidden="true" /></button>
+              </div>}
+              {terminalSessions.length > 0 && <button id="session-picker-tab" type="button" role="tab" className={`session-tab-add${!settingsOpen && sessionPickerOpen ? " active" : ""}`} aria-label={t("打开会话管理")} aria-selected={!settingsOpen && sessionPickerOpen} aria-controls="session-panel" tabIndex={!settingsOpen && sessionPickerOpen ? 0 : -1} onClick={openSessionPicker} onKeyDown={handleSessionTabKeyDown}><Plus size={16} aria-hidden="true" /></button>}
+            </div>
+            {!settingsOpen && <div className="session-bar-spacer" />}
+            {!settingsOpen && !sessionPickerOpen && terminalSessions.length > 0 && <button className={`icon-button terminal-split-trigger${terminalSplitActive ? " active" : ""}`} aria-label={t(terminalSplitActive ? "关闭左右分屏" : "左右分屏")} aria-pressed={terminalSplitActive} disabled={!terminalSplitActive && terminalSessions.length < 2} data-tooltip={t(terminalSplitActive ? "关闭左右分屏" : terminalSessions.length < 2 ? "至少需要两个已打开的会话才能分屏" : "左右分屏")} onClick={toggleTerminalSplit}><Columns2 size={16} aria-hidden="true" /></button>}
+            {!settingsOpen && activeTerminal && !sessionPickerOpen && <button className="icon-button terminal-search-trigger" aria-label={t("查找终端输出")} data-tooltip={t("查找终端输出（Ctrl+F）")} onClick={() => requestTerminalSearch(activeTerminal.clientKey)}><Search size={16} aria-hidden="true" /></button>}
+            {!settingsOpen && hasActiveServer && !monitorOpen && <button className="icon-button" aria-label={t("显示服务器状态")} data-tooltip={t("显示服务器状态")} onClick={() => setMonitorOpen(true)}><Activity size={16} aria-hidden="true" /></button>}
+            {activeTerminal && <div className="terminal-history-anchor" hidden={settingsOpen || sessionPickerOpen || activeTerminal.status !== "connected"}>
+              {!settingsOpen && !sessionPickerOpen && activeTerminal.status === "connected" && <button type="button" className="icon-button terminal-history-trigger" aria-label={t("历史命令")} aria-expanded={commandHistoryDialogOpen} aria-controls={commandHistoryDialogOpen ? "command-history-popover" : undefined} data-tooltip={t("历史命令")} onClick={() => {
+                setCommandHistoryDialogOpen((open) => !open);
+              }}><Clock3 size={16} aria-hidden="true" /></button>}
+              {commandHistoryDialogOpen && <CommandHistoryDialog
+                commands={terminalCommandHistory[activeTerminal.clientKey] ?? []}
+                onClose={closeCommandHistoryDialog}
+                onInsert={(command) => {
+                  const requestId = terminalTextInsertRequestIdRef.current + 1;
+                  terminalTextInsertRequestIdRef.current = requestId;
+                  setTerminalTextInsertRequest({ requestId, clientKey: activeTerminal.clientKey, text: command });
+                }}
+              />}
             </div>}
-            <div className="session-bar-spacer" />
-            {!sessionPickerOpen && terminalSessions.length > 0 && <button className={`icon-button terminal-split-trigger${terminalSplitActive ? " active" : ""}`} aria-label={t(terminalSplitActive ? "关闭左右分屏" : "左右分屏")} aria-pressed={terminalSplitActive} disabled={!terminalSplitActive && terminalSessions.length < 2} title={t(terminalSplitActive ? "关闭左右分屏" : terminalSessions.length < 2 ? "至少需要两个已打开的会话才能分屏" : "左右分屏")} onClick={toggleTerminalSplit}><Columns2 size={16} aria-hidden="true" /></button>}
-            {activeTerminal && !sessionPickerOpen && <button className="icon-button terminal-search-trigger" aria-label={t("查找终端输出")} title={t("查找终端输出（Ctrl+F）")} onClick={() => requestTerminalSearch(activeTerminal.clientKey)}><Search size={16} aria-hidden="true" /></button>}
-            {activeTerminal?.status === "connected" && !sessionPickerOpen && <button className="toolbar-button terminal-snippet-trigger" aria-label={t("快捷命令")} title={t("快捷命令")} onClick={() => setCommandSnippetDialogOpen(true)}><BookmarkPlus size={15} aria-hidden="true" />{t("快捷命令")}</button>}
-            {activeTerminal?.status === "disconnected" && <button className="toolbar-button" aria-label={t("重新连接当前终端")} disabled={Boolean(hostKeyPrompt)} title={t("在当前标签中重新建立 SSH 会话")} onClick={() => reconnectTerminal(activeTerminal.clientKey)}><RotateCcw size={15} aria-hidden="true" />{t("重连")}</button>}
-            {terminalSessions.length > 0 && !sessionPickerOpen && selectedHost && !selectedHostConnected && <button className="toolbar-button" aria-label={t("连接到所选服务器")} disabled={Boolean(hostKeyPrompt) || terminalSessions.some((session) => session.host.id === selectedHost.id && session.status === "connecting")} title={t("建立交互式 SSH 终端")} onClick={() => openTerminal(selectedHost)}><SquareTerminal size={15} aria-hidden="true" />{t("连接")}</button>}
-            {!showSessionPicker && <button className="icon-button" aria-label={terminalExpanded ? t("还原终端") : t("展开终端")} title={terminalExpanded ? t("还原终端") : t("展开终端")} onClick={() => setTerminalExpanded((expanded) => !expanded)}>{terminalExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>}
+            {activeTerminal && <div className="terminal-snippet-anchor" hidden={settingsOpen || sessionPickerOpen || activeTerminal.status !== "connected"}>
+              {!settingsOpen && !sessionPickerOpen && activeTerminal.status === "connected" && <button type="button" className="icon-button terminal-snippet-trigger" aria-label={t("快捷命令")} aria-expanded={commandSnippetDialogOpen} aria-controls={commandSnippetDialogOpen ? "command-snippet-popover" : undefined} data-tooltip={t("快捷命令")} onClick={() => {
+                setCommandHistoryDialogOpen(false);
+                if (commandSnippetDialogOpen) setCommandSnippetCloseRequest((request) => request + 1);
+                else setCommandSnippetDialogOpen(true);
+              }}><Zap size={16} aria-hidden="true" /></button>}
+              {commandSnippetDialogOpen && <CommandSnippetDialog
+                closeRequest={commandSnippetCloseRequest}
+                onClose={closeCommandSnippetDialog}
+                onInsert={(command) => {
+                  const requestId = terminalTextInsertRequestIdRef.current + 1;
+                  terminalTextInsertRequestIdRef.current = requestId;
+                  setTerminalTextInsertRequest({ requestId, clientKey: activeTerminal.clientKey, text: command });
+                }}
+              />}
+            </div>}
+            {!settingsOpen && activeTerminal?.status === "disconnected" && <button className="toolbar-button" aria-label={t("重新连接当前终端")} disabled={Boolean(hostKeyPrompt)} data-tooltip={t("在当前标签中重新建立 SSH 会话")} onClick={() => reconnectTerminal(activeTerminal.clientKey)}><RotateCcw size={15} aria-hidden="true" />{t("重连")}</button>}
+            {!settingsOpen && terminalSessions.length > 0 && !sessionPickerOpen && selectedHost && !selectedHostConnected && <button className="toolbar-button" aria-label={t("连接到所选服务器")} disabled={Boolean(hostKeyPrompt) || terminalSessions.some((session) => session.host.id === selectedHost.id && session.status === "connecting")} data-tooltip={t("建立交互式 SSH 终端")} onClick={() => openTerminal(selectedHost)}><SquareTerminal size={15} aria-hidden="true" />{t("连接")}</button>}
+            {!settingsOpen && !showSessionPicker && <button className="icon-button" aria-label={terminalExpanded ? t("还原终端") : t("展开终端")} data-tooltip={terminalExpanded ? t("还原终端") : t("展开终端")} onClick={() => setTerminalExpanded((expanded) => !expanded)}>{terminalExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>}
           </div>}
 
-          <section id="session-panel" className={`terminal-panel${terminalSplitActive && !sessionPickerOpen ? " terminal-panel--split" : ""}`} style={terminalSplitActive && !sessionPickerOpen ? { gridTemplateColumns: `minmax(0, ${terminalSplitShare}fr) 5px minmax(0, ${100 - terminalSplitShare}fr)` } : undefined} role="tabpanel" aria-labelledby={activeTerminal ? `session-${activeTerminal.clientKey}` : sessionPickerOpen && terminalSessions.length > 0 ? "session-picker-tab" : undefined} aria-label={activeTerminal ? undefined : showSessionPicker ? t("选择服务器") : t("终端会话")}>
+          <section id="session-panel" className={`terminal-panel${terminalSplitActive && !sessionPickerOpen ? " terminal-panel--split" : ""}${!activeTerminal && showSessionPicker ? " terminal-panel--dashboard" : ""}`} style={terminalSplitActive && !sessionPickerOpen ? { gridTemplateColumns: `minmax(0, ${terminalSplitShare}fr) 5px minmax(0, ${100 - terminalSplitShare}fr)` } : undefined} role="tabpanel" aria-labelledby={activeTerminal ? `session-${activeTerminal.clientKey}` : sessionPickerOpen && terminalSessions.length > 0 ? "session-picker-tab" : undefined} aria-label={activeTerminal ? undefined : showSessionPicker ? t("选择服务器") : t("终端会话")}>
             {terminalSessions.map((session) => {
               const splitPaneIndex = terminalSplitActive ? splitTerminalKeys?.indexOf(session.clientKey) ?? -1 : -1;
               const isSplitPane = !sessionPickerOpen && splitPaneIndex >= 0;
               const isVisible = !sessionPickerOpen && (terminalSplitActive ? isSplitPane : activeTerminalKey === session.clientKey);
               return <div key={session.clientKey} className={`terminal-session-slot${isSplitPane ? ` terminal-session-slot--split${activeTerminalKey === session.clientKey ? " is-focused" : ""}` : ""}`} style={isSplitPane ? { gridColumn: splitPaneIndex === 0 ? "1" : "3", gridRow: "1" } : undefined} hidden={!isVisible} onPointerDown={isSplitPane ? () => setActiveTerminalKey(session.clientKey) : undefined}>
-                {isSplitPane && <div className={`terminal-split-pane-header${activeTerminalKey === session.clientKey ? " focused" : ""}`}><ConnectionState status={session.status} /><strong title={session.host.hostname}>{session.label}</strong>{splitPaneIndex === 1 && <button type="button" className="terminal-split-close" aria-label={t("退出左右分屏")} title={t("退出左右分屏")} onClick={() => setSplitTerminalKeys(null)}><X size={13} aria-hidden="true" /></button>}</div>}
+                {isSplitPane && <div className={`terminal-split-pane-header${activeTerminalKey === session.clientKey ? " focused" : ""}`}><ConnectionState status={session.status} /><strong data-tooltip={session.host.hostname}>{getTerminalLabel(session)}</strong>{splitPaneIndex === 1 && <button type="button" className="terminal-split-close" aria-label={t("退出左右分屏")} data-tooltip={t("退出左右分屏")} onClick={() => setSplitTerminalKeys(null)}><X size={13} aria-hidden="true" /></button>}</div>}
                 <div className={`terminal-session-body${isSplitPane ? " split" : ""}`}>
-                  <Suspense fallback={<div className="terminal-loading">{t("正在加载终端…")}</div>}><TerminalSession clientKey={session.clientKey} host={session.host} attempt={session.attempt} autoReconnect={session.host.autoReconnect} active={!sessionPickerOpen && activeTerminalKey === session.clientKey} fontSize={terminalPreferences.fontSize} fontFamily={terminalFontFamilies[terminalPreferences.fontFamily].css} theme={terminalPreferences.theme} scrollbackLines={terminalScrollbackLines} message={session.message} searchRequest={terminalSearchRequest.clientKey === session.clientKey ? terminalSearchRequest.requestId : 0} insertTextRequest={terminalTextInsertRequest} onStarted={onTerminalStarted} onClosed={onTerminalClosed} onReconnect={reconnectTerminal} onTaskActivityChange={onTerminalTaskActivityChange} /></Suspense>
+                  <Suspense fallback={<div className="terminal-loading">{t("正在加载终端…")}</div>}><TerminalSession clientKey={session.clientKey} host={session.host} attempt={session.attempt} autoReconnect={session.host.autoReconnect} active={!sessionPickerOpen && activeTerminalKey === session.clientKey} fontSize={terminalPreferences.fontSize} fontFamily={terminalFontFamilies[terminalPreferences.fontFamily].css} theme={terminalPreferences.theme} scrollbackLines={terminalScrollbackLines} message={session.message} searchRequest={terminalSearchRequest.clientKey === session.clientKey ? terminalSearchRequest.requestId : 0} insertTextRequest={terminalTextInsertRequest} onStarted={onTerminalStarted} onClosed={onTerminalClosed} onReconnect={reconnectTerminal} onTaskActivityChange={onTerminalTaskActivityChange} onCommandExecuted={onTerminalCommandExecuted} /></Suspense>
                 </div>
               </div>;
             })}
@@ -1998,32 +2185,7 @@ function App() {
               }}
               onPointerUp={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }}
               onKeyDown={(event) => { if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); setTerminalSplitShare((value) => Math.max(25, Math.min(75, value + (event.key === "ArrowRight" ? 2 : -2)))); } }}><span /></div>}
-            {!activeTerminal && showSessionPicker && <ConnectionPicker
-              hosts={hosts}
-              groups={groups}
-              filteredHosts={filteredHosts}
-              loading={loadingConnections}
-              error={connectionError}
-              search={search}
-              actionMessage={connectionActionMessage}
-              sshConfigImportOpen={sshConfigImportOpen}
-              importedSshConfigAliases={importedSshConfigAliases}
-              importedSshConnections={importedSshConnections}
-              searchInputRef={searchInputRef}
-              onSearchChange={setSearch}
-              onConnect={openTerminal}
-              onCreateConnection={() => openConnectionDialog()}
-              onImportSshConfig={() => setSshConfigImportOpen(true)}
-              onSshConfigImportOpenChange={setSshConfigImportOpen}
-              onUseImportedSshHost={startImportedSshConnection}
-              onCreateGroup={() => { setEditingGroup(null); setGroupDialogOpen(true); }}
-              onManageGroup={(group) => { setEditingGroup(group); setGroupDialogOpen(true); }}
-              onToggleFavorite={(host) => void toggleFavorite(host)}
-              onEditConnection={(host) => openConnectionDialog(host)}
-              onMoveConnection={(host) => setMovingConnection(host)}
-              onDeleteConnection={(host) => void removeConnection(host)}
-              onClearSearch={() => setSearch("")}
-            />}
+            {!activeTerminal && showSessionPicker && <HomeDashboard hosts={hosts} sessions={terminalSessions} loading={loadingConnections} error={connectionError} onConnect={openOrSelectHost} />}
             {!activeTerminal && terminalSessions.length > 0 && !sessionPickerOpen && <div className="terminal-offline"><SquareTerminal size={29} /><strong>{t("没有可显示的终端")}</strong><p>{t("请从上方标签中选择会话，或关闭断开的标签后重新连接。")}</p></div>}
           </section>
 
@@ -2039,7 +2201,7 @@ function App() {
               onKeyDown={(event) => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); setFileShare((value) => Math.max(24, Math.min(55, value + (event.key === "ArrowUp" ? 2 : -2)))); } }}><span /></div>
             <section className="utility-panel" aria-label={t("会话工具")}>
               <div className="utility-heading"><div className="utility-tabs" role="tablist" aria-label={t("工作区面板")}>
-                {panes.map((pane, index) => <button key={pane} id={`tab-${pane}`} role="tab" aria-selected={activePane === pane} aria-controls="utility-content" aria-keyshortcuts={`Control+Shift+${index + 1}`} title={`${t(pane)}（Ctrl+Shift+${index + 1}）`} tabIndex={activePane === pane ? 0 : -1} className={`utility-tab${activePane === pane ? " active" : ""}`} onClick={() => activateUtilityPane(pane)} onKeyDown={(event) => {
+                {panes.map((pane, index) => <button key={pane} id={`tab-${pane}`} role="tab" aria-selected={activePane === pane} aria-controls="utility-content" tabIndex={activePane === pane ? 0 : -1} className={`utility-tab${activePane === pane ? " active" : ""}`} onClick={() => activateUtilityPane(pane)} onKeyDown={(event) => {
                   const nextIndex = event.key === "ArrowRight" ? (index + 1) % panes.length : event.key === "ArrowLeft" ? (index - 1 + panes.length) % panes.length : event.key === "Home" ? 0 : event.key === "End" ? panes.length - 1 : -1;
                   const next = panes[nextIndex];
                   if (next) { event.preventDefault(); activateUtilityPane(next); document.getElementById(`tab-${next}`)?.focus(); }
@@ -2128,7 +2290,7 @@ function App() {
         </section>
       </div>
 
-      {sessionContextMenu && contextMenuSession && <div ref={sessionContextMenuRef} className="session-context-menu" role="menu" aria-label={`${contextMenuSession.label} ${t("标签操作")}`} style={{ left: sessionContextMenu.x, top: sessionContextMenu.y }} onContextMenu={(event) => event.preventDefault()}>
+      {sessionContextMenu && contextMenuSession && <div ref={sessionContextMenuRef} className="session-context-menu" role="menu" aria-label={`${getTerminalLabel(contextMenuSession)} ${t("标签操作")}`} style={{ left: sessionContextMenu.x, top: sessionContextMenu.y }} onContextMenu={(event) => event.preventDefault()}>
         <button type="button" role="menuitem" onClick={() => {
           setSessionContextMenu(null);
           duplicateTerminal(contextMenuSession);
@@ -2136,10 +2298,10 @@ function App() {
       </div>}
 
       {mcpApprovalError && mcpApprovalRequests.length === 0 && <div className="mcp-approval-error-banner" role="alert">{t(mcpApprovalError)}</div>}
-      <dialog ref={settingsRef} className={`connection-dialog settings-dialog settings-dialog-${settingsTab}${settingsTab === "mcp" && mcpSettingsSection === "permissions" ? " settings-dialog-mcp-permissions" : ""}`} aria-labelledby="settings-title" onClose={() => setSettingsOpen(false)}>
-        <div className="dialog-heading"><h2 id="settings-title">{t("设置")}</h2><button className="icon-button" aria-label={t("关闭设置")} onClick={() => setSettingsOpen(false)}><X size={17} /></button></div>
-        <div className="settings-tabs"><button aria-pressed={settingsTab === "preferences"} className={settingsTab === "preferences" ? "active" : ""} onClick={() => selectSettingsTab("preferences")}>{t("工作区偏好")}</button><button aria-pressed={settingsTab === "mcp"} className={settingsTab === "mcp" ? "active" : ""} onClick={() => selectSettingsTab("mcp")}>{t("MCP 访问")}</button></div>
-        {settingsTab === "preferences" ? <div className="settings-content">
+      {settingsOpen && <section id="settings-panel" className={`settings-page settings-page-${settingsTab}`} role="tabpanel" aria-labelledby="settings-tab" aria-label={t("设置")}>
+        <div className="settings-tabs"><button aria-pressed={settingsTab === "preferences"} className={settingsTab === "preferences" ? "active" : ""} onClick={() => selectSettingsTab("preferences")}>{t("工作区偏好")}</button><button aria-pressed={settingsTab === "application-info"} className={settingsTab === "application-info" ? "active" : ""} onClick={() => selectSettingsTab("application-info")}>{t("应用信息")}</button><button aria-pressed={settingsTab === "mcp"} className={settingsTab === "mcp" ? "active" : ""} onClick={() => selectSettingsTab("mcp")}>{t("MCP 访问")}</button></div>
+        {settingsTab === "preferences" ? <div className="settings-content settings-preferences-content">
+          <section className="settings-preferences-group" aria-label={t("界面")}>
           <h3 className="settings-section-heading">{t("界面")}</h3>
           <label className="setting-row"><span>{t("应用语言")}</span><select aria-label={t("应用语言")} value={applicationPreferences.locale} disabled={!applicationPreferencesLoaded} onChange={(event) => { applicationPreferencesDirtyRef.current = true; setApplicationPreferencesError(""); setApplicationPreferences((current) => ({ ...current, locale: event.target.value as AppLocale })); }}><option value="zh_cn">{t("中文")}</option><option value="en_us">{t("英文")}</option></select></label>
           <label className="setting-row"><span>{t("应用主题")}</span><select aria-label={t("应用主题")} value={applicationPreferences.theme} disabled={!applicationPreferencesLoaded} onChange={(event) => { applicationPreferencesDirtyRef.current = true; setApplicationPreferencesError(""); setApplicationPreferences((current) => ({ ...current, theme: event.target.value as ApplicationPreferences["theme"] })); }}><option value="light">{t("浅色")}</option><option value="dark">{t("深色")}</option></select></label>
@@ -2147,7 +2309,9 @@ function App() {
           {applicationPreferencesError && <p className="settings-error" role="alert">{t(applicationPreferencesError)}</p>}
           {!applicationPreferencesLoaded && applicationPreferencesError && <button className="secondary-button" type="button" onClick={() => { setApplicationPreferencesError(""); void loadApplicationPreferences(); }}>{t("重新读取应用主题")}</button>}
           {applicationPreferencesLoaded && applicationPreferencesError && <button className="secondary-button" type="button" onClick={() => { applicationPreferencesDirtyRef.current = true; setApplicationPreferencesError(""); setApplicationPreferences((current) => ({ ...current })); }}>{t("重试保存应用主题")}</button>}
-          <h3 className="settings-section-heading settings-section-heading-separated">{t("终端")}</h3>
+          </section>
+          <section className="settings-preferences-group" aria-label={t("终端")}>
+          <h3 className="settings-section-heading">{t("终端")}</h3>
           <label className="setting-row"><span>{t("终端字号")}</span><select aria-label={t("终端字号")} value={terminalPreferences.fontSize} disabled={!terminalPreferencesLoaded} onChange={(event) => { terminalPreferencesDirtyRef.current = true; setTerminalPreferencesError(""); setTerminalPreferences((current) => ({ ...current, fontSize: Number(event.target.value) })); }}>{[12,13,14,15,16].map((size) => <option key={size} value={size}>{size} px</option>)}</select></label>
           <label className="setting-row"><span>{t("终端字体")}</span><select aria-label={t("终端字体")} value={terminalPreferences.fontFamily} disabled={!terminalPreferencesLoaded} onChange={(event) => { terminalPreferencesDirtyRef.current = true; setTerminalPreferencesError(""); setTerminalPreferences((current) => ({ ...current, fontFamily: event.target.value as TerminalPreferences["fontFamily"] })); }}>{Object.entries(terminalFontFamilies).map(([value, family]) => <option key={value} value={value}>{family.label}</option>)}</select></label>
           <label className="setting-row"><span>{t("终端配色")}</span><select aria-label={t("终端配色")} value={terminalPreferences.theme} disabled={!terminalPreferencesLoaded} onChange={(event) => { terminalPreferencesDirtyRef.current = true; setTerminalPreferencesError(""); setTerminalPreferences((current) => ({ ...current, theme: event.target.value as TerminalPreferences["theme"] })); }}><option value="light">{t("浅色")}</option><option value="dark">{t("深色")}</option></select></label>
@@ -2155,17 +2319,16 @@ function App() {
           {!terminalPreferencesLoaded && !terminalPreferencesError && <p className="dialog-note">{t("正在读取终端设置…")}</p>}
           {terminalPreferencesError && <p className="settings-error" role="alert">{t(terminalPreferencesError)}</p>}
           {!terminalPreferencesLoaded && terminalPreferencesError && <button className="secondary-button" type="button" onClick={() => { setTerminalPreferencesLoaded(false); setTerminalPreferencesError(""); void loadTerminalPreferences(); }}>{t("重新读取终端设置")}</button>}
-          <div className="settings-divider" />
-          <form className="monitor-preferences-content" onSubmit={(event) => void saveConnectionPreferences(event)}>
+          </section>
+          <form className="monitor-preferences-content settings-preferences-group" onSubmit={(event) => void saveConnectionPreferences(event)}>
             <h3>{t("新建连接")}</h3>
             <label className="setting-row"><span>{t("默认连接超时")}</span><div className="setting-number-input"><input aria-label={t("默认连接超时")} type="number" min="1" max="120" step="1" value={connectionPreferencesDraft} disabled={loadingConnectionPreferences} onChange={(event) => { setConnectionPreferencesError(""); setConnectionPreferencesDraft(event.target.value); }} /><b>{t("秒")}</b></div></label>
-            <label className="setting-row"><span>{t("默认启用断线自动重连")}</span><input type="checkbox" aria-label={t("新建连接默认启用断线自动重连")} checked={connectionAutoReconnectDraft} disabled={loadingConnectionPreferences} onChange={(event) => { setConnectionPreferencesError(""); setConnectionAutoReconnectDraft(event.target.checked); }} /></label>
+            <label className="setting-row settings-toggle-row"><span>{t("默认启用断线自动重连")}</span><span className="settings-switch-control"><input className="settings-switch-input" type="checkbox" aria-label={t("新建连接默认启用断线自动重连")} checked={connectionAutoReconnectDraft} disabled={loadingConnectionPreferences} onChange={(event) => { setConnectionPreferencesError(""); setConnectionAutoReconnectDraft(event.target.checked); }} /><span className="settings-switch" aria-hidden="true"><span /></span></span></label>
             {loadingConnectionPreferences && <p className="dialog-note">{t("正在读取连接默认设置…")}</p>}
             {connectionPreferencesError && <p className="settings-error" role="alert">{t(connectionPreferencesError)}</p>}
             <button className="primary-button" type="submit" disabled={!isTauri() || loadingConnectionPreferences || savingConnectionPreferences || !Number.isInteger(Number(connectionPreferencesDraft)) || Number(connectionPreferencesDraft) < 1 || Number(connectionPreferencesDraft) > 120}>{savingConnectionPreferences ? t("正在保存…") : t("保存默认值")}</button>
           </form>
-          <div className="settings-divider" />
-          <form className="monitor-preferences-content" onSubmit={(event) => void saveMonitorPreferences(event)}>
+          <form className="monitor-preferences-content settings-preferences-group" onSubmit={(event) => void saveMonitorPreferences(event)}>
             <h3>{t("服务器监控")}</h3>
             <label className="setting-row"><span>{t("刷新间隔")}</span><select aria-label={t("监控刷新间隔")} value={monitorPreferencesDraft.refreshIntervalSecs} disabled={loadingMonitorPreferences} onChange={(event) => { setMonitorPreferencesSaved(false); setMonitorPreferencesDraft((current) => ({ ...current, refreshIntervalSecs: Number(event.target.value) })); }}>
               {[5, 10, 15, 30, 60].map((seconds) => <option key={seconds} value={seconds}>{seconds} {t("秒")}</option>)}
@@ -2184,22 +2347,13 @@ function App() {
             {!isTauri() && <p className="dialog-note">{t("请在 LiteShell 桌面应用中保存监控设置。")}</p>}
             <button className="primary-button" type="submit" disabled={!isTauri() || loadingMonitorPreferences || savingMonitorPreferences || !isValidMonitorPreferences(monitorPreferencesDraft)}>{savingMonitorPreferences ? t("正在保存…") : t("保存监控设置")}</button>
           </form>
-          <div className="settings-divider" />
+          <section className="settings-preferences-group settings-layout-preferences" aria-label={t("工作区布局")}>
+            <h3>{t("工作区布局")}</h3>
           <button className="secondary-button" onClick={() => { setFileShare(defaultWorkspaceLayoutPreferences.filePaneSharePercent); setMonitorOpen(defaultWorkspaceLayoutPreferences.monitorOpen); setTerminalExpanded(defaultWorkspaceLayoutPreferences.terminalExpanded); setActivePane(workspacePaneLabels[defaultWorkspaceLayoutPreferences.activePane]); setWorkspaceLayoutLoaded(true); }}>{t("恢复默认布局")}</button>
           {workspaceLayoutError && <p className="settings-error" role="alert">{t(workspaceLayoutError)}</p>}
-          <div className="settings-divider" />
-          <section className="application-info" aria-label={t("应用信息")}>
-            <h3>{t("应用信息")}</h3>
-            <div className="application-info-row"><span>{t("版本")}</span><strong>{applicationInfo ? `v${applicationInfo.version}` : isTauri() ? t("读取中") : t("仅桌面版")}</strong></div>
-            <div className="application-info-path"><span>{t("数据库位置")}</span><div><code>{applicationInfo?.databasePath ?? (isTauri() ? t("读取中") : t("请在桌面版查看"))}</code>{applicationInfo && <button className="icon-button" type="button" aria-label={t("复制数据库路径")} title={applicationInfoCopied ? t("已复制") : t("复制数据库路径")} onClick={() => {
-              void navigator.clipboard.writeText(applicationInfo.databasePath).then(() => {
-                setApplicationInfoCopied(true);
-                window.setTimeout(() => setApplicationInfoCopied(false), 1400);
-              }).catch((error: unknown) => setApplicationInfoError(`复制数据库路径失败：${String(error)}`));
-            }}>{applicationInfoCopied ? <Check size={14} /> : <Copy size={14} />}</button>}</div></div>
-            <p>{t("密码和私钥口令由 Windows 凭据管理器保护。")}</p>
-            {applicationInfoError && <p className="settings-error" role="alert">{t(applicationInfoError)}</p>}
           </section>
+        </div> : settingsTab === "application-info" ? <div className="settings-content settings-application-info-content">
+          <ApplicationInfoCard info={applicationInfo} error={applicationInfoError} />
         </div> : <form className="settings-content mcp-settings" onSubmit={(event) => void saveMcpAccessSettings(event)}>
           <div className="mcp-settings-tabs" role="tablist" aria-label={t("MCP 设置")}>
             <button type="button" role="tab" aria-selected={mcpSettingsSection === "connection"} className={mcpSettingsSection === "connection" ? "active" : ""} onClick={() => setMcpSettingsSection("connection")}>{t("接入方式")}</button>
@@ -2209,7 +2363,7 @@ function App() {
             <div className={`mcp-closed${mcpAccessSettings.enabled ? " enabled" : ""}`}><ShieldCheck size={19} /><div><strong>{!isTauri() ? t("桌面端设置预览") : loadingMcpAccessSettings ? t("正在读取 MCP 状态…") : mcpAccessSettingsError ? t("MCP 状态未知") : mcpAccessSettings.enabled ? t("MCP 访问已开启") : t("MCP 访问已关闭")}</strong><p>{!isTauri() ? t("运行状态和授权数据请在 LiteShell 桌面应用中查看。") : loadingMcpAccessSettings ? t("正在读取本机保存的 MCP 授权。") : mcpAccessSettingsError ? t("读取失败，无法确认当前状态；设置暂不可更改。") : mcpAccessSettings.enabled ? t("外部客户端仅能访问已授权的服务器和操作。") : t("独立 MCP Server 当前会拒绝所有工具调用。")}</p></div></div>
             <div className="mcp-transport-tabs" role="tablist" aria-label={t("接入类型")}>
               <button type="button" role="tab" aria-selected="true" className="active">{t("本地 stdio")}</button>
-              <button type="button" role="tab" aria-selected="false" disabled title={t("V1.0 暂不提供 HTTP 服务")}>{t("HTTP 服务")} <span>{t("暂未提供")}</span></button>
+              <button type="button" role="tab" aria-selected="false" disabled data-tooltip={t("V1.0 暂不提供 HTTP 服务")}>{t("HTTP 服务")} <span>{t("暂未提供")}</span></button>
             </div>
             <div className="mcp-runtime-card">
               <div className="mcp-runtime-heading"><div><strong>MCP Server</strong><span>{t("由 AI 客户端按需启动的本地独立进程")}</span></div><button className="secondary-button" type="button" onClick={() => void checkMcpServer()} disabled={!isTauri() || checkingMcpServer || loadingMcpClientConfiguration}>{checkingMcpServer ? t("正在检查…") : t("检查可启动")}</button></div>
@@ -2234,7 +2388,7 @@ function App() {
             <p className="mcp-connection-note">{t("保存授权后，客户端启动的 MCP Server 会立即读取最新设置。")}</p>
           </section> : <>
           <section className="mcp-permissions-settings" aria-label={t("MCP 权限管理")}>
-          <label className="setting-row mcp-global-toggle"><span className="mcp-global-label"><strong>{t("启用 MCP 访问")}</strong><small>{t("关闭后，外部客户端的所有工具调用都会被拒绝")}</small></span><input type="checkbox" checked={mcpAccessSettingsDraft.enabled} disabled={!isTauri() || loadingMcpAccessSettings || savingMcpAccessSettings || Boolean(mcpAccessSettingsError)} onChange={(event) => { setMcpAccessSettingsSaved(false); setMcpAccessSettingsDraft((current) => ({ ...current, enabled: event.target.checked })); }} /></label>
+          <label className="setting-row settings-toggle-row mcp-global-toggle"><span className="mcp-global-label"><strong>{t("启用 MCP 访问")}</strong><small>{t("关闭后，外部客户端的所有工具调用都会被拒绝")}</small></span><span className="settings-switch-control"><input className="settings-switch-input" type="checkbox" checked={mcpAccessSettingsDraft.enabled} disabled={!isTauri() || loadingMcpAccessSettings || savingMcpAccessSettings || Boolean(mcpAccessSettingsError)} onChange={(event) => { setMcpAccessSettingsSaved(false); setMcpAccessSettingsDraft((current) => ({ ...current, enabled: event.target.checked })); }} /><span className="settings-switch" aria-hidden="true"><span /></span></span></label>
           <p className="mcp-permission-note">{t("Level 2 文件读取范围跟随 SSH 用户权限，不需要单独配置目录。Level 3/4 写入和删除仅限写入目录；删除和任意 Shell 命令每次都需桌面审批。上传和下载暂未开放。")}</p>
           <h3 className="mcp-hosts-title">{t("已授权服务器")}</h3>
           <div className="permission-hosts">
@@ -2271,7 +2425,7 @@ function App() {
               {host.accessLevel >= 3 && <details className="mcp-host-roots mcp-command-actions">
                 <summary>{t("任意 Shell 命令 ·")} {host.shellCommandEnabled ? t("已启用桌面审批") : t("已关闭")}</summary>
                 <p>{t("这是独立于文件权限的设置。每条命令都要在 LiteShell 桌面逐次批准，审批显示完整命令并在 60 秒后过期。桌面未运行、请求取消或授权发生变化时，命令不会执行。")}</p>
-                <label className="mcp-command-action"><input type="checkbox" aria-label={t("允许 MCP 为 {name} 请求执行 Shell 命令").replace("{name}", host.name)} checked={host.shellCommandEnabled} disabled={!isTauri() || loadingMcpAccessSettings || savingMcpAccessSettings || Boolean(mcpAccessSettingsError)} onChange={(event) => { setMcpAccessSettingsSaved(false); setMcpAccessSettingsDraft((current) => ({ ...current, hosts: current.hosts.map((item) => item.hostId === host.hostId ? { ...item, shellCommandEnabled: event.target.checked } : item) })); }} />{t("允许逐次审批的 Shell 命令")}</label>
+                <label className="mcp-command-action settings-toggle-row"><span>{t("允许逐次审批的 Shell 命令")}</span><span className="settings-switch-control"><input className="settings-switch-input" type="checkbox" aria-label={t("允许 MCP 为 {name} 请求执行 Shell 命令").replace("{name}", host.name)} checked={host.shellCommandEnabled} disabled={!isTauri() || loadingMcpAccessSettings || savingMcpAccessSettings || Boolean(mcpAccessSettingsError)} onChange={(event) => { setMcpAccessSettingsSaved(false); setMcpAccessSettingsDraft((current) => ({ ...current, hosts: current.hosts.map((item) => item.hostId === host.hostId ? { ...item, shellCommandEnabled: event.target.checked } : item) })); }} /><span className="settings-switch" aria-hidden="true"><span /></span></span></label>
               </details>}
             </div>)}
           </div>
@@ -2291,7 +2445,7 @@ function App() {
           </div>
           </>}
         </form>}
-      </dialog>
+      </section>}
 
       <dialog ref={mcpApprovalDialogRef} className="connection-dialog mcp-approval-dialog" aria-labelledby="mcp-approval-title" onCancel={(event) => { event.preventDefault(); void resolveMcpApproval(false); }}>
         {mcpApprovalRequests[0] && <>
@@ -2312,7 +2466,7 @@ function App() {
 
       <dialog ref={hostKeyDialogRef} className="connection-dialog host-key-dialog" aria-labelledby="host-key-title" onCancel={(event) => { event.preventDefault(); rejectHostKey(); }}>
         {hostKeyPrompt && <>
-          <div className="dialog-heading"><h2 id="host-key-title">{hostKeyPrompt.previousFingerprint ? t("服务器主机密钥已变更") : t("确认服务器主机密钥")}</h2><button className="icon-button" aria-label={t("关闭")} disabled={confirmingHostKey} onClick={rejectHostKey}><X size={17} /></button></div>
+          <div className="dialog-heading"><h2 id="host-key-title">{hostKeyPrompt.previousFingerprint ? t("服务器主机密钥已变更") : t("确认服务器主机密钥")}</h2><button className="icon-button" aria-label={t("关闭")} data-tooltip={t("关闭")} disabled={confirmingHostKey} onClick={rejectHostKey}><X size={17} /></button></div>
           <p className={`host-key-warning${hostKeyPrompt.previousFingerprint ? " is-changed" : ""}`} role={hostKeyPrompt.previousFingerprint ? "alert" : undefined}>{hostKeyPrompt.previousFingerprint
             ? t("主机密钥变更警告").replace("{name}", hostKeyPrompt.hostName)
             : t("首次连接主机密钥警告").replace("{name}", hostKeyPrompt.hostName)}</p>
@@ -2325,17 +2479,10 @@ function App() {
 
       {connectionDialogOpen && <ConnectionDialog key={editingConnection?.id ?? "new"} connection={editingConnection} initialValues={connectionDialogInitialValues} groups={groups} defaultConnectTimeoutSecs={connectionPreferences.defaultConnectTimeoutSecs} defaultAutoReconnect={connectionPreferences.defaultAutoReconnect} onClose={closeConnectionDialog} onSaved={onConnectionSaved} />}
       {movingConnection && <MoveGroupDialog key={movingConnection.id} connection={movingConnection} groups={groups} onClose={() => setMovingConnection(null)} onMove={(groupId) => moveConnectionToGroup(movingConnection, groupId)} />}
-      {groupDialogOpen && <GroupDialog key={editingGroup?.id ?? "new"} group={editingGroup} onClose={() => setGroupDialogOpen(false)} onSaved={onGroupSaved} />}
-      {commandSnippetDialogOpen && activeTerminal?.status === "connected" && !sessionPickerOpen && <CommandSnippetDialog
-        key={activeTerminal.clientKey}
-        sessionLabel={`${activeTerminal.label} (${activeTerminal.host.hostname})`}
-        onClose={() => setCommandSnippetDialogOpen(false)}
-        onInsert={(command) => {
-          const requestId = terminalTextInsertRequestIdRef.current + 1;
-          terminalTextInsertRequestIdRef.current = requestId;
-          setTerminalTextInsertRequest({ requestId, clientKey: activeTerminal.clientKey, text: command });
-        }}
-      />}
+      {groupDialogOpen && <GroupDialog key={editingGroup?.id ?? "new"} group={editingGroup} onClose={() => setGroupDialogOpen(false)} onSaved={onGroupSaved} onNotify={notifyToast} />}
+      <ToastViewport notices={toastNotices} onDismiss={dismissToast} />
+      <MessageDialogHost />
+      <TooltipLayer />
     </main>
     </LocaleContext.Provider>
   );
@@ -2357,16 +2504,29 @@ function ConnectionState({ sessions, hostId, status }: {
       : resolvedStatus === "disconnected" ? "已断开" : "未连接");
   const stateClass = resolvedStatus === "connected" ? "online"
     : resolvedStatus === "connecting" ? "connecting" : "offline";
-  return <span className={`state-dot ${stateClass}`} role="img" aria-label={label} title={label} />;
+  return <span className={`state-dot ${stateClass}`} role="img" aria-label={label} data-tooltip={label} />;
 }
 
 type ServerMetrics = {
+  hostname: string | null;
+  osName: string | null;
+  kernelRelease: string | null;
+  architecture: string | null;
+  cpuModel: string | null;
+  cpuCoreCount: number | null;
+  uptimeSeconds: number | null;
+  loadAverage: [number, number, number] | null;
   cpuUsagePercent: number | null;
   memoryTotalBytes: number;
   memoryUsedBytes: number;
   memoryUsagePercent: number | null;
+  swapTotalBytes: number | null;
+  swapUsedBytes: number | null;
+  swapUsagePercent: number | null;
   networkReceiveBytesPerSecond: number | null;
   networkTransmitBytesPerSecond: number | null;
+  networkInterfaces: { name: string; receiveBytesPerSecond: number | null; transmitBytesPerSecond: number | null }[];
+  processes?: { pid: number; name: string; cpuUsagePercent: number; memoryUsedBytes: number }[] | null;
   disks: { mountPoint: string; totalBytes: number; usedBytes: number; usagePercent: number | null }[];
 };
 type ServerMetricsResult =
@@ -2374,8 +2534,10 @@ type ServerMetricsResult =
   | { status: "authentication_rejected" }
   | SftpHostKeyEvent;
 
-function Monitor({ host, cacheKey, cachedSample, reloadKey, preferences, onMetricsCollected, onSampleInvalidated, onHostKeyRequired }: {
+function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample, reloadKey, preferences, onMetricsCollected, onSampleInvalidated, onHostKeyRequired }: {
   host: Connection;
+  sessionStatus: MonitorSessionStatus;
+  samplingEnabled: boolean;
   cacheKey: string;
   cachedSample: MonitorSample | null;
   reloadKey: number;
@@ -2388,14 +2550,20 @@ function Monitor({ host, cacheKey, cachedSample, reloadKey, preferences, onMetri
   const locale = useContext(LocaleContext);
   const [monitorError, setMonitorError] = useState<{ hostId: string; message: string } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [processSort, setProcessSort] = useState<"cpu" | "memory">("cpu");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [networkInterface, setNetworkInterface] = useState("");
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [copiedAddress, setCopiedAddress] = useState("");
+  const [copyError, setCopyError] = useState("");
   const refreshIntervalMs = preferences.refreshIntervalSecs * 1000;
-  const error = monitorError?.hostId === host.id ? monitorError.message : "";
+  const error = samplingEnabled && monitorError?.hostId === host.id ? monitorError.message : "";
 
   useEffect(() => {
     let cancelled = false;
     let timer = 0;
     let shouldRetry = true;
-    if (!isTauri()) {
+    if (!isTauri() || !samplingEnabled) {
       return () => { cancelled = true; };
     }
     const loadMetrics = async () => {
@@ -2439,45 +2607,121 @@ function Monitor({ host, cacheKey, cachedSample, reloadKey, preferences, onMetri
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [cacheKey, host.id, host.hostname, host.port, host.username, host.connectTimeoutSecs, host.authKind, onHostKeyRequired, onMetricsCollected, onSampleInvalidated, refreshIntervalMs, reloadKey]);
+  }, [cacheKey, host.id, host.hostname, host.port, host.username, host.connectTimeoutSecs, host.authKind, onHostKeyRequired, onMetricsCollected, onSampleInvalidated, refreshIntervalMs, refreshCount, reloadKey, samplingEnabled]);
 
-  const metrics = cachedSample?.metrics ?? null;
-  const updatedAt = cachedSample ? new Date(cachedSample.updatedAt) : null;
+  const metrics = samplingEnabled ? cachedSample?.metrics ?? null : null;
+  const updatedAt = samplingEnabled && cachedSample ? new Date(cachedSample.updatedAt) : null;
+  const isLoading = samplingEnabled && loading;
   const alerts = metrics ? getMonitorAlerts(metrics, preferences, t) : [];
+  const selectedInterface = metrics?.networkInterfaces.find((value) => value.name === networkInterface);
+  const activeInterfaceName = selectedInterface?.name ?? "";
+  const receiveRate = selectedInterface ? selectedInterface.receiveBytesPerSecond : metrics?.networkReceiveBytesPerSecond ?? null;
+  const transmitRate = selectedInterface ? selectedInterface.transmitBytesPerSecond : metrics?.networkTransmitBytesPerSecond ?? null;
+  const processes = [...(metrics?.processes ?? [])]
+    .sort((left, right) => (processSort === "cpu"
+      ? right.cpuUsagePercent - left.cpuUsagePercent
+      : right.memoryUsedBytes - left.memoryUsedBytes) || left.pid - right.pid)
+    .slice(0, 5);
+  const copyAddress = async () => {
+    setCopyError("");
+    try {
+      await navigator.clipboard.writeText(host.hostname);
+      setCopiedAddress(host.hostname);
+    } catch {
+      setCopyError(t("无法复制服务器地址"));
+    }
+  };
   const monitorStatus = error ? { label: t("采集异常"), state: "error" }
-    : loading ? { label: t(metrics ? "更新中" : "采集中"), state: "connecting" }
-      : metrics ? { label: t("运行正常"), state: "online" }
-        : { label: t("等待采集"), state: "offline" };
+    : sessionStatus === "connecting" ? { label: t("连接中"), state: "connecting" }
+      : sessionStatus !== "connected" ? { label: t("已断开"), state: "offline" }
+        : isLoading ? { label: t(metrics ? "更新中" : "采集中"), state: "connecting" }
+          : alerts.length > 0 ? { label: t("资源告警"), state: "warning" }
+            : metrics ? { label: t("采集正常"), state: "online" }
+            : { label: t("等待采集"), state: "offline" };
   return <aside className="monitor" aria-label={t("服务器监控")}>
-    <div className="monitor-heading"><strong>{t("系统监控")}</strong><span className={`state-dot ${monitorStatus.state}`} /><span className={`monitor-status-label ${monitorStatus.state}`}>{monitorStatus.label}</span></div>
-      <div className="monitor-host"><strong>{host.name}</strong><span title={`SSH ${host.username}@${host.hostname}:${host.port}`}>SSH <b>{host.username}@{host.hostname}:{host.port}</b></span></div>
+    <div className="monitor-host"><strong data-tooltip={host.name}>{host.name}</strong>
+      <div className="monitor-address"><span>{t("地址")}</span><b data-tooltip={host.hostname}>{host.hostname}</b><button type="button" onClick={() => void copyAddress()} aria-label={t("复制服务器地址")}>{copiedAddress === host.hostname ? t("已复制") : t("复制")}</button></div>
+    </div>
+    {copyError && <div className="monitor-error" role="alert">{copyError}</div>}
     {!isTauri()
       ? <div className="monitor-offline"><Server size={26} /><span>{t("请在 LiteShell 桌面应用中查看实时监控")}</span></div>
       : <div className="monitor-content">
           {error && <div className="monitor-error" role="alert">{t(error)}</div>}
           {alerts.length > 0 && <div className="monitor-alert" role="alert"><strong>{t("资源告警")}</strong><ul>{alerts.map((alert) => <li key={alert}>{alert}</li>)}</ul></div>}
-          {loading && !metrics && <div className="monitor-loading" role="status">{t("正在读取服务器指标…")}</div>}
+          {sessionStatus === "connecting" && <div className="monitor-loading" role="status">{t("连接后开始采集监控指标")}</div>}
+          {sessionStatus === "disconnected" && <div className="monitor-loading" role="status">{t("终端已断开，监控采集已暂停")}</div>}
+          {sessionStatus === "connected" && isLoading && !metrics && <div className="monitor-loading" role="status">{t("正在读取服务器指标…")}</div>}
           {cachedSample && metrics && <>
-            <section className="monitor-metric-section cpu">
-              <div className="monitor-metric-heading"><strong>{t("CPU 使用率")}</strong><b>{formatPercent(metrics.cpuUsagePercent, t)}</b></div>
-              <div className="monitor-meter"><span style={{ width: `${Math.max(0, Math.min(100, metrics.cpuUsagePercent ?? 0))}%` }} /></div>
+            <section className="monitor-system" aria-label={t("系统信息")}>
+              <dl>
+                <div><dt>{t("系统")}</dt><dd data-tooltip={metrics.osName ?? undefined}>{metrics.osName ?? "—"}</dd></div>
+                <div><dt>{t("内核")}</dt><dd data-tooltip={metrics.kernelRelease ?? undefined}>{metrics.kernelRelease ?? "—"}</dd></div>
+                <div><dt>{t("架构")}</dt><dd>{metrics.architecture ?? "—"}</dd></div>
+                <div><dt>CPU</dt><dd className="monitor-cpu-info"><span data-tooltip={metrics.cpuModel ?? undefined}>{metrics.cpuModel ?? "—"}</span>{metrics.cpuCoreCount !== null && <b>{t("{count} 核").replace("{count}", String(metrics.cpuCoreCount))}</b>}</dd></div>
+                <div><dt>{t("运行")}</dt><dd>{formatMonitorUptime(metrics.uptimeSeconds, t)}</dd></div>
+                <div><dt>{t("负载")}</dt><dd data-tooltip={t("1 / 5 / 15 分钟平均负载")}>{metrics.loadAverage?.map((value) => value.toFixed(2)).join(" / ") ?? "—"}</dd></div>
+              </dl>
             </section>
-            <section className="monitor-metric-section memory">
-              <div className="monitor-metric-heading"><strong>{t("内存")}</strong><b>{formatPercent(metrics.memoryUsagePercent, t)}</b></div>
-              <div className="monitor-meter"><span style={{ width: `${Math.max(0, Math.min(100, metrics.memoryUsagePercent ?? 0))}%` }} /></div>
-              <div className="monitor-metric-detail"><span>{formatMetricBytes(metrics.memoryUsedBytes)} / {formatMetricBytes(metrics.memoryTotalBytes)}</span></div>
-            </section>
-            <section className="monitor-metric-section">
-              <div className="monitor-metric-heading"><strong>{t("网络速率")}</strong></div>
-              <div className="monitor-network-row receive"><span>{t("接收")}</span><strong>{formatMetricRate(metrics.networkReceiveBytesPerSecond, t)}</strong></div>
-              <div className="monitor-network-row send"><span>{t("发送")}</span><strong>{formatMetricRate(metrics.networkTransmitBytesPerSecond, t)}</strong></div>
-            </section>
-            <MonitorTrend hostId={host.id} retentionDays={preferences.historyRetentionDays} currentSample={cachedSample} t={t} />
-            <div className="monitor-updated">{updatedAt ? `${t("更新于")} ${updatedAt.toLocaleTimeString(locale === "en_us" ? "en-US" : "zh-CN")}` : t("等待首次采样")}{loading && t("· 正在更新")}</div>
+            <details className="monitor-block" open>
+              <summary>{t("资源占用")}</summary>
+              <MonitorMeter label={t("CPU 使用率")} percent={metrics.cpuUsagePercent} threshold={preferences.cpuAlertPercent} tone="cpu" />
+              <MonitorMeter label={t("内存")} percent={metrics.memoryUsagePercent} threshold={preferences.memoryAlertPercent} tone="memory" detail={`${formatMetricBytes(metrics.memoryUsedBytes)} / ${formatMetricBytes(metrics.memoryTotalBytes)}`} />
+              <MonitorMeter label="Swap" percent={metrics.swapUsagePercent} tone="swap" detail={metrics.swapTotalBytes === 0 ? t("未启用") : `${formatMetricBytes(metrics.swapUsedBytes)} / ${formatMetricBytes(metrics.swapTotalBytes)}`} emptyLabel={metrics.swapTotalBytes === 0 ? "—" : t("不可用")} />
+            </details>
+            <details className="monitor-block monitor-processes" open>
+              <summary>{t("进程排行")}</summary>
+              <div className="monitor-block-controls">
+                <select aria-label={t("进程排序")} value={processSort} onChange={(event) => setProcessSort(event.target.value === "memory" ? "memory" : "cpu")}><option value="cpu">{t("CPU 占用")}</option><option value="memory">{t("内存占用")}</option></select>
+                <button type="button" className="icon-button" aria-label={t("刷新进程")} data-tooltip={t("刷新进程")} disabled={loading || !samplingEnabled} onClick={() => setRefreshCount((value) => value + 1)}><RotateCcw size={13} /></button>
+              </div>
+              {processes.length > 0 ? <table className="monitor-process-table"><thead><tr><th scope="col" data-tooltip={t("进程 CPU 为运行期间的平均占用，多核进程可能超过 100%")}>CPU</th><th scope="col">{t("内存")}</th><th scope="col">PID</th><th scope="col">{t("进程")}</th></tr></thead><tbody>
+                {processes.map((process) => <tr key={process.pid}><td>{process.cpuUsagePercent.toFixed(1)}%</td><td>{formatMetricBytes(process.memoryUsedBytes)}</td><td>{process.pid}</td><td data-tooltip={process.name}>{process.name}</td></tr>)}
+              </tbody></table> : <p className="monitor-empty">{t("进程信息不可用")}</p>}
+            </details>
+            <details className="monitor-block" open>
+              <summary>{t("网络流量")}</summary>
+              <div className="monitor-block-controls"><select aria-label={t("选择网卡")} value={activeInterfaceName} onChange={(event) => setNetworkInterface(event.target.value)}><option value="">{t("全部网卡")}</option>{metrics.networkInterfaces.map((network) => <option key={network.name} value={network.name}>{network.name}</option>)}</select></div>
+              <div className="monitor-network-row receive"><span>{t("接收")}</span><strong>{formatMetricRate(receiveRate, t)}</strong></div>
+              <div className="monitor-network-row send"><span>{t("发送")}</span><strong>{formatMetricRate(transmitRate, t)}</strong></div>
+              <MonitorNetworkTrend samples={cachedSample.recentSamples ?? [cachedSample]} interfaceName={activeInterfaceName} t={t} formatRate={(value) => formatMetricRate(value, t)} />
+            </details>
+            <details className="monitor-block" open>
+              <summary>{t("磁盘空间")}</summary>
+              {metrics.disks.length > 0 ? metrics.disks.map((disk) => <MonitorMeter key={disk.mountPoint} label={disk.mountPoint} percent={disk.usagePercent} threshold={preferences.diskAlertPercent} tone="disk" detail={`${formatMetricBytes(disk.usedBytes)} / ${formatMetricBytes(disk.totalBytes)}`} />) : <p className="monitor-empty">{t("磁盘信息不可用")}</p>}
+            </details>
+            <details className="monitor-block monitor-history-disclosure" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}><summary>{t("历史趋势")}</summary>{historyOpen && <MonitorTrend hostId={host.id} retentionDays={preferences.historyRetentionDays} currentSample={cachedSample} t={t} />}</details>
           </>}
-          {!metrics && !loading && !error && <div className="monitor-loading">{t("等待服务器指标")}</div>}
+          {sessionStatus === "connected" && !metrics && !isLoading && !error && <div className="monitor-loading">{t("等待服务器指标")}</div>}
         </div>}
+    <div className="monitor-updated" role="status"><div><span className={`state-dot ${monitorStatus.state}`} /><span>{monitorStatus.label}</span><span>{t("每 {seconds} 秒刷新").replace("{seconds}", String(preferences.refreshIntervalSecs))}</span></div><span>{updatedAt ? `${t("更新于")} ${updatedAt.toLocaleTimeString(locale === "en_us" ? "en-US" : "zh-CN")}` : t("等待首次采样")}</span></div>
   </aside>;
+}
+
+function MonitorMeter({ label, percent, detail, threshold = 90, tone, emptyLabel }: {
+  label: string;
+  percent: number | null;
+  detail?: string;
+  threshold?: number;
+  tone: string;
+  emptyLabel?: string;
+}) {
+  const t = useLocaleText();
+  const value = percent !== null && Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : null;
+  return <div className={`monitor-resource ${tone}${value !== null && value >= threshold ? " is-alert" : ""}`}>
+    <div className="monitor-resource-label"><span data-tooltip={label}>{label}</span><strong>{value === null ? emptyLabel ?? t("采集中") : `${value.toFixed(1)}%`}</strong></div>
+    <div className="monitor-meter" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={value ?? undefined}><span style={{ width: `${value ?? 0}%` }} /></div>
+    {detail && <div className="monitor-resource-capacity">{detail}</div>}
+  </div>;
+}
+
+function formatMonitorUptime(seconds: number | null, t: (text: string) => string): string {
+  if (seconds === null) return "—";
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor(seconds / 3600) % 24;
+  const minutes = Math.floor(seconds / 60) % 60;
+  return days > 0
+    ? t("{days} 天 {hours} 小时").replace("{days}", String(days)).replace("{hours}", String(hours))
+    : t("{hours} 小时 {minutes} 分钟").replace("{hours}", String(hours)).replace("{minutes}", String(minutes));
 }
 
 function getMonitorAlerts(metrics: ServerMetrics, preferences: MonitorPreferences, t: (text: string) => string): string[] {
@@ -2509,7 +2753,7 @@ function formatPercent(value: number | null | undefined, t: (text: string) => st
 
 function formatMetricBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined) return "—";
-  const units = ["B", "KB", "MB", "GB", "TB"];
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
   let value = bytes;
   let unit = units[0];
   for (const next of units.slice(1)) {
@@ -2536,13 +2780,11 @@ function ConnectionPicker({
   importedSshConfigAliases,
   importedSshConnections,
   searchInputRef,
+  sessions,
   onSearchChange,
   onConnect,
-  onCreateConnection,
-  onImportSshConfig,
   onSshConfigImportOpenChange,
   onUseImportedSshHost,
-  onCreateGroup,
   onManageGroup,
   onToggleFavorite,
   onEditConnection,
@@ -2553,6 +2795,7 @@ function ConnectionPicker({
   hosts: Connection[];
   groups: ConnectionGroup[];
   filteredHosts: Connection[];
+  sessions: TerminalSessionEntry[];
   loading: boolean;
   error: string;
   search: string;
@@ -2563,11 +2806,8 @@ function ConnectionPicker({
   searchInputRef: { current: HTMLInputElement | null };
   onSearchChange: (value: string) => void;
   onConnect: (host: Connection) => void;
-  onCreateConnection: () => void;
-  onImportSshConfig: () => void;
   onSshConfigImportOpenChange: (open: boolean) => void;
   onUseImportedSshHost: (host: OpenSshConfigHost) => void;
-  onCreateGroup: () => void;
   onManageGroup: (group: ConnectionGroup) => void;
   onToggleFavorite: (host: Connection) => void;
   onEditConnection: (host: Connection) => void;
@@ -2576,39 +2816,36 @@ function ConnectionPicker({
   onClearSearch: () => void;
 }) {
   const t = useLocaleText();
-  const [connectionFilter, setConnectionFilter] = useState<"all" | "recent" | "favorites">("all");
-  const favoriteCount = filteredHosts.filter((host) => host.favorite).length;
-  const recentHosts = filteredHosts
-    .filter((host) => host.lastConnectedAt)
-    .sort((left, right) => (right.lastConnectedAt ?? "").localeCompare(left.lastConnectedAt ?? ""));
-  const visibleHosts = connectionFilter === "favorites"
-    ? filteredHosts.filter((host) => host.favorite)
-    : connectionFilter === "recent"
-      ? recentHosts
-      : filteredHosts;
+  const visibleHosts = filteredHosts;
+  const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<string>>(() => new Set());
   const knownGroupIds = new Set(groups.map((group) => group.id));
-  const orphanGroupIds = connectionFilter === "recent" ? [] : [...new Set(visibleHosts.map((host) => host.groupId).filter((id): id is string => id !== null && id !== "" && !knownGroupIds.has(id)))];
-  const unassignedHosts = connectionFilter === "recent" ? [] : visibleHosts.filter((host) => !host.groupId);
-  const pickerGroups = connectionFilter === "recent"
-    ? visibleHosts.length > 0 ? [{ id: "recent", name: "最近连接", group: null }] : []
-    : [
-      ...groups
-        .filter((group) => connectionFilter === "all" || visibleHosts.some((host) => host.groupId === group.id))
-        .map((group) => ({ id: group.id, name: group.name, group })),
-      ...orphanGroupIds.map((id) => ({ id, name: visibleHosts.find((host) => host.groupId === id)?.groupName ?? "其他分组", group: null })),
-    ];
+  const orphanGroupIds = [...new Set(visibleHosts.map((host) => host.groupId).filter((id): id is string => id !== null && id !== "" && !knownGroupIds.has(id)))];
+  const unassignedHosts = visibleHosts.filter((host) => !host.groupId);
+  const pickerGroups = [
+    ...groups.map((group) => ({ id: group.id, name: group.name, group })),
+    ...orphanGroupIds.map((id) => ({ id, name: visibleHosts.find((host) => host.groupId === id)?.groupName ?? "其他分组", group: null })),
+  ];
   const closeConnectionMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
     const menu = event.currentTarget.closest("details");
     if (menu instanceof HTMLDetailsElement) menu.open = false;
   };
+  const toggleGroup = (groupId: string) => {
+    setCollapsedGroupIds((current) => {
+      const next = new Set(current);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  };
   const renderHost = (host: Connection) => <div className="quick-connect-item" key={host.id}>
-    <button type="button" className="quick-connect-entry" aria-label={t("连接到 {name}").replace("{name}", host.name)} onClick={() => onConnect(host)}>
+    <button type="button" className="quick-connect-entry" aria-label={t("连接到 {name}").replace("{name}", host.name)} title={host.name} onClick={() => onConnect(host)}>
       <span className="quick-connect-icon"><Server size={17} aria-hidden="true" /></span>
-      <span className="quick-connect-copy"><strong>{host.name}{host.favorite && <Star size={13} fill="currentColor" aria-label={t("已收藏")} />}</strong><small>{host.username}@{host.hostname}:{host.port}</small></span>
+      <span className="quick-connect-copy"><strong>{host.name}{host.favorite && <Star size={13} fill="currentColor" aria-label={t("已收藏")} />}</strong><small>{host.hostname}:{host.port}</small></span>
+      <ConnectionState sessions={sessions} hostId={host.id} />
       <span className="quick-connect-action"><SquareTerminal size={15} aria-hidden="true" />{t("连接")}</span>
     </button>
     <details className="quick-connect-menu">
-      <summary aria-label={t("管理连接 {name}").replace("{name}", host.name)} title={t("连接选项")}><MoreHorizontal size={17} /></summary>
+      <summary aria-label={t("管理连接 {name}").replace("{name}", host.name)} data-tooltip={t("连接选项")}><MoreHorizontal size={17} /></summary>
       <div className="quick-connect-menu-items">
         <button type="button" onClick={(event) => { closeConnectionMenu(event); onToggleFavorite(host); }}><Star size={14} />{host.favorite ? t("取消收藏") : t("收藏")}</button>
         <button type="button" onClick={(event) => { closeConnectionMenu(event); onEditConnection(host); }}><Pencil size={14} />{t("编辑连接")}</button>
@@ -2618,49 +2855,42 @@ function ConnectionPicker({
     </details>
     {actionMessage?.hostId === host.id && <p className="quick-connect-error" role="alert">{t(actionMessage.message)}</p>}
   </div>;
-  return <div className="connection-picker">
-    <section className="connection-picker-content" aria-label={t("选择服务器")}>
+
+  return <aside className="connection-picker">
+    <section className="connection-picker-content" aria-label={t("服务器列表")}>
       <header className="connection-picker-heading">
-        <div><h2>{t("选择服务器")}</h2><p>{t("连接已保存的服务器，开始远程工作")}</p></div>
-        <div className="connection-picker-actions">
-          <button type="button" className="secondary-button" onClick={onCreateGroup}><FolderPlus size={16} />{t("新建分组")}</button>
-          {isTauri() && <button type="button" className="secondary-button connection-picker-import" onClick={onImportSshConfig}><FileInput size={16} />{t("导入 SSH 配置")}</button>}
-          <button type="button" className="primary-button connection-picker-new" aria-keyshortcuts="Control+N" title={t("新建连接（Ctrl+N）")} onClick={onCreateConnection}><Plus size={16} />{t("新建连接")}</button>
-        </div>
+        <div><h2>{t("服务器列表")}</h2><p>{t("连接已保存的服务器，开始远程工作")}</p></div>
       </header>
         {(loading || hosts.length > 0 || search.trim()) && <div className="connection-picker-toolbar">
-          <label className="connection-picker-search"><Search size={17} /><input ref={searchInputRef} aria-label={t("搜索服务器")} title={t("搜索服务器 (Ctrl+K)")} placeholder={t("搜索名称、地址或分组…")} value={search} onChange={(event) => onSearchChange(event.target.value)} /></label>
-          {hosts.length > 0 && <div className="connection-picker-filters" role="group" aria-label={t("筛选服务器")}>
-            <button type="button" aria-pressed={connectionFilter === "all"} className={connectionFilter === "all" ? "active" : ""} onClick={() => setConnectionFilter("all")}>{t("全部")} <span>{filteredHosts.length}</span></button>
-            <button type="button" aria-pressed={connectionFilter === "recent"} className={connectionFilter === "recent" ? "active" : ""} onClick={() => setConnectionFilter("recent")}>{t("最近")} <span>{recentHosts.length}</span></button>
-            <button type="button" aria-pressed={connectionFilter === "favorites"} className={connectionFilter === "favorites" ? "active" : ""} onClick={() => setConnectionFilter("favorites")}>{t("收藏")} <span>{favoriteCount}</span></button>
-          </div>}
+          <label className="connection-picker-search"><Search size={17} /><input ref={searchInputRef} aria-label={t("搜索服务器")} placeholder={t("搜索名称、地址或分组…")} value={search} onChange={(event) => onSearchChange(event.target.value)} /></label>
         </div>}
       {loading && <p className="connection-picker-message" role="status">{t("正在读取已保存的服务器…")}</p>}
       {!loading && error && <p className="connection-picker-message connection-picker-error" role="alert">{t(`连接列表读取失败：${error}`)}</p>}
       {!loading && !error && search.trim() && visibleHosts.length === 0 && <div className="connection-picker-empty"><Search size={23} aria-hidden="true" /><strong>{t("没有匹配的服务器")}</strong><button type="button" className="text-tool" onClick={onClearSearch}>{t("清除搜索")}</button></div>}
-      {!loading && !error && !search.trim() && connectionFilter === "all" && hosts.length === 0 && groups.length === 0 && <div className="connection-picker-empty connection-picker-empty-onboarding"><span className="connection-picker-empty-icon"><Server size={22} aria-hidden="true" /></span><strong>{t("还没有服务器连接")}</strong><p>{t("新建连接或导入 SSH 配置后，服务器会显示在这里。")}</p></div>}
-      {!loading && !error && !search.trim() && connectionFilter !== "all" && visibleHosts.length === 0 && <div className="connection-picker-empty">{connectionFilter === "recent" ? <History size={23} aria-hidden="true" /> : <Star size={23} aria-hidden="true" />}<strong>{connectionFilter === "recent" ? t("还没有最近连接的服务器") : t("还没有收藏的服务器")}</strong><button type="button" className="text-tool" onClick={() => setConnectionFilter("all")}>{t("查看全部服务器")}</button></div>}
+      {!loading && !error && !search.trim() && hosts.length === 0 && groups.length === 0 && <div className="connection-picker-empty connection-picker-empty-onboarding"><span className="connection-picker-empty-icon"><Server size={22} aria-hidden="true" /></span><strong>{t("暂无服务器")}</strong></div>}
       {!loading && !error && (pickerGroups.length > 0 || unassignedHosts.length > 0) && <div className="quick-connect-list">
         {pickerGroups.map(({ id, name, group }) => {
-          const groupHosts = connectionFilter === "recent" ? visibleHosts : visibleHosts.filter((host) => host.groupId === id);
+          const groupHosts = visibleHosts.filter((host) => host.groupId === id);
           if (search && groupHosts.length === 0) return null;
+          const collapsed = !search.trim() && collapsedGroupIds.has(id);
           return <section className="quick-connect-section" key={id}>
             <header className="quick-connect-section-heading">
-              <div className="quick-connect-section-title"><Folder size={16} /><strong>{name}</strong><span>{groupHosts.length}</span></div>
-              {group && <button type="button" className="quick-connect-group-manage" aria-label={t("管理分组 {name}").replace("{name}", name)} title={t("管理分组")} onClick={() => onManageGroup(group)}><MoreHorizontal size={17} /></button>}
+              <button type="button" className="quick-connect-section-title quick-connect-group-toggle" aria-label={t(collapsed ? "展开分组 {name}" : "收起分组 {name}").replace("{name}", name)} aria-expanded={!collapsed} onClick={() => toggleGroup(id)}>
+                {collapsed ? <Folder size={16} aria-hidden="true" /> : <FolderOpen size={16} aria-hidden="true" />}
+                <strong>{name}</strong><span>{groupHosts.length}</span>
+              </button>
+              {group && <button type="button" className="quick-connect-group-manage" aria-label={t("管理分组 {name}").replace("{name}", name)} data-tooltip={t("管理分组")} onClick={() => onManageGroup(group)}><MoreHorizontal size={17} /></button>}
             </header>
-            {groupHosts.length === 0
-              ? <p className="quick-connect-empty-group">{t("分组内还没有服务器")}</p>
-              : groupHosts.map(renderHost)}
+            {!collapsed && <div className="quick-connect-section-hosts">
+              {groupHosts.length === 0
+                ? <p className="quick-connect-empty-group">{t("分组为空")}</p>
+                : groupHosts.map(renderHost)}
+            </div>}
           </section>;
         })}
-        {unassignedHosts.length > 0 && <section className="quick-connect-section quick-connect-unassigned" key="unassigned">
-          <header className="quick-connect-section-heading">
-            <div className="quick-connect-section-title"><strong>{t("未分组")}</strong><span>{unassignedHosts.length}</span></div>
-          </header>
+        {unassignedHosts.length > 0 && <div className={`quick-connect-unassigned-list${pickerGroups.length > 0 ? " quick-connect-unassigned-list-separated" : ""}`}>
           {unassignedHosts.map(renderHost)}
-        </section>}
+        </div>}
       </div>}
       <SshConfigImportDialog
         open={sshConfigImportOpen}
@@ -2671,6 +2901,35 @@ function ConnectionPicker({
         onUseHost={onUseImportedSshHost}
       />
     </section>
+  </aside>;
+}
+
+function HomeDashboard({ hosts, sessions, loading, error, onConnect }: {
+  hosts: Connection[];
+  sessions: TerminalSessionEntry[];
+  loading: boolean;
+  error: string;
+  onConnect: (host: Connection) => void;
+}) {
+  const t = useLocaleText();
+  const recentHosts = hosts.filter((host) => host.lastConnectedAt).sort((left, right) => (right.lastConnectedAt ?? "").localeCompare(left.lastConnectedAt ?? ""));
+  const quickHosts = (recentHosts.length > 0 ? recentHosts : hosts).slice(0, 5);
+  const connectedSessions = sessions.filter((session) => session.status === "connected").length;
+  return <div className="home-dashboard">
+    <div className="home-dashboard-stats">
+      <article><span>{t("已保存服务器")}</span><strong>{hosts.length}</strong></article>
+      <article><span>{t("打开的终端")}</span><strong>{sessions.length}</strong></article>
+      <article><span>{t("已连接")}</span><strong>{connectedSessions}</strong></article>
+    </div>
+    <div className="home-dashboard-grid">
+      <section className="home-dashboard-card home-dashboard-recent">
+        <header><div><h2>{t(recentHosts.length > 0 ? "最近连接" : "快速连接")}</h2></div></header>
+        {loading && <p className="home-dashboard-message" role="status">{t("正在读取已保存的服务器…")}</p>}
+        {!loading && error && <p className="home-dashboard-message home-dashboard-error" role="alert">{t("连接列表读取失败：" + error)}</p>}
+        {!loading && !error && quickHosts.length === 0 && <div className="home-dashboard-empty"><Server size={21} aria-hidden="true" /><strong>{t("暂无服务器")}</strong></div>}
+        {!loading && !error && quickHosts.map((host) => <button key={host.id} type="button" className="home-dashboard-host" onClick={() => onConnect(host)}><span className="home-dashboard-host-icon"><Server size={16} aria-hidden="true" /></span><span><strong>{host.name}{host.favorite && <Star size={12} fill="currentColor" aria-label={t("已收藏")} />}</strong><small>{host.hostname}:{host.port}</small></span><span className="home-dashboard-host-action"><SquareTerminal size={14} aria-hidden="true" />{t("连接")}</span></button>)}
+      </section>
+    </div>
   </div>;
 }
 
@@ -2719,7 +2978,7 @@ function MoveGroupDialog({ connection, groups, onClose, onMove }: {
 
   return <dialog ref={dialogRef} className="connection-dialog move-group-dialog" aria-labelledby="move-group-title" onClose={onClose}>
     <form onSubmit={(event) => void submit(event)}>
-      <div className="dialog-heading"><h2 id="move-group-title">{t("移动到分组")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={onClose}><X size={17} /></button></div>
+      <div className="dialog-heading"><h2 id="move-group-title">{t("移动到分组")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} data-tooltip={t("关闭")} onClick={onClose}><X size={17} /></button></div>
       <p className="dialog-note">{connection.name} · {connection.hostname}:{connection.port}</p>
       <label className="form-field"><span>{t("目标分组")}</span><select value={targetGroupId} onChange={(event) => { setTargetGroupId(event.target.value); setError(""); }}>
         {!connection.groupId && <option value="" disabled>{t("请选择分组")}</option>}
@@ -2940,7 +3199,7 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
 
   return <dialog ref={dialogRef} className="connection-dialog connection-form-dialog" aria-labelledby="connection-dialog-title" onClose={onClose}>
     <form noValidate onSubmit={handleSubmit}>
-      <div className="dialog-heading"><h2 id="connection-dialog-title">{connection ? t("编辑连接") : t("新建连接")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={onClose}><X size={17} /></button></div>
+      <div className="dialog-heading"><h2 id="connection-dialog-title">{connection ? t("编辑连接") : t("新建连接")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} data-tooltip={t("关闭")} onClick={onClose}><X size={17} /></button></div>
       <div className="form-grid connection-form-grid">
         <label className="form-field"><span>{t("连接名称")}</span><input required maxLength={64} value={name} onChange={(event) => setName(event.target.value)} /></label>
         <label className="form-field"><span>{t("分组")}</span><select value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">{t("未分组")}</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
@@ -2971,7 +3230,7 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
       {!isTauri() && <p className="dialog-note">{t("连接配置只能在 LiteShell 桌面应用中保存。")}</p>}
       {saveAttempted && saveValidationReason && <p className="connection-save-hint" role="alert">{t(saveValidationReason)}</p>}
       <div className="dialog-actions">
-        {!connection && <button type="button" className="secondary-button" disabled={Boolean(testBlockReason) || testingConnection || saving} title={t(testBlockReason || '使用当前表单信息测试 SSH 登录')} onClick={() => void testDraftConnection()}>{testingConnection ? t("正在测试…") : t("测试连接")}</button>}
+        {!connection && <button type="button" className="secondary-button" disabled={Boolean(testBlockReason) || testingConnection || saving} data-tooltip={t(testBlockReason || '使用当前表单信息测试 SSH 登录')} onClick={() => void testDraftConnection()}>{testingConnection ? t("正在测试…") : t("测试连接")}</button>}
         <span className="statusbar-spacer" />
         <button type="button" className="secondary-button" onClick={onClose}>{t("取消")}</button>
         <button type="submit" className="primary-button" disabled={!isTauri() || saving || testingConnection}>{saving ? t("正在保存…") : connection ? t("保存更改") : t("保存连接")}</button>
@@ -2980,14 +3239,17 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
   </dialog>;
 }
 
-function GroupDialog({ group, onClose, onSaved }: {
+function GroupDialog({ group, onClose, onSaved, onNotify }: {
   group: ConnectionGroup | null;
   onClose: () => void;
   onSaved: () => void;
+  onNotify: (notice: ToastNoticeInput) => void;
 }) {
+  const { confirm } = useMessageDialogs();
   const t = useLocaleText();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState(group?.name ?? '');
+  const [nameError, setNameError] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -3006,23 +3268,28 @@ function GroupDialog({ group, onClose, onSaved }: {
     }
     setSaving(true);
     setError('');
+    setNameError('');
     try {
       if (group) await invoke('rename_group', { groupId: group.id, name });
       else await invoke('create_group', { name });
+      onNotify({ kind: "success", title: t(group ? "分组已更新" : "分组已创建"), message: name.trim() });
       onSaved();
     } catch (saveError) {
-      setError(String(saveError));
+      if (isDuplicateGroupNameError(saveError)) setNameError("分组已存在");
+      else setError(String(saveError));
     } finally {
       setSaving(false);
     }
   };
 
   const remove = async () => {
-    if (!group || !window.confirm(t("分组删除确认").replace("{name}", group.name).replace("{count}", String(group.connectionCount)))) return;
+    if (!group || !(await confirm({ title: t("删除分组"), message: t("分组删除确认").replace("{name}", group.name).replace("{count}", String(group.connectionCount)), kind: "warning" }))) return;
     setSaving(true);
     setError('');
+    setNameError('');
     try {
       await invoke('delete_group', { groupId: group.id });
+      onNotify({ kind: "success", title: t("分组已删除"), message: group.name });
       onSaved();
     } catch (deleteError) {
       setError(String(deleteError));
@@ -3033,8 +3300,9 @@ function GroupDialog({ group, onClose, onSaved }: {
 
   return <dialog ref={dialogRef} className="connection-dialog" aria-labelledby="group-dialog-title" onClose={onClose}>
     <form onSubmit={save}>
-      <div className="dialog-heading"><h2 id="group-dialog-title">{group ? t("管理分组") : t("新建分组")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={onClose}><X size={17} /></button></div>
-      <label className="form-field"><span>{t("分组名称")}</span><input required maxLength={64} value={name} onChange={(event) => setName(event.target.value)} /></label>
+      <div className="dialog-heading"><h2 id="group-dialog-title">{group ? t("管理分组") : t("新建分组")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} data-tooltip={t("关闭")} onClick={onClose}><X size={17} /></button></div>
+      <label className="form-field"><span>{t("分组名称")}</span><input required maxLength={64} value={name} aria-invalid={Boolean(nameError)} aria-describedby={nameError ? "group-name-error" : undefined} onChange={(event) => { setName(event.target.value); setNameError(''); setError(''); }} /></label>
+      {nameError && <p id="group-name-error" className="form-error group-dialog-field-error" role="alert">{t(nameError)}</p>}
       {error && <p className="form-error" role="alert">{t(error)}</p>}
       {!isTauri() && <p className="dialog-note">{t("请在 LiteShell 桌面应用中管理分组。")}</p>}
       <div className="dialog-actions group-dialog-actions">{group && <button type="button" className="danger-button" disabled={saving || !isTauri()} onClick={() => void remove()}>{t("删除分组")}</button>}<span className="statusbar-spacer" /><button type="button" className="secondary-button" onClick={onClose}>{t("取消")}</button><button type="submit" className="primary-button" disabled={saving || !isTauri() || !name.trim()}>{saving ? t("正在保存…") : t("保存")}</button></div>

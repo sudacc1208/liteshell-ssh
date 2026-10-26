@@ -217,7 +217,7 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
                 </div>
                 <span className="forwarding-mode-label">{t(rule.request.mode === "dynamic_socks" ? "动态 SOCKS5" : rule.request.mode === "remote" ? "远程端口" : "本地端口")}</span>
                 <button className="secondary-button forwarding-saved-start-button" type="button" disabled={!isTauri || starting} onClick={() => { setSavedRuleFeedback(""); onStart(rule.request); }}><Play size={13} />{t("启动")}</button>
-                <button className="icon-button forwarding-stop-button" type="button" aria-label={`${t("删除规则")} ${rule.connectionName}`} title={t("删除规则")} onClick={() => removeSavedRule(rule.id)}><Trash2 size={15} /></button>
+                <button className="icon-button forwarding-stop-button" type="button" aria-label={`${t("删除规则")} ${rule.connectionName}`} data-tooltip={t("删除规则")} onClick={() => removeSavedRule(rule.id)}><Trash2 size={15} /></button>
               </article>
             );
           })}
@@ -243,7 +243,7 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
                 </div>
                 <span className="forwarding-mode-label">{forward.mode === "dynamic_socks" ? t("动态 SOCKS5") : forward.mode === "remote" ? t("远程端口") : t("本地端口")}</span>
                 <span className={forward.status === "running" ? "forwarding-status-label active" : "forwarding-status-label"}>{forward.status === "running" ? t("运行中") : t("已停止")}</span>
-                <button className="icon-button forwarding-stop-button" type="button" aria-label={forward.status === "running" ? t("停止转发") : t("移除记录")} title={forward.status === "running" ? t("停止转发") : t("移除记录")} onClick={() => onStop(forward.id)}>
+                <button className="icon-button forwarding-stop-button" type="button" aria-label={forward.status === "running" ? t("停止转发") : t("移除记录")} data-tooltip={forward.status === "running" ? t("停止转发") : t("移除记录")} onClick={() => onStop(forward.id)}>
                   {forward.status === "running" ? <Square size={14} /> : <span>{t("移除")}</span>}
                 </button>
               </article>
