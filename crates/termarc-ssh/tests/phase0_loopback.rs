@@ -32,7 +32,7 @@ use termarc_ssh::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream},
-    time::timeout,
+    time::{Instant, sleep_until, timeout},
 };
 
 #[derive(Default)]
@@ -898,6 +898,176 @@ async fn loopback_sftp_roundtrips_a_64_mib_file() -> anyhow::Result<()> {
     server.abort();
     let _ = server.await;
     Ok(())
+}
+
+async fn run_loopback_terminal_monitor_soak(duration: Duration) -> anyhow::Result<()> {
+    const TERMINAL_COUNT: usize = 20;
+    const MONITOR_COUNT: usize = 10;
+    const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+    const MONITOR_INTERVAL: Duration = Duration::from_secs(60);
+    const PROGRESS_INTERVAL: Duration = Duration::from_secs(900);
+
+    let monitor_execs = Arc::new(AtomicUsize::new(0));
+    let (address, fingerprint, server) = spawn_loopback_ssh_server_with(TestServer {
+        monitor_fixture: true,
+        monitor_execs: monitor_execs.clone(),
+        command_stdout: b"__TERMARC_ARCH__\nx86_64\n__TERMARC_PROCESSES__\n42 12.5 2048 worker\n"
+            .to_vec(),
+        ..Default::default()
+    })
+    .await?;
+
+    let result = async {
+        let mut terminals = Vec::with_capacity(TERMINAL_COUNT);
+        for _ in 0..TERMINAL_COUNT {
+            let (control, output) = open_terminal(TerminalOpenRequest {
+                hostname: "127.0.0.1",
+                port: address.port(),
+                username: "phase0",
+                authentication: Authentication::Password("phase0-test".to_owned()),
+                confirmed_pins: HashMap::from([(
+                    "ssh-ed25519".to_owned(),
+                    fingerprint.clone(),
+                )]),
+                timeout_duration: Duration::from_secs(10),
+                columns: 120,
+                rows: 40,
+            })
+            .await
+            .map_err(|error| anyhow::anyhow!("打开回环终端失败：{error:?}"))?;
+            terminals.push((control, output));
+        }
+
+        let started = Instant::now();
+        let deadline = started + duration;
+        let mut next_heartbeat = started;
+        let mut next_monitor_sample = started;
+        let mut next_progress = started + PROGRESS_INTERVAL;
+        let mut heartbeat_rounds = 0_usize;
+        let mut monitor_rounds = 0_usize;
+
+        while Instant::now() < deadline {
+            if Instant::now() >= next_heartbeat {
+                for (index, (control, output)) in terminals.iter_mut().enumerate() {
+                    let input = format!("soak-{heartbeat_rounds}-{index}\r").into_bytes();
+                    let mut expected = b"pty-echo:".to_vec();
+                    expected.extend_from_slice(&input);
+                    control.write(input).await?;
+                    let event = timeout(Duration::from_secs(5), output.recv())
+                        .await
+                        .context("等待回环终端响应超时")?;
+                    match event {
+                        Some(TerminalOutputEvent::Data(data)) => {
+                            anyhow::ensure!(data == expected, "回环终端响应内容不匹配");
+                        }
+                        Some(TerminalOutputEvent::Closed { reason, retryable }) => {
+                            anyhow::bail!(
+                                "回环终端提前关闭：reason={reason:?}, retryable={retryable}"
+                            );
+                        }
+                        None => anyhow::bail!("回环终端输出通道提前关闭"),
+                    }
+                }
+                heartbeat_rounds += 1;
+                next_heartbeat = Instant::now() + HEARTBEAT_INTERVAL;
+            }
+
+            if Instant::now() >= next_monitor_sample {
+                let mut monitor_tasks = tokio::task::JoinSet::new();
+                for _ in 0..MONITOR_COUNT {
+                    let port = address.port();
+                    let pin = fingerprint.clone();
+                    monitor_tasks.spawn(async move {
+                        termarc_ssh::read_linux_metrics(termarc_ssh::LinuxMetricsRequest {
+                            hostname: "127.0.0.1",
+                            port,
+                            username: "phase0",
+                            authentication: Authentication::Password("phase0-test".to_owned()),
+                            confirmed_pins: HashMap::from([("ssh-ed25519".to_owned(), pin)]),
+                            timeout_duration: Duration::from_secs(10),
+                            include_processes: true,
+                        })
+                        .await
+                        .map_err(|error| anyhow::anyhow!("回环监控采样失败：{error:?}"))
+                    });
+                }
+
+                while let Some(result) = monitor_tasks.join_next().await {
+                    let snapshot = result.context("回环监控任务异常退出")??;
+                    anyhow::ensure!(
+                        snapshot.memory_total_bytes == 4096 * 1024,
+                        "回环监控返回了错误的内存总量"
+                    );
+                    anyhow::ensure!(
+                        snapshot.processes.as_ref().is_some_and(|rows| rows.len() == 1),
+                        "回环监控没有返回预期的进程样本"
+                    );
+                }
+                monitor_rounds += 1;
+                next_monitor_sample = Instant::now() + MONITOR_INTERVAL;
+            }
+
+            let now = Instant::now();
+            if now >= next_progress {
+                println!(
+                    "loopback soak progress: elapsed={}s terminals={} heartbeats={} monitor_samples={}",
+                    now.duration_since(started).as_secs(),
+                    TERMINAL_COUNT,
+                    heartbeat_rounds * TERMINAL_COUNT,
+                    monitor_rounds * MONITOR_COUNT
+                );
+                next_progress = now + PROGRESS_INTERVAL;
+            }
+
+            let wake_at = [deadline, next_heartbeat, next_monitor_sample, next_progress]
+                .into_iter()
+                .min()
+                .expect("wake deadlines are not empty");
+            sleep_until(wake_at).await;
+        }
+
+        for (control, _) in &terminals {
+            control.close().await?;
+        }
+        for (index, (_, output)) in terminals.iter_mut().enumerate() {
+            let event = timeout(Duration::from_secs(5), output.recv())
+                .await
+                .with_context(|| format!("关闭第 {} 个回环终端超时", index + 1))?;
+            anyhow::ensure!(
+                matches!(event, Some(TerminalOutputEvent::Closed { .. })),
+                "回环终端关闭时没有收到结束事件"
+            );
+        }
+        anyhow::ensure!(
+            monitor_execs.load(Ordering::SeqCst) == monitor_rounds * MONITOR_COUNT,
+            "回环监控命令数量与成功采样轮数不一致"
+        );
+        println!(
+            "loopback soak complete: elapsed={}s terminals={} heartbeats={} monitor_samples={}",
+            Instant::now().duration_since(started).as_secs(),
+            TERMINAL_COUNT,
+            heartbeat_rounds * TERMINAL_COUNT,
+            monitor_rounds * MONITOR_COUNT
+        );
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    server.abort();
+    let _ = server.await;
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn loopback_keeps_twenty_terminals_and_ten_monitor_sessions_responsive() -> anyhow::Result<()>
+{
+    run_loopback_terminal_monitor_soak(Duration::from_secs(10)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "24-hour loopback soak for 20 terminals and 10 monitor sessions"]
+async fn loopback_twenty_terminal_ten_monitor_24_hour_soak() -> anyhow::Result<()> {
+    run_loopback_terminal_monitor_soak(Duration::from_secs(24 * 60 * 60)).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
