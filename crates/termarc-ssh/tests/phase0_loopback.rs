@@ -240,6 +240,8 @@ impl server::Handler for TestSession {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         self.pty_channels.insert(channel);
+        // PTY 数据由 Handler::data 处理，不保留未读取的 Channel 队列
+        self.channels.remove(&channel);
         session.channel_success(channel)?;
         Ok(())
     }
@@ -904,8 +906,9 @@ async fn run_loopback_terminal_monitor_soak(duration: Duration) -> anyhow::Resul
     const TERMINAL_COUNT: usize = 20;
     const MONITOR_COUNT: usize = 10;
     const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+    const HEARTBEAT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
     const MONITOR_INTERVAL: Duration = Duration::from_secs(60);
-    const PROGRESS_INTERVAL: Duration = Duration::from_secs(900);
+    const PROGRESS_INTERVAL: Duration = Duration::from_secs(300);
 
     let monitor_execs = Arc::new(AtomicUsize::new(0));
     let (address, fingerprint, server) = spawn_loopback_ssh_server_with(TestServer {
@@ -948,26 +951,48 @@ async fn run_loopback_terminal_monitor_soak(duration: Duration) -> anyhow::Resul
 
         while Instant::now() < deadline {
             if Instant::now() >= next_heartbeat {
-                for (index, (control, output)) in terminals.iter_mut().enumerate() {
-                    let input = format!("soak-{heartbeat_rounds}-{index}\r").into_bytes();
-                    let mut expected = b"pty-echo:".to_vec();
-                    expected.extend_from_slice(&input);
-                    control.write(input).await?;
-                    let event = timeout(Duration::from_secs(5), output.recv())
-                        .await
-                        .context("等待回环终端响应超时")?;
-                    match event {
-                        Some(TerminalOutputEvent::Data(data)) => {
-                            anyhow::ensure!(data == expected, "回环终端响应内容不匹配");
+                let active_terminals = std::mem::take(&mut terminals);
+                let mut heartbeat_tasks = tokio::task::JoinSet::new();
+                for (index, (control, mut output)) in active_terminals.into_iter().enumerate() {
+                    let round = heartbeat_rounds;
+                    heartbeat_tasks.spawn(async move {
+                        let input = format!("soak-{round}-{index}\r").into_bytes();
+                        let mut expected = b"pty-echo:".to_vec();
+                        expected.extend_from_slice(&input);
+                        control
+                            .write(input)
+                            .await
+                            .with_context(|| format!("发送第 {round} 轮终端 {index} 心跳失败"))?;
+                        let event = timeout(HEARTBEAT_RESPONSE_TIMEOUT, output.recv())
+                            .await
+                            .with_context(|| format!("等待第 {round} 轮终端 {index} 回环响应超时"))?;
+                        match event {
+                            Some(TerminalOutputEvent::Data(data)) => {
+                                anyhow::ensure!(
+                                    data == expected,
+                                    "第 {round} 轮终端 {index} 回环响应内容不匹配"
+                                );
+                            }
+                            Some(TerminalOutputEvent::Closed { reason, retryable }) => {
+                                anyhow::bail!(
+                                    "终端 {index} 提前关闭：reason={reason:?}, retryable={retryable}"
+                                );
+                            }
+                            None => anyhow::bail!("终端 {index} 输出通道提前关闭"),
                         }
-                        Some(TerminalOutputEvent::Closed { reason, retryable }) => {
-                            anyhow::bail!(
-                                "回环终端提前关闭：reason={reason:?}, retryable={retryable}"
-                            );
-                        }
-                        None => anyhow::bail!("回环终端输出通道提前关闭"),
-                    }
+                        Ok::<_, anyhow::Error>((index, control, output))
+                    });
                 }
+
+                let mut responsive_terminals = Vec::with_capacity(TERMINAL_COUNT);
+                while let Some(result) = heartbeat_tasks.join_next().await {
+                    responsive_terminals.push(result.context("终端心跳任务异常退出")??);
+                }
+                responsive_terminals.sort_by_key(|(index, _, _)| *index);
+                terminals = responsive_terminals
+                    .into_iter()
+                    .map(|(_, control, output)| (control, output))
+                    .collect();
                 heartbeat_rounds += 1;
                 next_heartbeat = Instant::now() + HEARTBEAT_INTERVAL;
             }
@@ -1062,6 +1087,72 @@ async fn run_loopback_terminal_monitor_soak(duration: Duration) -> anyhow::Resul
 async fn loopback_keeps_twenty_terminals_and_ten_monitor_sessions_responsive() -> anyhow::Result<()>
 {
     run_loopback_terminal_monitor_soak(Duration::from_secs(10)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn loopback_direct_russh_channel_survives_more_than_one_hundred_pty_echoes()
+-> anyhow::Result<()> {
+    let (address, fingerprint, server) = spawn_loopback_ssh_server().await?;
+
+    let result = async {
+        let mut session = russh::client::connect(
+            Arc::new(russh::client::Config::default()),
+            address,
+            PinnedHostKey { fingerprint },
+        )
+        .await?;
+        let authentication = session
+            .authenticate_password("phase0", "phase0-test")
+            .await?;
+        anyhow::ensure!(authentication.success(), "回环 SSH 认证失败");
+
+        let mut channel = session.channel_open_session().await?;
+        channel
+            .request_pty(true, "xterm-256color", 120, 40, 0, 0, &[])
+            .await?;
+        channel.request_shell(true).await?;
+
+        for round in 0..120 {
+            let input = format!("direct-{round}").into_bytes();
+            let mut expected = b"pty-echo:".to_vec();
+            expected.extend_from_slice(&input);
+            channel.data_bytes(input).await?;
+            let data = timeout(Duration::from_secs(2), async {
+                loop {
+                    match channel.wait().await {
+                        Some(ChannelMsg::Data { data }) => break Some(data),
+                        Some(_) => {}
+                        None => break None,
+                    }
+                }
+            })
+            .await
+            .with_context(|| format!("直接 SSH 通道第 {round} 轮回环响应超时"))?
+            .with_context(|| format!("直接 SSH 通道第 {round} 轮输出通道提前关闭"))?;
+            anyhow::ensure!(data == expected, "直接 SSH 通道第 {round} 轮响应不匹配");
+        }
+
+        channel.close().await?;
+        session
+            .disconnect(
+                Disconnect::ByApplication,
+                "loopback echo test complete",
+                "en",
+            )
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    server.abort();
+    let _ = server.await;
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "10-minute loopback soak for 20 terminals and 10 monitor sessions"]
+async fn loopback_twenty_terminal_ten_monitor_10_minute_soak() -> anyhow::Result<()> {
+    run_loopback_terminal_monitor_soak(Duration::from_secs(10 * 60)).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
