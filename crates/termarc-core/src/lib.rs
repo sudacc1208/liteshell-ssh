@@ -4707,6 +4707,19 @@ impl AppCore {
         let started_at = Instant::now();
         const TOOL_NAME: &str = "termarc_delete_path";
         const SUMMARY: &str = "请求桌面批准后删除一个远程路径";
+        if !is_valid_mcp_host_id(host_id) {
+            self.audit_mcp_call(
+                started_at,
+                None,
+                TOOL_NAME,
+                SUMMARY,
+                "denied",
+                "blocked",
+                Some("invalid_argument"),
+            )
+            .await?;
+            return Ok(McpDeletePathResult::PathNotAllowed);
+        }
         let (connection, delete_roots) =
             match self.store.get_mcp_authorized_delete_path(host_id).await {
                 Ok(Some(authorization)) => authorization,
@@ -4849,9 +4862,23 @@ impl AppCore {
         }
 
         let mut cancellation = Box::pin(cancellation);
-        let decision = self
+        let decision = match self
             .wait_for_mcp_approval(&request_id, &request_digest, &mut cancellation)
-            .await?;
+            .await
+        {
+            Ok(decision) => decision,
+            Err(error) => {
+                self.complete_mcp_operation_audit(
+                    &audit_id,
+                    started_at,
+                    "denied",
+                    "error",
+                    Some("approval_store"),
+                )
+                .await?;
+                return Err(error).context("等待 MCP 删除桌面审批失败");
+            }
+        };
         match decision {
             McpApprovalDecision::Approved => {}
             McpApprovalDecision::Denied => {
@@ -6263,6 +6290,37 @@ mod tests {
         assert!(!audit.operation_summary.contains("delete-cancel.txt"));
     }
 
+    #[tokio::test]
+    async fn invalid_mcp_delete_host_id_is_rejected_and_not_recorded_as_a_host() {
+        let database = TestDatabase::new();
+        let store = Store::open_writable(&database.path)
+            .await
+            .expect("open the test database");
+        store.migrate().await.expect("migrate the test database");
+        let core = AppCore::new(store);
+
+        let result = core
+            .delete_mcp_path(
+                "invalid host id",
+                "/srv/app/delete-invalid-host.txt",
+                std::future::pending(),
+            )
+            .await
+            .expect("reject the invalid host identifier");
+
+        assert_eq!(result, McpDeletePathResult::PathNotAllowed);
+        let audit = core
+            .list_recent_mcp_audit_events()
+            .await
+            .expect("list the delete audit event")
+            .into_iter()
+            .next()
+            .expect("record the invalid host identifier");
+        assert_eq!(audit.host_id, None);
+        assert_eq!(audit.authorization_decision, "denied");
+        assert_eq!(audit.execution_result, "blocked");
+        assert_eq!(audit.error_kind.as_deref(), Some("invalid_argument"));
+    }
     #[tokio::test]
     async fn cancelled_mcp_shell_command_is_not_written_to_audit_or_sent_to_ssh() {
         let database = TestDatabase::new();
