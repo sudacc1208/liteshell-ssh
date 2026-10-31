@@ -310,6 +310,10 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
 
   useEffect(() => {
     let cancelled = false;
+    const requestGeneration = requestGenerationRef.current;
+    const isCurrentRequest = () => !cancelled
+      && currentRequestKeyRef.current === requestKey
+      && requestGenerationRef.current === requestGeneration;
     if (!connectionKey || !sessionId || !hostId || !isTauri()) return () => { cancelled = true; };
 
     void invoke<RemoteDirectoryResult>("list_remote_directory", {
@@ -320,7 +324,7 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
       limit: remoteDirectoryPageSize,
     })
       .then((result) => {
-        if (cancelled) return;
+        if (!isCurrentRequest()) return;
         switch (result.status) {
           case "listed":
             {
@@ -380,10 +384,10 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
         }
       })
       .catch((reason: unknown) => {
-        if (!cancelled) setError(`读取远程目录失败：${String(reason)}`);
+        if (isCurrentRequest()) setError(`读取远程目录失败：${String(reason)}`);
       })
       .finally(() => {
-        if (!cancelled) setCompletedRequestKey(requestKey);
+        if (isCurrentRequest()) setCompletedRequestKey(requestKey);
       });
 
     return () => { cancelled = true; };
