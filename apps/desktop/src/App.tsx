@@ -951,11 +951,16 @@ function App() {
       return;
     }
     if (task.status !== "running") return;
+    const updateCancellationError = (error: string) => {
+      setFileTransfers((items) => items.map((item) => item.id === id && item.status === "running"
+        ? { ...item, error }
+        : item));
+    };
     void invoke<boolean>("cancel_file_transfer", { transferId: id })
       .then((accepted) => {
-        if (!accepted) updateFileTransfer(id, { error: "传输已进入文件保存阶段或已经结束，当前无法取消" });
+        if (!accepted) updateCancellationError("传输已进入文件保存阶段或已经结束，当前无法取消");
       })
-      .catch((error: unknown) => updateFileTransfer(id, { error: `取消传输失败：${String(error)}` }));
+      .catch((error: unknown) => updateCancellationError(`取消传输失败：${String(error)}`));
   }, [continuePausedFileTransferQueue, fileTransfers, updateFileTransfer]);
 
   const retryFileTransfer = useCallback((id: string) => {
