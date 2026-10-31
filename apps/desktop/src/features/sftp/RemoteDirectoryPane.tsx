@@ -11,6 +11,7 @@ import { FileEntryIcon } from "./FileEntryIcon";
 import { RemoteDirectoryTree } from "./RemoteDirectoryTree";
 import { DirectorySyncDialog } from "./DirectorySyncDialog";
 import { buildRemoteTextFilePreviewUrl } from "./remoteTextFilePreviewUrl";
+import { createRemoteDirectoryRequestKey } from "./remoteDirectoryRequest";
 import type { RemoteTextFilePreviewRequest } from "./RemoteTextFileWindow";
 import { isWindowsCompatibleRelativePath, type LocalDirectoryEntry, type SyncDirection } from "./directorySync";
 
@@ -90,7 +91,7 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
   const [currentPath, setCurrentPath] = useState("");
   const [entries, setEntries] = useState<RemoteDirectoryEntry[]>([]);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
-  const [pageLoading, setPageLoading] = useState(false);
+  const [pageLoadingRequest, setPageLoadingRequest] = useState<{ requestKey: string; generation: number } | null>(null);
   const [search, setSearch] = useState("");
   const [fileContextMenu, setFileContextMenu] = useState<RemoteFileContextMenu | null>(null);
   const [directorySyncOpen, setDirectorySyncOpen] = useState(false);
@@ -120,8 +121,11 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const savedRemotePathsRef = useRef<HTMLDivElement>(null);
   const directoryCacheRef = useRef(new Map<string, CachedRemoteDirectory>());
-  const loadingMoreRef = useRef(false);
+  const loadingMoreRequestRef = useRef<{ requestKey: string; generation: number } | null>(null);
   const hostId = host?.id;
+  // 父组件监控采样会重建内联回调，目录请求只更新回调引用，不因回调变化重启
+  const onSelectEntriesRef = useRef(onSelectEntries);
+  const onHostKeyRequiredRef = useRef(onHostKeyRequired);
 
   useEffect(() => {
     if (!hostId || !isTauri()) return;
@@ -141,11 +145,20 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
 
   const connected = Boolean(connectionKey && sessionId);
   const remoteClipboard = clipboard?.connectionId === hostId ? clipboard : null;
-  const requestKey = JSON.stringify([hostId, connectionKey, requestedPath, reloadKey, refreshVersion]);
+  const requestKey = createRemoteDirectoryRequestKey({ hostId, connectionKey, sessionId, requestedPath, reloadKey, refreshVersion });
   const currentRequestKeyRef = useRef(requestKey);
+  const requestGenerationRef = useRef(0);
+  const pageLoading = pageLoadingRequest?.requestKey === requestKey;
   useLayoutEffect(() => {
-    currentRequestKeyRef.current = requestKey;
-  }, [requestKey]);
+    if (currentRequestKeyRef.current !== requestKey) {
+      currentRequestKeyRef.current = requestKey;
+      requestGenerationRef.current += 1;
+      loadingMoreRequestRef.current = null;
+      setPageLoadingRequest(null);
+    }
+    onSelectEntriesRef.current = onSelectEntries;
+    onHostKeyRequiredRef.current = onHostKeyRequired;
+  }, [onHostKeyRequired, onSelectEntries, requestKey]);
   const currentDirectoryCacheKey = hostId && sessionId
     ? remoteDirectoryCacheKey(hostId, sessionId, requestedPath)
     : "";
@@ -327,7 +340,7 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
             setEntries(result.entries);
             setNextOffset(result.nextOffset);
             setError("");
-            onSelectEntries([]);
+            onSelectEntriesRef.current([]);
             break;
           case "invalid_pagination":
             setEntries([]);
@@ -354,7 +367,7 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
             setEntries([]);
             setNextOffset(null);
             setError("首次连接需要确认服务器主机密钥");
-            onHostKeyRequired(result);
+            onHostKeyRequiredRef.current(result);
             break;
           case "host_key_changed":
             directoryCacheRef.current.clear();
@@ -362,7 +375,7 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
             setEntries([]);
             setNextOffset(null);
             setError("服务器主机密钥已变化，目录读取已阻止");
-            onHostKeyRequired(result);
+            onHostKeyRequiredRef.current(result);
             break;
         }
       })
@@ -374,7 +387,7 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
       });
 
     return () => { cancelled = true; };
-  }, [connectionKey, hostId, onHostKeyRequired, onSelectEntries, reloadKey, refreshVersion, requestedPath, requestKey, sessionId]);
+  }, [connectionKey, hostId, reloadKey, refreshVersion, requestedPath, requestKey, sessionId]);
 
   const openPath = (path: string, recordHistory = true) => {
     onSelectEntries([]);
@@ -414,10 +427,10 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
   };
 
   const loadMore = async () => {
-    if (!hostId || !sessionId || nextOffset === null || pageLoading || loadingMoreRef.current || !isTauri()) return;
-    const pageRequestKey = requestKey;
-    loadingMoreRef.current = true;
-    setPageLoading(true);
+    if (!hostId || !sessionId || nextOffset === null || pageLoading || loadingMoreRequestRef.current?.generation === requestGenerationRef.current || !isTauri()) return;
+    const pageRequest = { requestKey, generation: requestGenerationRef.current };
+    loadingMoreRequestRef.current = pageRequest;
+    setPageLoadingRequest(pageRequest);
     setOperationMessage("");
     try {
       const result = await invoke<RemoteDirectoryResult>("list_remote_directory", {
@@ -427,7 +440,9 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
         offset: nextOffset,
         limit: remoteDirectoryPageSize,
       });
-      if (currentRequestKeyRef.current !== pageRequestKey) return;
+      if (currentRequestKeyRef.current !== pageRequest.requestKey
+        || requestGenerationRef.current !== pageRequest.generation
+        || loadingMoreRequestRef.current !== pageRequest) return;
       if (result.status === "listed") {
         const combinedEntries = appendRemoteDirectoryEntries(entries, result.entries);
         const cachedResult: CachedRemoteDirectory = {
@@ -455,12 +470,16 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
         setOperationMessage(message);
       }
     } catch (reason) {
-      if (currentRequestKeyRef.current === pageRequestKey) {
+      if (currentRequestKeyRef.current === pageRequest.requestKey
+        && requestGenerationRef.current === pageRequest.generation
+        && loadingMoreRequestRef.current === pageRequest) {
         setOperationMessage(`加载更多失败：${String(reason)}`);
       }
     } finally {
-      loadingMoreRef.current = false;
-      setPageLoading(false);
+      if (loadingMoreRequestRef.current === pageRequest) {
+        loadingMoreRequestRef.current = null;
+        setPageLoadingRequest(null);
+      }
     }
   };
 
