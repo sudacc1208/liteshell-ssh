@@ -69,7 +69,8 @@ type Props = {
 type RemoteFileContextMenu =
   | { kind: "entry"; entry: RemoteDirectoryEntry; x: number; y: number }
   | { kind: "directory"; x: number; y: number };
-const remoteDirectoryPageSize = 500;
+const remoteDirectoryPageSize = 100;
+const remoteDirectoryScanPageSize = 500;
 const remoteDirectoryRowHeight = 32;
 const remoteDirectoryVirtualizationThreshold = 250;
 const remoteDirectoryColumns = [
@@ -821,7 +822,7 @@ export function RemoteDirectoryPane({ host, appTheme, connectionKey, sessionId, 
             path: targetDirectory,
             sessionId,
             offset,
-            limit: remoteDirectoryPageSize,
+            limit: remoteDirectoryScanPageSize,
           });
           if (directory.status !== "listed") {
             if (directory.status === "invalid_pagination") {
