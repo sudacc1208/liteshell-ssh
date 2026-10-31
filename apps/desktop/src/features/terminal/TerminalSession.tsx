@@ -553,7 +553,7 @@ class ShellPromptColorizer {
     if (prompt || isRecognizedShellPrompt(this.pending)) {
       this.clearFlushTimer();
       this.onPromptDetected();
-      this.write(prompt ?? this.pending);
+      this.writeShellPrompt(prompt ?? this.pending);
       this.pending = "";
       return;
     }
@@ -569,8 +569,10 @@ class ShellPromptColorizer {
     this.pending += this.decoder.decode();
     this.writeCompleteLines();
     const prompt = colorizeShellPrompt(this.pending, this.getTheme());
-    if (prompt || isRecognizedShellPrompt(this.pending)) this.onPromptDetected();
-    this.writeCompleteLine(prompt ?? this.pending);
+    const isPrompt = Boolean(prompt) || isRecognizedShellPrompt(this.pending);
+    if (isPrompt) this.onPromptDetected();
+    if (isPrompt) this.writeShellPrompt(prompt ?? this.pending);
+    else this.writeCompleteLine(this.pending);
     this.pending = "";
     this.clearFlushTimer();
   }
@@ -601,6 +603,11 @@ class ShellPromptColorizer {
     if (!text) return;
     this.terminal.write(this.encoder.encode(text));
     this.trackAnsiStyles(text);
+  }
+
+  private writeShellPrompt(text: string) {
+    this.write(text);
+    this.terminal.write(this.encoder.encode(`${terminalEscapeCharacter}[?25h`));
   }
 
   private trackAnsiStyles(text: string) {
@@ -634,8 +641,10 @@ class ShellPromptColorizer {
     this.flushTimer = window.setTimeout(() => {
       this.flushTimer = null;
       const prompt = colorizeShellPrompt(this.pending, this.getTheme());
-      if (prompt || isRecognizedShellPrompt(this.pending)) this.onPromptDetected();
-      this.write(prompt ?? this.pending);
+      const isPrompt = Boolean(prompt) || isRecognizedShellPrompt(this.pending);
+      if (isPrompt) this.onPromptDetected();
+      if (isPrompt) this.writeShellPrompt(prompt ?? this.pending);
+      else this.write(this.pending);
       this.pending = "";
     }, 60);
   }
