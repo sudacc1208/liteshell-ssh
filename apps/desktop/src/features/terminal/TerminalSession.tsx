@@ -345,7 +345,8 @@ export function TerminalSession({
     const fitAddon = fitAddonRef.current;
     const terminal = terminalRef.current;
     if (!fitAddon || !terminal) return;
-    requestAnimationFrame(() => {
+    const focusFrame = requestAnimationFrame(() => {
+      if (!active) return;
       if (containerRef.current?.clientWidth && containerRef.current.clientHeight) {
         if (!fitTerminal(fitAddon)) return;
         if (sessionIdRef.current) {
@@ -354,6 +355,7 @@ export function TerminalSession({
         terminal.focus();
       }
     });
+    return () => cancelAnimationFrame(focusFrame);
   }, [active, fitTerminal, syncTerminalSize]);
 
   useEffect(() => {
