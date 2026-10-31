@@ -356,11 +356,11 @@ export function TerminalSession({
         if (sessionIdRef.current) {
           syncTerminalSize(sessionIdRef.current, terminal.cols, terminal.rows);
         }
-        terminal.focus();
+        if (!searchOpen) terminal.focus();
       }
     });
     return () => cancelAnimationFrame(focusFrame);
-  }, [active, fitTerminal, syncTerminalSize]);
+  }, [active, fitTerminal, searchOpen, syncTerminalSize]);
 
   useEffect(() => {
     let disposed = false;
