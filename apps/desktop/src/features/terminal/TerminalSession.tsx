@@ -232,7 +232,7 @@ export function TerminalSession({
       if (event.type === "keydown" && event.ctrlKey && !event.altKey && event.key.toLowerCase() === "f") {
         event.preventDefault();
         setSearchOpen(true);
-        requestAnimationFrame(() => searchInputRef.current?.focus());
+        searchInputRef.current?.focus();
         return false;
       }
       if (event.type !== "keydown" || !event.ctrlKey || !event.shiftKey) return true;
@@ -298,8 +298,12 @@ export function TerminalSession({
   }, [findMatch, searchQuery]);
 
   useEffect(() => {
-    if (searchOpen) requestAnimationFrame(() => searchInputRef.current?.focus());
-  }, [searchOpen]);
+    if (!searchOpen || !active) return;
+    const focusFrame = requestAnimationFrame(() => {
+      if (active) searchInputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(focusFrame);
+  }, [active, searchOpen]);
 
   const closeSearch = () => {
     setSearchOpen(false);
