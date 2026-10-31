@@ -2175,40 +2175,54 @@ impl AppCore {
     /// 读取经主机密钥校验的 Linux 指标，并按前一次采样计算使用率和速率
     pub async fn get_server_metrics(&self, id: &str) -> Result<ServerMetricsResult> {
         let (connection, authentication, pins) = ssh_context(&self.store, id).await?;
-        let snapshot = match termarc_ssh::read_linux_metrics(termarc_ssh::LinuxMetricsRequest {
-            hostname: &connection.hostname,
-            port: connection.port,
-            username: &connection.username,
-            authentication,
-            confirmed_pins: pins,
-            timeout_duration: Duration::from_secs(u64::from(connection.connect_timeout_secs)),
-            include_processes: true,
-        })
-        .await
-        {
-            Ok(snapshot) => snapshot,
-            Err(termarc_ssh::LinuxMetricsError::AuthenticationRejected) => {
-                return Ok(ServerMetricsResult::AuthenticationRejected);
+        let timeout_duration = Duration::from_secs(u64::from(connection.connect_timeout_secs));
+        let terminal_control = self
+            .terminal_sessions
+            .lock()
+            .map_err(|_| anyhow::anyhow!("终端会话状态不可用"))?
+            .values()
+            .find(|session| {
+                session.binding.matches(&connection, &pins) && !session.control.is_closed()
+            })
+            .map(|session| session.control.clone());
+        let snapshot = if let Some(control) = terminal_control {
+            control.read_linux_metrics(timeout_duration).await?
+        } else {
+            match termarc_ssh::read_linux_metrics(termarc_ssh::LinuxMetricsRequest {
+                hostname: &connection.hostname,
+                port: connection.port,
+                username: &connection.username,
+                authentication,
+                confirmed_pins: pins,
+                timeout_duration,
+                include_processes: true,
+            })
+            .await
+            {
+                Ok(snapshot) => snapshot,
+                Err(termarc_ssh::LinuxMetricsError::AuthenticationRejected) => {
+                    return Ok(ServerMetricsResult::AuthenticationRejected);
+                }
+                Err(termarc_ssh::LinuxMetricsError::HostKeyRejected {
+                    observed,
+                    expected_fingerprint,
+                }) => {
+                    self.remember_pending_host_key(id, &observed, expected_fingerprint.clone())?;
+                    return Ok(if let Some(previous_fingerprint) = expected_fingerprint {
+                        ServerMetricsResult::HostKeyChanged {
+                            algorithm: observed.algorithm,
+                            previous_fingerprint,
+                            fingerprint: observed.fingerprint_sha256,
+                        }
+                    } else {
+                        ServerMetricsResult::HostKeyConfirmationRequired {
+                            algorithm: observed.algorithm,
+                            fingerprint: observed.fingerprint_sha256,
+                        }
+                    });
+                }
+                Err(termarc_ssh::LinuxMetricsError::Failed(error)) => bail!("{error}"),
             }
-            Err(termarc_ssh::LinuxMetricsError::HostKeyRejected {
-                observed,
-                expected_fingerprint,
-            }) => {
-                self.remember_pending_host_key(id, &observed, expected_fingerprint.clone())?;
-                return Ok(if let Some(previous_fingerprint) = expected_fingerprint {
-                    ServerMetricsResult::HostKeyChanged {
-                        algorithm: observed.algorithm,
-                        previous_fingerprint,
-                        fingerprint: observed.fingerprint_sha256,
-                    }
-                } else {
-                    ServerMetricsResult::HostKeyConfirmationRequired {
-                        algorithm: observed.algorithm,
-                        fingerprint: observed.fingerprint_sha256,
-                    }
-                });
-            }
-            Err(termarc_ssh::LinuxMetricsError::Failed(error)) => bail!("{error}"),
         };
         if !self.store.record_connection_success(id).await? {
             bail!("连接配置已被删除，系统指标采集结果已丢弃");

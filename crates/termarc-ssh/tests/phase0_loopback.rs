@@ -1,11 +1,14 @@
 use std::{
     collections::{HashMap, HashSet},
+    io,
     net::SocketAddr,
     path::PathBuf,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    task::{Context as TaskContext, Poll},
     time::Duration,
 };
 
@@ -18,7 +21,10 @@ use russh::{
 };
 use russh_sftp::{
     client::SftpSession,
-    protocol::{Attrs, Data, File, FileAttributes, Handle, Name, Status, StatusCode, Version},
+    protocol::{
+        Attrs, Data, ExtendedReply, File, FileAttributes, Handle, Name, Packet, Status, StatusCode,
+        Version,
+    },
 };
 use termarc_ssh::{
     Authentication, DynamicSocksOpenRequest, LocalForwardOpenError, LocalForwardOpenRequest,
@@ -30,7 +36,7 @@ use termarc_ssh::{
     open_remote_forward, open_terminal, ssh_sha256_fingerprint, test_connection, transfer_file,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, copy_bidirectional},
     net::{TcpListener, TcpStream},
     time::{Instant, sleep_until, timeout},
 };
@@ -46,6 +52,8 @@ struct TestServer {
     command_exit_status: u32,
     monitor_fixture: bool,
     monitor_execs: Arc<AtomicUsize>,
+    connection_count: Arc<AtomicUsize>,
+    sftp_response_delay: Option<Duration>,
 }
 
 struct TempFileGuard(PathBuf);
@@ -60,6 +68,7 @@ impl server::Server for TestServer {
     type Handler = TestSession;
 
     fn new_client(&mut self, _: Option<SocketAddr>) -> Self::Handler {
+        self.connection_count.fetch_add(1, Ordering::SeqCst);
         TestSession {
             window_changes: self.window_changes.clone(),
             authorized_key: self.authorized_key.clone(),
@@ -70,6 +79,7 @@ impl server::Server for TestServer {
             command_exit_status: self.command_exit_status,
             monitor_fixture: self.monitor_fixture,
             monitor_execs: self.monitor_execs.clone(),
+            sftp_response_delay: self.sftp_response_delay,
             ..Default::default()
         }
     }
@@ -88,6 +98,7 @@ struct TestSession {
     command_exit_status: u32,
     monitor_fixture: bool,
     monitor_execs: Arc<AtomicUsize>,
+    sftp_response_delay: Option<Duration>,
     remote_forward_bind_address: Option<String>,
     remote_forward_port: Option<u16>,
     remote_forward_cancel: Option<tokio::sync::watch::Sender<bool>>,
@@ -342,15 +353,81 @@ impl server::Handler for TestSession {
             return Err(russh::Error::Disconnect);
         };
         session.channel_success(channel)?;
-        russh_sftp::server::run(
-            channel_stream.into_stream(),
-            SftpProbe::with_fail_first_read(
-                self.sftp_fail_first_read.clone(),
-                self.monitor_fixture,
-            ),
-        )
-        .await;
+        let sftp_stream = channel_stream.into_stream();
+        let sftp_probe = SftpProbe::with_fail_first_read(
+            self.sftp_fail_first_read.clone(),
+            self.monitor_fixture,
+        );
+        if let Some(delay) = self.sftp_response_delay.filter(|delay| !delay.is_zero()) {
+            russh_sftp::server::run(BatchedResponseDelay::new(sftp_stream, delay), sftp_probe)
+                .await;
+        } else {
+            russh_sftp::server::run(sftp_stream, sftp_probe).await;
+        }
         Ok(())
+    }
+}
+
+struct BatchedResponseDelay<S> {
+    reader: tokio::io::ReadHalf<S>,
+    responses: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+}
+
+impl<S> BatchedResponseDelay<S>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    fn new(stream: S, delay: Duration) -> Self {
+        let (reader, mut writer) = tokio::io::split(stream);
+        let (responses, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        tokio::spawn(async move {
+            while let Some(mut batch) = receiver.recv().await {
+                let deadline = tokio::time::sleep(delay);
+                tokio::pin!(deadline);
+                loop {
+                    tokio::select! {
+                        Some(response) = receiver.recv() => batch.extend(response),
+                        _ = &mut deadline => break,
+                    }
+                }
+                if writer.write_all(&batch).await.is_err() || writer.flush().await.is_err() {
+                    break;
+                }
+            }
+        });
+        Self { reader, responses }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for BatchedResponseDelay<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().reader).poll_read(cx, buffer)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for BatchedResponseDelay<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut TaskContext<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let stream = self.get_mut();
+        match stream.responses.send(bytes.to_vec()) {
+            Ok(()) => Poll::Ready(Ok(bytes.len())),
+            Err(_) => Poll::Ready(Err(io::Error::other("response writer has stopped"))),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -401,12 +478,28 @@ impl SftpProbe {
             ..Self::default()
         };
         if monitor_fixture {
+            let mounts = (0..16)
+                .map(|index| {
+                    let source = if index == 0 {
+                        "/dev/root".to_owned()
+                    } else {
+                        format!("/dev/disk{index}")
+                    };
+                    let mount_point = if index == 0 {
+                        "/".to_owned()
+                    } else {
+                        format!("/mnt/test{index}")
+                    };
+                    format!("{source} {mount_point} ext4 rw 0 0\n")
+                })
+                .collect::<String>();
             probe.files.extend([
                 ("/proc/stat".to_owned(), b"cpu 10 0 10 80 0 0 0 0\n".to_vec()),
                 ("/proc/meminfo".to_owned(), b"MemTotal: 4096 kB\nMemAvailable: 1024 kB\nSwapTotal: 2048 kB\nSwapFree: 512 kB\n".to_vec()),
                 ("/proc/cpuinfo".to_owned(), b"processor : 0\nmodel name : Fixture CPU\n".to_vec()),
                 ("/proc/net/dev".to_owned(), b"eth0: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\n".to_vec()),
                 ("/etc/os-release".to_owned(), b"PRETTY_NAME=\"Fixture Linux\"\n".to_vec()),
+                ("/proc/mounts".to_owned(), mounts.into_bytes()),
             ]);
         }
         probe
@@ -439,7 +532,13 @@ impl russh_sftp::server::Handler for SftpProbe {
         _version: u32,
         _extensions: HashMap<String, String>,
     ) -> Result<Version, Self::Error> {
-        Ok(Version::new())
+        let mut version = Version::new();
+        if self.files.contains_key("/proc/mounts") {
+            version
+                .extensions
+                .insert(russh_sftp::extensions::STATVFS.to_owned(), "2".to_owned());
+        }
+        Ok(version)
     }
 
     async fn close(&mut self, id: u32, _handle: String) -> Result<Status, Self::Error> {
@@ -562,6 +661,22 @@ impl russh_sftp::server::Handler for SftpProbe {
             error_message: "Ok".to_owned(),
             language_tag: "en-US".to_owned(),
         })
+    }
+
+    async fn extended(
+        &mut self,
+        id: u32,
+        request: String,
+        _data: Vec<u8>,
+    ) -> Result<Packet, Self::Error> {
+        if request != russh_sftp::extensions::STATVFS {
+            return Err(StatusCode::OpUnsupported);
+        }
+        let mut data = Vec::with_capacity(11 * std::mem::size_of::<u64>());
+        for value in [4096_u64, 4096, 100, 25, 25, 1000, 500, 500, 1, 0, 255] {
+            data.extend_from_slice(&value.to_be_bytes());
+        }
+        Ok(Packet::ExtendedReply(ExtendedReply { id, data }))
     }
 
     async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, Self::Error> {
@@ -763,6 +878,134 @@ async fn monitor_metrics_keep_sftp_data_when_optional_process_output_is_unavaila
         result?;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn monitor_metrics_keep_latency_bounded_when_sftp_responses_are_delayed() -> anyhow::Result<()>
+{
+    let monitor_execs = Arc::new(AtomicUsize::new(0));
+    let (address, fingerprint, task) = spawn_loopback_ssh_server_with(TestServer {
+        monitor_fixture: true,
+        monitor_execs: monitor_execs.clone(),
+        sftp_response_delay: Some(Duration::from_millis(150)),
+        ..Default::default()
+    })
+    .await?;
+    let started = Instant::now();
+    let result = termarc_ssh::read_linux_metrics(termarc_ssh::LinuxMetricsRequest {
+        hostname: "127.0.0.1",
+        port: address.port(),
+        username: "phase0",
+        authentication: Authentication::Password("phase0-test".to_owned()),
+        confirmed_pins: HashMap::from([("ssh-ed25519".to_owned(), fingerprint)]),
+        timeout_duration: Duration::from_secs(10),
+        include_processes: true,
+    })
+    .await;
+    let elapsed = started.elapsed();
+    task.abort();
+    let _ = task.await;
+    let metrics =
+        result.map_err(|error| anyhow::anyhow!("collect delayed loopback metrics: {error:?}"))?;
+    println!("delayed-metrics elapsed={}ms", elapsed.as_millis());
+    anyhow::ensure!(
+        elapsed < Duration::from_secs(3),
+        "metrics collection took {elapsed:?} with a 150 ms SFTP response delay"
+    );
+    anyhow::ensure!(metrics.memory_total_bytes == 4096 * 1024);
+    anyhow::ensure!(metrics.disks.len() == 16);
+    anyhow::ensure!(metrics.disks[0].mount_point == "/");
+    anyhow::ensure!(metrics.disks[0].used_bytes == 75 * 4096);
+    anyhow::ensure!(monitor_execs.load(Ordering::SeqCst) == 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn terminal_directory_page_completes_with_delayed_sftp_responses() -> anyhow::Result<()> {
+    let (address, fingerprint, task) = spawn_loopback_ssh_server_with(TestServer {
+        sftp_response_delay: Some(Duration::from_millis(150)),
+        ..Default::default()
+    })
+    .await?;
+    let result = async {
+        let (control, _output) = open_terminal(TerminalOpenRequest {
+            hostname: "127.0.0.1",
+            port: address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: HashMap::from([("127.0.0.1".to_owned(), fingerprint)]),
+            timeout_duration: Duration::from_secs(5),
+            columns: 100,
+            rows: 32,
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("open a pinned terminal session: {error:?}"))?;
+        let started = Instant::now();
+        let listing = control
+            .list_remote_directory_page(".", 0, 500, Duration::from_secs(5))
+            .await
+            .map_err(|error| anyhow::anyhow!("list the terminal directory page: {error:?}"))?;
+        let elapsed = started.elapsed();
+        println!("delayed-directory-page elapsed={}ms", elapsed.as_millis());
+        anyhow::ensure!(
+            elapsed < Duration::from_secs(3),
+            "directory page took {elapsed:?} with a 150 ms SFTP response delay"
+        );
+        anyhow::ensure!(listing.entries.len() == 2);
+        control.close().await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    task.abort();
+    let _ = task.await;
+    result
+}
+
+#[tokio::test]
+async fn terminal_metrics_reuse_the_pinned_ssh_connection() -> anyhow::Result<()> {
+    let connection_count = Arc::new(AtomicUsize::new(0));
+    let monitor_execs = Arc::new(AtomicUsize::new(0));
+    let (address, fingerprint, task) = spawn_loopback_ssh_server_with(TestServer {
+        monitor_fixture: true,
+        connection_count: connection_count.clone(),
+        monitor_execs: monitor_execs.clone(),
+        sftp_response_delay: Some(Duration::from_millis(150)),
+        ..Default::default()
+    })
+    .await?;
+    let result = async {
+        let (control, _output) = open_terminal(TerminalOpenRequest {
+            hostname: "127.0.0.1",
+            port: address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: HashMap::from([("127.0.0.1".to_owned(), fingerprint)]),
+            timeout_duration: Duration::from_secs(5),
+            columns: 100,
+            rows: 32,
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("open a pinned terminal session: {error:?}"))?;
+        anyhow::ensure!(connection_count.load(Ordering::SeqCst) == 1);
+        let started = Instant::now();
+        let metrics = control
+            .read_linux_metrics(Duration::from_secs(5))
+            .await
+            .context("collect terminal session metrics")?;
+        let elapsed = started.elapsed();
+        println!("reused-session-metrics elapsed={}ms", elapsed.as_millis());
+        anyhow::ensure!(elapsed < Duration::from_secs(3));
+        anyhow::ensure!(metrics.memory_total_bytes == 4096 * 1024);
+        anyhow::ensure!(metrics.disks.len() == 16);
+        anyhow::ensure!(connection_count.load(Ordering::SeqCst) == 1);
+        anyhow::ensure!(monitor_execs.load(Ordering::SeqCst) == 1);
+        control.close().await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    task.abort();
+    let _ = task.await;
+    result
 }
 
 async fn transfer_loopback_download(

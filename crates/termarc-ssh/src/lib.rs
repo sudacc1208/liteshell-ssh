@@ -105,6 +105,10 @@ enum TerminalCommand {
         timeout_duration: Duration,
         response: oneshot::Sender<std::result::Result<RawSftpSession, String>>,
     },
+    ReadLinuxMetrics {
+        timeout_duration: Duration,
+        response: oneshot::Sender<std::result::Result<LinuxMetricsSnapshot, String>>,
+    },
     Close,
 }
 
@@ -126,6 +130,11 @@ struct RemoteDirectoryCursor {
 }
 
 impl TerminalControl {
+    /// 判断终端控制通道是否已关闭
+    pub fn is_closed(&self) -> bool {
+        self.sender.is_closed()
+    }
+
     /// 将键盘或粘贴输入写入远程终端
     pub async fn write(&self, data: Vec<u8>) -> Result<()> {
         if data.len() > 64 * 1024 {
@@ -169,6 +178,25 @@ impl TerminalControl {
             .map_err(anyhow::Error::msg)?;
         *cached = Some(session.clone());
         Ok(session)
+    }
+
+    /// 在当前已验证的 SSH 连接上采集 Linux 服务器指标
+    pub async fn read_linux_metrics(
+        &self,
+        timeout_duration: Duration,
+    ) -> Result<LinuxMetricsSnapshot> {
+        let (response, receiver) = oneshot::channel();
+        self.sender
+            .send(TerminalCommand::ReadLinuxMetrics {
+                timeout_duration,
+                response,
+            })
+            .await
+            .context("终端会话已关闭")?;
+        receiver
+            .await
+            .context("终端会话已关闭")?
+            .map_err(anyhow::Error::msg)
     }
 
     /// 在当前 SSH 连接上为远程目录分页打开独立 SFTP 通道
@@ -1911,6 +1939,62 @@ fn remote_path_is_within(path: &str, root: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
+async fn read_linux_metrics_on_terminal_session(
+    session: &Arc<AsyncMutex<ConnectedSession<PinningHandler>>>,
+    timeout_duration: Duration,
+) -> Result<LinuxMetricsSnapshot> {
+    let started_at = Instant::now();
+    let operation = async {
+        let channel = {
+            let session = session.lock().await;
+            if session.is_closed() {
+                bail!("SSH 会话已关闭");
+            }
+            session.channel_open_session().await?
+        };
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .context("远程服务器拒绝 SFTP 子系统请求")?;
+        let sftp = Arc::new(
+            SftpSession::new(channel.into_stream())
+                .await
+                .context("无法初始化远程 SFTP 会话")?,
+        );
+        sftp.set_timeout(timeout_duration.as_secs().max(1));
+        let snapshot = collect_linux_metrics(sftp.clone()).await;
+        let _ = sftp.close().await;
+        let mut snapshot = snapshot?;
+        let remaining = timeout_duration
+            .saturating_sub(started_at.elapsed())
+            .saturating_sub(Duration::from_millis(100))
+            .min(Duration::from_secs(2));
+        if !remaining.is_zero() {
+            let process_result = tokio::time::timeout(remaining, async {
+                let channel = {
+                    let session = session.lock().await;
+                    if session.is_closed() {
+                        bail!("SSH 会话已关闭");
+                    }
+                    session.channel_open_session().await?
+                };
+                collect_monitor_processes_on_channel(channel).await
+            })
+            .await;
+            if let Ok(Ok((architecture, processes))) = process_result {
+                snapshot.architecture = architecture;
+                snapshot.processes = processes;
+            }
+        }
+        Ok::<_, anyhow::Error>(snapshot)
+    };
+
+    match tokio::time::timeout(timeout_duration, operation).await {
+        Ok(result) => result,
+        Err(_) => bail!("服务器指标采集超时（{} 秒）", timeout_duration.as_secs()),
+    }
+}
+
 /// 通过经过主机密钥校验的 SSH/SFTP 会话读取 Linux 系统指标
 pub async fn read_linux_metrics(
     request: LinuxMetricsRequest<'_>,
@@ -1957,11 +2041,13 @@ pub async fn read_linux_metrics(
             .request_subsystem(true, "sftp")
             .await
             .context("远程服务器拒绝 SFTP 子系统请求")?;
-        let sftp = SftpSession::new(channel.into_stream())
-            .await
-            .context("无法初始化远程 SFTP 会话")?;
+        let sftp = Arc::new(
+            SftpSession::new(channel.into_stream())
+                .await
+                .context("无法初始化远程 SFTP 会话")?,
+        );
         sftp.set_timeout(timeout_duration.as_secs().max(1));
-        let snapshot = collect_linux_metrics(&sftp).await;
+        let snapshot = collect_linux_metrics(sftp.clone()).await;
         let _ = sftp.close().await;
         let mut snapshot = snapshot?;
         let remaining = timeout_duration
@@ -2690,15 +2776,39 @@ async fn remote_entry_metadata(
     }
 }
 
-async fn collect_linux_metrics(sftp: &SftpSession) -> Result<LinuxMetricsSnapshot> {
-    let cpu_stat = read_required_sftp_text(sftp, "/proc/stat").await?;
+async fn collect_linux_metrics(sftp: Arc<SftpSession>) -> Result<LinuxMetricsSnapshot> {
+    // 独立指标文件并发读取，减少高延迟服务器上的 SFTP 往返等待
+    let (
+        cpu_stat,
+        memory_info,
+        network_info,
+        uptime_info,
+        load_average_info,
+        cpu_info,
+        hostname_info,
+        kernel_release_info,
+        os_release_info,
+        mount_table_info,
+    ) = tokio::join!(
+        read_required_sftp_text(&sftp, "/proc/stat"),
+        read_required_sftp_text(&sftp, "/proc/meminfo"),
+        read_optional_sftp_text(&sftp, "/proc/net/dev"),
+        read_optional_sftp_text(&sftp, "/proc/uptime"),
+        read_optional_sftp_text(&sftp, "/proc/loadavg"),
+        read_optional_sftp_text(&sftp, "/proc/cpuinfo"),
+        read_optional_sftp_text(&sftp, "/proc/sys/kernel/hostname"),
+        read_optional_sftp_text(&sftp, "/proc/sys/kernel/osrelease"),
+        read_optional_sftp_text(&sftp, "/etc/os-release"),
+        read_optional_sftp_text(&sftp, "/proc/mounts"),
+    );
+    let cpu_stat = cpu_stat?;
+    let memory_info = memory_info?;
     let (cpu_total_ticks, cpu_idle_ticks) = parse_cpu_ticks(&cpu_stat)?;
-    let memory_info = read_required_sftp_text(sftp, "/proc/meminfo").await?;
     let memory_total_kib =
         parse_memory_kib(&memory_info, "MemTotal").context("Linux 未提供有效的 MemTotal 指标")?;
     let memory_available_kib = parse_memory_kib(&memory_info, "MemAvailable")
         .unwrap_or_else(|| fallback_memory_available_kib(&memory_info));
-    let network_info = read_optional_sftp_text(sftp, "/proc/net/dev").await?;
+    let network_info = network_info?;
     let (network_received_bytes, network_transmitted_bytes) = network_info
         .as_deref()
         .map(parse_network_bytes)
@@ -2707,50 +2817,54 @@ async fn collect_linux_metrics(sftp: &SftpSession) -> Result<LinuxMetricsSnapsho
         .as_deref()
         .map(parse_network_interfaces)
         .unwrap_or_default();
-    let uptime_seconds = read_optional_sftp_text(sftp, "/proc/uptime")
-        .await?
+    let uptime_seconds = uptime_info?
         .and_then(|value| value.split_whitespace().next()?.parse::<f64>().ok())
         .map(|seconds| seconds.max(0.0) as u64);
-    let load_average = read_optional_sftp_text(sftp, "/proc/loadavg")
-        .await?
-        .and_then(|value| parse_load_average(&value));
-    let cpu_info = read_optional_sftp_text(sftp, "/proc/cpuinfo").await?;
+    let load_average = load_average_info?.and_then(|value| parse_load_average(&value));
+    let cpu_info = cpu_info?;
     let cpu_core_count = cpu_info.as_deref().and_then(parse_cpu_core_count);
     let cpu_model = cpu_info.as_deref().and_then(parse_cpu_model);
-    let hostname = read_optional_sftp_text(sftp, "/proc/sys/kernel/hostname")
-        .await?
+    let hostname = hostname_info?
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
-    let kernel_release = read_optional_sftp_text(sftp, "/proc/sys/kernel/osrelease")
-        .await?
+    let kernel_release = kernel_release_info?
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
-    let os_name = read_optional_sftp_text(sftp, "/etc/os-release")
-        .await?
-        .and_then(|value| parse_os_name(&value));
-    let mount_table = read_optional_sftp_text(sftp, "/proc/mounts")
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let os_name = os_release_info?.and_then(|value| parse_os_name(&value));
+    let mount_table = mount_table_info.ok().flatten().unwrap_or_default();
     let mount_points = parse_linux_mount_points(&mount_table);
-    let mut disks = Vec::with_capacity(mount_points.len());
-    for mount_point in mount_points {
-        let Ok(Some(info)) = sftp.fs_info(&mount_point).await else {
-            continue;
-        };
-        let block_size = info.fragment_size.max(1);
-        let total_bytes = info.blocks.saturating_mul(block_size);
-        if total_bytes == 0 {
-            continue;
-        }
-        let free_bytes = info.blocks_free.saturating_mul(block_size);
-        disks.push(LinuxDiskSnapshot {
-            mount_point,
-            total_bytes,
-            used_bytes: total_bytes.saturating_sub(free_bytes),
+    // 挂载点在解析阶段已限制为 32，并发查询保持有界
+    let mut disk_tasks = JoinSet::new();
+    for (index, mount_point) in mount_points.into_iter().enumerate() {
+        let sftp = sftp.clone();
+        disk_tasks.spawn(async move {
+            let Ok(Some(info)) = sftp.fs_info(&mount_point).await else {
+                return None;
+            };
+            let block_size = info.fragment_size.max(1);
+            let total_bytes = info.blocks.saturating_mul(block_size);
+            if total_bytes == 0 {
+                return None;
+            }
+            let free_bytes = info.blocks_free.saturating_mul(block_size);
+            Some((
+                index,
+                LinuxDiskSnapshot {
+                    mount_point,
+                    total_bytes,
+                    used_bytes: total_bytes.saturating_sub(free_bytes),
+                },
+            ))
         });
     }
+    let mut indexed_disks = Vec::new();
+    while let Some(result) = disk_tasks.join_next().await {
+        if let Ok(Some(disk)) = result {
+            indexed_disks.push(disk);
+        }
+    }
+    indexed_disks.sort_by_key(|(index, _)| *index);
+    let disks = indexed_disks.into_iter().map(|(_, disk)| disk).collect();
 
     Ok(LinuxMetricsSnapshot {
         hostname,
@@ -2781,8 +2895,14 @@ async fn collect_linux_metrics(sftp: &SftpSession) -> Result<LinuxMetricsSnapsho
 async fn collect_monitor_processes(
     session: &russh::client::Handle<PinningHandler>,
 ) -> Result<(Option<String>, Option<Vec<LinuxProcessSnapshot>>)> {
+    let channel = session.channel_open_session().await?;
+    collect_monitor_processes_on_channel(channel).await
+}
+
+async fn collect_monitor_processes_on_channel(
+    mut channel: russh::Channel<russh::client::Msg>,
+) -> Result<(Option<String>, Option<Vec<LinuxProcessSnapshot>>)> {
     const COMMAND: &str = "printf '__TERMARC_ARCH__\\n'; uname -m; printf '__TERMARC_PROCESSES__\\n'; LC_ALL=C ps -eo pid=,pcpu=,rss=,comm= --sort=-pcpu | head -n 5; LC_ALL=C ps -eo pid=,pcpu=,rss=,comm= --sort=-rss | head -n 5";
-    let mut channel = session.channel_open_session().await?;
     channel.exec(true, COMMAND.as_bytes()).await?;
     let mut stdout = Vec::new();
     let mut total_bytes = 0usize;
@@ -5269,6 +5389,19 @@ async fn handle_terminal_command(
                 )),
             };
             let _ = response.send(result);
+            TerminalCommandResult::Continue
+        }
+        Some(TerminalCommand::ReadLinuxMetrics {
+            timeout_duration,
+            response,
+        }) => {
+            let session = session.clone();
+            tokio::spawn(async move {
+                let result = read_linux_metrics_on_terminal_session(&session, timeout_duration)
+                    .await
+                    .map_err(|error| error.to_string());
+                let _ = response.send(result);
+            });
             TerminalCommandResult::Continue
         }
         Some(TerminalCommand::Close) | None => TerminalCommandResult::Close,
