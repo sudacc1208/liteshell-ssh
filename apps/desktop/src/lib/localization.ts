@@ -123,6 +123,7 @@ const englishText: Record<string, string> = {
   "删除分组": "Delete group",
   "关闭会话": "Close session",
   "关闭终端会话": "Close terminal session",
+  "此会话仍有 {count} 项未完成文件传输。请先在传输面板等待完成或取消，再关闭会话。": "This session still has {count} unfinished file transfer(s). Wait for them to finish or cancel them in the Transfers panel before closing it.",
   "重命名分组": "Rename group",
   "移动到分组": "Move to group",
   "移出分组": "Remove from group",

@@ -411,7 +411,7 @@ function isDuplicateGroupNameError(error: unknown) {
 }
 
 function App() {
-  const { confirm } = useMessageDialogs();
+  const { alert, confirm } = useMessageDialogs();
   const [hosts, setHosts] = useState<Connection[]>([]);
   const [groups, setGroups] = useState<ConnectionGroup[]>([]);
   const [activePane, setActivePane] = useState<UtilityPane>(workspacePaneLabels[defaultWorkspaceLayoutPreferences.activePane]);
@@ -921,6 +921,7 @@ function App() {
     };
     const item: QueuedFileTransfer = {
       id,
+      sessionKey: activeTerminalKey,
       direction,
       hostName: selectedHost.name,
       fileName: selection.fileName,
@@ -934,7 +935,7 @@ function App() {
     setFileTransfers((items) => [...items, item]);
     setActivePane("传输");
     runFileTransferQueueRef.current();
-  }, [selectedHost]);
+  }, [activeTerminalKey, selectedHost]);
 
   const cancelFileTransfer = useCallback((id: string) => {
     const task = fileTransfers.find((item) => item.id === id);
@@ -1968,6 +1969,21 @@ function App() {
   const closeTerminal = useCallback(async (clientKey: string) => {
     const session = terminalSessions.find((item) => item.clientKey === clientKey);
     if (!session) return;
+    const pendingTransfers = fileTransfers.filter((item) =>
+      (item.sessionKey === clientKey || (!item.sessionKey && item.request.connectionId === session.host.id))
+      && !isFinishedFileTransfer(item.status));
+    if (pendingTransfers.length > 0) {
+      setSettingsOpen(false);
+      setActiveTerminalKey(clientKey);
+      setActivePane("传输");
+      await alert({
+        title: t("关闭会话"),
+        message: t("此会话仍有 {count} 项未完成文件传输。请先在传输面板等待完成或取消，再关闭会话。")
+          .replace("{count}", String(pendingTransfers.length)),
+        kind: "warning",
+      });
+      return;
+    }
     if (session.hasRunningTask && !(await confirm({ title: t("关闭会话"), message: t("会话关闭确认").replace("{name}", getTerminalLabel(session)), kind: "warning" }))) return;
     const remaining = terminalSessions.filter((item) => item.clientKey !== clientKey);
     if (remaining.length === 0) setCommandSnippetDialogOpen(false);
@@ -1988,7 +2004,7 @@ function App() {
       const otherPane = splitTerminalKeys?.find((key) => key !== clientKey && remaining.some((item) => item.clientKey === key));
       setActiveTerminalKey(otherPane ?? remaining.at(-1)?.clientKey ?? "");
     }
-  }, [activeTerminalKey, confirm, getTerminalLabel, splitTerminalKeys, t, terminalSessions]);
+  }, [activeTerminalKey, alert, confirm, fileTransfers, getTerminalLabel, splitTerminalKeys, t, terminalSessions]);
 
   const mcpClientConfigText = mcpClient === "codex"
     ? mcpClientConfiguration?.codexToml

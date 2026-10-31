@@ -39,6 +39,7 @@ export type FileTransferQueueItem = {
 };
 
 export type QueuedFileTransfer = FileTransferQueueItem & {
+  sessionKey?: string;
   request: FileTransferRequest;
 };
 
