@@ -22,6 +22,7 @@ export function RemoteDirectoryTree({ hostId, sessionId, currentPath, reloadKey,
       <div className="remote-directory-tree-heading">{t("目录")}</div>
       <div className="remote-directory-tree-scroll">
         <DirectoryBranch
+          key={JSON.stringify([hostId, sessionId])}
           hostId={hostId}
           sessionId={sessionId}
           path="/"
