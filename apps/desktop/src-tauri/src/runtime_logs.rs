@@ -22,6 +22,7 @@ const MAX_LOG_LINE_BYTES: usize = 4096;
 const LOG_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const INSTANCE_LOCK_STARTUP_GRACE: Duration = Duration::from_secs(5);
 const WARNING_INTERVAL: Duration = Duration::from_secs(60);
+const SLOW_REMOTE_DIRECTORY_THRESHOLD: Duration = Duration::from_secs(5);
 
 static LAST_WARNING_EVENTS: OnceLock<Mutex<HashMap<(&'static str, &'static str), Instant>>> =
     OnceLock::new();
@@ -35,6 +36,8 @@ pub struct RuntimeLogEntry {
     pub event: String,
     pub operation: Option<String>,
     pub error_kind: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub result: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -566,6 +569,22 @@ pub fn record_operation_cancelled(operation: &'static str) {
     tracing::info!(target: LOG_TARGET, event = "command_cancelled", operation);
 }
 
+/// 记录超过门槛的远程目录读取耗时
+pub fn record_slow_remote_directory(duration: Duration, result: &'static str) {
+    if duration < SLOW_REMOTE_DIRECTORY_THRESHOLD {
+        return;
+    }
+
+    let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+    tracing::warn!(
+        target: LOG_TARGET,
+        event = "slow_operation",
+        operation = "list_remote_directory",
+        duration_ms,
+        result,
+    );
+}
+
 /// 按操作和安全错误类别限制重复警告的频率
 pub fn record_operation_warning_rate_limited(operation: &'static str, error_kind: &'static str) {
     if should_record_rate_limited(operation, error_kind) {
@@ -641,7 +660,19 @@ fn parse_log_line(line: &[u8]) -> Option<RuntimeLogEntry> {
             .and_then(serde_json::Value::as_str)
             .filter(|kind| is_allowed_error_kind(kind))
             .map(str::to_owned),
+        duration_ms: fields
+            .get("duration_ms")
+            .and_then(serde_json::Value::as_u64),
+        result: fields
+            .get("result")
+            .and_then(serde_json::Value::as_str)
+            .filter(|result| is_allowed_result(result))
+            .map(str::to_owned),
     })
+}
+
+fn is_allowed_result(result: &str) -> bool {
+    matches!(result, "listed" | "rejected" | "failed")
 }
 
 fn is_allowed_error_kind(kind: &str) -> bool {

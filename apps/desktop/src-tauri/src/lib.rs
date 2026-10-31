@@ -7,7 +7,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    time::UNIX_EPOCH,
+    time::{Instant, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager, State, ipc::Channel};
 use termarc_core::{
@@ -30,7 +30,7 @@ use runtime_logs::{
     RuntimeLogEntry, RuntimeLogIssue, RuntimeLogState, record_application_event,
     record_operation_cancelled, record_operation_completed, record_operation_failed,
     record_operation_failed_rate_limited, record_operation_warning,
-    record_operation_warning_rate_limited,
+    record_operation_warning_rate_limited, record_slow_remote_directory,
 };
 
 fn command_result<T, E: Display>(
@@ -339,15 +339,23 @@ async fn list_remote_directory(
     offset: Option<u64>,
     limit: Option<usize>,
 ) -> Result<RemoteDirectoryResult, String> {
+    let started_at = Instant::now();
     match core
         .list_remote_directory_page_for_terminal(&id, &path, session_id.as_deref(), offset, limit)
         .await
     {
         Ok(directory) => {
+            let result = if matches!(&directory, RemoteDirectoryResult::Listed { .. }) {
+                "listed"
+            } else {
+                "rejected"
+            };
+            record_slow_remote_directory(started_at.elapsed(), result);
             record_remote_directory_outcome(&directory);
             Ok(directory)
         }
         Err(error) => {
+            record_slow_remote_directory(started_at.elapsed(), "failed");
             record_operation_warning_rate_limited(
                 "list_remote_directory",
                 "remote_directory_unavailable",
