@@ -215,6 +215,7 @@ export function TerminalSession({
           commandHistoryDraftRef.current = commandHistoryDraftRef.current.replace(/\s*\S+\s*$/, "");
           return;
         }
+        if (value.includes("\u0003")) shellPromptDetectedRef.current = false;
         const hasControlCharacter = Array.from(value).some((character) => {
           const codePoint = character.codePointAt(0) ?? 0;
           return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f);
