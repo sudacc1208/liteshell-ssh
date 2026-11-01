@@ -1246,6 +1246,71 @@ async fn terminal_directory_pages_reuse_cursor_without_rescanning_previous_entri
     result
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_directory_pages_reuse_cursor_for_noncanonical_request_paths() -> anyhow::Result<()>
+{
+    let readdir_calls = Arc::new(AtomicUsize::new(0));
+    let (address, fingerprint, task) = spawn_loopback_ssh_server_with(TestServer {
+        sftp_directory_fixture: Some(SftpDirectoryFixture {
+            entry_count: 40,
+            entries_per_response: 20,
+            eof_delay: None,
+        }),
+        sftp_readdir_calls: readdir_calls.clone(),
+        ..Default::default()
+    })
+    .await?;
+    let result = async {
+        let (control, _output) = open_terminal(TerminalOpenRequest {
+            hostname: "127.0.0.1",
+            port: address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: HashMap::from([("127.0.0.1".to_owned(), fingerprint)]),
+            timeout_duration: Duration::from_secs(5),
+            columns: 100,
+            rows: 32,
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("open a pinned terminal session: {error:?}"))?;
+
+        let first_page = control
+            .list_remote_directory_page("/./", 0, 100, Duration::from_secs(5))
+            .await
+            .map_err(|error| anyhow::anyhow!("list the first directory page: {error:?}"))?;
+        anyhow::ensure!(first_page.canonical_path == "/");
+        anyhow::ensure!(first_page.entries.len() == 20);
+        anyhow::ensure!(first_page.truncated);
+        anyhow::ensure!(readdir_calls.load(Ordering::SeqCst) == 1);
+
+        let second_page = control
+            .list_remote_directory_page("/./", 20, 100, Duration::from_secs(5))
+            .await
+            .map_err(|error| anyhow::anyhow!("list the second directory page: {error:?}"))?;
+        anyhow::ensure!(second_page.entries.len() == 20);
+        anyhow::ensure!(second_page.truncated);
+        let readdir_calls_after_second_page = readdir_calls.load(Ordering::SeqCst);
+        anyhow::ensure!(
+            readdir_calls_after_second_page == 2,
+            "a path alias should reuse its cursor instead of rescanning the first page; observed {readdir_calls_after_second_page} readdir calls"
+        );
+
+        let final_page = control
+            .list_remote_directory_page("/./", 40, 100, Duration::from_secs(5))
+            .await
+            .map_err(|error| anyhow::anyhow!("check the final directory page: {error:?}"))?;
+        anyhow::ensure!(final_page.entries.is_empty());
+        anyhow::ensure!(!final_page.truncated);
+        anyhow::ensure!(readdir_calls.load(Ordering::SeqCst) == 3);
+        control.close().await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    task.abort();
+    let _ = task.await;
+    result
+}
+
 #[tokio::test]
 async fn standalone_directory_page_returns_before_slow_end_of_directory_probe() -> anyhow::Result<()>
 {

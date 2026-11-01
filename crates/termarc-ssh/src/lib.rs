@@ -337,7 +337,7 @@ impl TerminalControl {
             {
                 cursors.remove(&oldest_path);
             }
-            cursors.insert((cursor.canonical_path.clone(), limit), cursor);
+            cursors.insert((path.to_owned(), limit), cursor);
         }
         Ok(listing)
     }
