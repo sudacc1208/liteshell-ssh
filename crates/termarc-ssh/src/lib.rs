@@ -301,36 +301,31 @@ impl TerminalControl {
         }
 
         let mut entries = Vec::with_capacity(limit);
+        let mut reached_end = false;
         while entries.len() < limit {
             let Some(entry) = next_remote_directory_entry(&mut cursor)
                 .await
                 .map_err(|error| SftpDirectoryError::Failed(error.to_string()))?
             else {
+                reached_end = true;
                 break;
             };
             entries.push(entry);
             cursor.position = cursor.position.saturating_add(1);
-        }
-        let truncated = if entries.len() == limit {
-            if let Some(entry) = next_remote_directory_entry(&mut cursor)
-                .await
-                .map_err(|error| SftpDirectoryError::Failed(error.to_string()))?
-            {
-                cursor.pending.push_front(entry);
-                true
-            } else {
-                false
+            if cursor.pending.is_empty() {
+                break;
             }
-        } else {
-            false
-        };
+        }
+        // 当前 SFTP 批次已耗尽时先返回已读条目，避免等待下一次网络往返
+        let truncated = !reached_end && !entries.is_empty();
 
         let listing = SftpDirectoryListing {
             canonical_path: cursor.canonical_path.clone(),
             entries,
             truncated,
         };
-        if truncated {
+        if truncated && !cursor.pending.is_empty() {
+            // 仅在当前批次仍有缓存项时保留通道，其他后续页按偏移重新读取
             cursor.last_used = Instant::now();
             let mut cursors = self.directory_cursors.lock().await;
             prune_remote_directory_cursors(&mut cursors);
@@ -548,6 +543,7 @@ pub struct SftpDirectoryEntry {
 pub struct SftpDirectoryListing {
     pub canonical_path: String,
     pub entries: Vec<SftpDirectoryEntry>,
+    /// 标记当前响应后是否需要继续分页，包括尚未读取 EOF 的情况
     pub truncated: bool,
 }
 
@@ -1338,11 +1334,6 @@ async fn list_remote_directory_page_on_raw_session(
                     skipped = skipped.saturating_add(1);
                     continue;
                 }
-                if entries.len() == limit {
-                    truncated = true;
-                    break;
-                }
-
                 let kind = match entry.attrs.file_type() {
                     SftpFileType::Dir => SftpEntryKind::Directory,
                     SftpFileType::File => SftpEntryKind::File,
@@ -1357,8 +1348,17 @@ async fn list_remote_directory_page_on_raw_session(
                     permissions: entry.attrs.permissions,
                     modified_at: entry.attrs.mtime.map(u64::from),
                 });
+                if entries.len() == limit {
+                    truncated = true;
+                    break;
+                }
             }
             if truncated {
+                break;
+            }
+            if !entries.is_empty() {
+                // 当前 SFTP 批次已读完，后续目录项留给下一页读取
+                truncated = true;
                 break;
             }
         }
