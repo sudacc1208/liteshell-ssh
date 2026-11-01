@@ -1218,6 +1218,12 @@ button { -webkit-tap-highlight-color: transparent; }
 .mcp-transport-tabs button { display: flex; min-height: 38px; align-items: center; gap: 7px; padding: 0 5px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--app-text-primary); font-size: 14px; }
 .mcp-transport-tabs button.active { border-bottom-color: var(--blue-strong); font-weight: 600; }
 .mcp-transport-tabs button:disabled { color: var(--app-text-muted); }
+.secret-input-control { position: relative; width: 100%; }
+.secret-input-control > input { padding-right: 39px; }
+.secret-input-control > input[type="password"]::-ms-reveal { display: none; }
+.secret-visibility-toggle { position: absolute; top: 2px; right: 2px; color: var(--app-text-secondary); }
+.secret-visibility-toggle:hover:not(:disabled) { border-color: transparent; background: transparent; color: var(--blue-strong); }
+.secret-visibility-toggle:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .mcp-transport-tabs button span { color: var(--app-text-muted); font-size: 12px; }
 .mcp-runtime-card { margin: 12px 0; padding: 13px 15px; border: 1px solid var(--line); border-radius: 5px; background: var(--app-surface); }
 .mcp-runtime-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }

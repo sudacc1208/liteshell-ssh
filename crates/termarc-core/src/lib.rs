@@ -1180,6 +1180,24 @@ impl AppCore {
             .collect())
     }
 
+    /// 检查编辑密码认证连接是否仍有可用的已保存密码
+    pub async fn has_connection_password_for_edit(&self, id: &str) -> Result<bool> {
+        let connection = self
+            .store
+            .get_connection(id)
+            .await?
+            .with_context(|| format!("找不到连接 {id}"))?;
+        if connection.auth_kind != "password" {
+            return Ok(false);
+        }
+        let Some(credential_ref) = connection.credential_ref.as_deref() else {
+            return Ok(false);
+        };
+        read_secret_optional(&format!("{credential_ref}:auth"))
+            .context("无法从 Windows 凭据管理器读取连接密码")
+            .map(|secret| secret.is_some())
+    }
+
     /// 在 SQLite 保存连接配置并将秘密写入 Windows Credential Manager
     pub async fn create_connection(&self, draft: ConnectionDraft) -> Result<Connection> {
         self.create_connection_with_draft_test(draft, None).await
@@ -1270,6 +1288,18 @@ impl AppCore {
             bail!("更改认证方式时必须重新填写凭据");
         }
 
+        if secret.is_none() && existing.auth_kind == draft.auth_kind.as_storage_value() {
+            let credential_ref = existing
+                .credential_ref
+                .as_deref()
+                .context("此连接没有可用凭据引用，请重新输入凭据")?;
+            if read_secret_optional(&format!("{credential_ref}:auth"))
+                .context("无法从 Windows 凭据管理器验证连接凭据")?
+                .is_none()
+            {
+                bail!("此连接没有可用凭据，请重新输入凭据");
+            }
+        }
         let new_credential_ref = if let Some(secret) = secret {
             let reference = format!("termarc-{}", Uuid::new_v4());
             store_credentials(
@@ -5990,7 +6020,7 @@ mod tests {
         validate_forward_target_host, validate_monitor_preferences, validate_remote_bind_address,
     };
     use crate::domain::{
-        AuthKind, ConnectionPreferences, McpAccessSettings, McpCommandExecution,
+        AuthKind, ConnectionDraft, ConnectionPreferences, McpAccessSettings, McpCommandExecution,
         McpDeletePathResult, McpHostDetails, McpHostPermission, MonitorPreferences,
         ServerDiskMetrics, ServerMetrics, ServerMetricsResult, ServerSystemInfoResult,
     };
@@ -6335,6 +6365,66 @@ mod tests {
         assert_eq!(audit.execution_result, "blocked");
         assert_eq!(audit.error_kind.as_deref(), Some("invalid_argument"));
     }
+    #[tokio::test]
+    async fn update_connection_rejects_a_missing_saved_credential_when_secret_is_unchanged() {
+        let database = TestDatabase::new();
+        let store = Store::open_writable(&database.path)
+            .await
+            .expect("open the test database");
+        store.migrate().await.expect("migrate the test database");
+        let host_id = Uuid::new_v4().to_string();
+        let credential_ref = format!("termarc-test-missing-{}", Uuid::new_v4());
+        store
+            .create_connection(&ConnectionStorageInput {
+                id: &host_id,
+                group_id: None,
+                name: "Credential preservation test",
+                hostname: "127.0.0.1",
+                port: 22,
+                username: "test",
+                auth_kind: "password",
+                connect_timeout_secs: 10,
+                auto_reconnect: false,
+                jump_host_id: None,
+                credential_ref: &credential_ref,
+                host_key_pin: None,
+            })
+            .await
+            .expect("create the test connection");
+        let core = AppCore::new(store);
+        assert!(
+            !core
+                .has_connection_password_for_edit(&host_id)
+                .await
+                .expect("check the missing saved password"),
+            "a missing credential must not be reported as available"
+        );
+
+        let result = core
+            .update_connection(
+                &host_id,
+                ConnectionDraft {
+                    name: "Updated connection".to_owned(),
+                    hostname: "127.0.0.1".to_owned(),
+                    port: 22,
+                    username: "test".to_owned(),
+                    group_id: None,
+                    jump_host_id: None,
+                    auth_kind: AuthKind::Password,
+                    auth_secret: None,
+                    passphrase: None,
+                    connect_timeout_secs: 10,
+                    auto_reconnect: false,
+                },
+            )
+            .await;
+
+        assert!(
+            result.is_err(),
+            "metadata changes must not retain a missing saved credential"
+        );
+    }
+
     #[tokio::test]
     async fn cancelled_mcp_shell_command_is_not_written_to_audit_or_sent_to_ssh() {
         let database = TestDatabase::new();

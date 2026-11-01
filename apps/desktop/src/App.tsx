@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useId, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { TerminalSessionResult } from "./features/terminal/TerminalSession";
@@ -19,7 +19,7 @@ import { MessageDialogHost } from "./components/MessageDialogProvider";
 import { useMessageDialogs } from "./components/messageDialogContext";
 import { ToastViewport, type ToastNotice, type ToastNoticeInput } from "./components/ToastViewport";
 import {
-  Activity, Clock3, Columns2, Copy, FileInput, Folder, FolderOpen, FolderPlus, History, Maximize2, Minimize2,
+  Activity, Clock3, Columns2, Copy, Eye, EyeOff, FileInput, Folder, FolderOpen, FolderPlus, History, Maximize2, Minimize2,
   Moon, MoreHorizontal, Pencil, Plus, RotateCcw, Search, Server,
   Settings2, ShieldCheck, SquareTerminal, Star, Sun, Trash2, X, Zap,
 } from "lucide-react";
@@ -3030,6 +3030,8 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
   const t = useLocaleText();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const authSecretInputId = useId();
+  const passphraseInputId = useId();
   const [name, setName] = useState(connection?.name ?? initialValues?.name ?? '');
   const [hostname, setHostname] = useState(connection?.hostname ?? initialValues?.hostname ?? '');
   const [port, setPort] = useState(String(connection?.port ?? initialValues?.port ?? 22));
@@ -3037,7 +3039,13 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
   const [groupId, setGroupId] = useState(connection?.groupId ?? '');
   const [authKind, setAuthKind] = useState<AuthKind>(connection?.authKind ?? initialValues?.authKind ?? 'password');
   const [authSecret, setAuthSecret] = useState('');
+  const [authSecretEdited, setAuthSecretEdited] = useState(false);
+  const authSecretEditedRef = useRef(false);
+  const [savedPasswordStatus, setSavedPasswordStatus] = useState<"not-applicable" | "loading" | "available" | "missing" | "error">(
+    () => connection?.authKind === "password" && isTauri() ? "loading" : "not-applicable",
+  );
   const [passphrase, setPassphrase] = useState('');
+  const [showSecret, setShowSecret] = useState(false);
   const [connectTimeoutSecs, setConnectTimeoutSecs] = useState(String(connection?.connectTimeoutSecs ?? defaultConnectTimeoutSecs));
   const [autoReconnect, setAutoReconnect] = useState(connection?.autoReconnect ?? defaultAutoReconnect);
   const [saving, setSaving] = useState(false);
@@ -3053,8 +3061,16 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
     fingerprint: string;
     previousFingerprint?: string;
   } | null>(null);
+  const connectionId = connection?.id;
+  const connectionAuthKind = connection?.authKind;
+  const secretVisibilityLabel = t(showSecret ? "隐藏密码" : "显示密码");
+  const secretVisibilityButton = <button type="button" className="icon-button secret-visibility-toggle" aria-label={secretVisibilityLabel} aria-pressed={showSecret} onClick={() => setShowSecret((visible) => !visible)}>
+    {showSecret ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+  </button>;
 
-  const needsSecret = !connection || authKind !== connection.authKind;
+  const needsSecret = !connection
+    || authKind !== connection.authKind
+    || (connectionAuthKind === "password" && authKind === "password" && savedPasswordStatus !== "available");
   const saveValidationReason = !name.trim()
     ? '请填写连接名称'
     : !hostname.trim()
@@ -3076,6 +3092,31 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
     requestAnimationFrame(() => dialog.querySelector<HTMLInputElement>('input:not([type=file])')?.focus());
   }, []);
 
+  useEffect(() => {
+    if (!connectionId || connectionAuthKind !== 'password' || authKind !== 'password' || !isTauri()) return;
+    let cancelled = false;
+    void invoke<boolean>('has_connection_password_for_edit', { id: connectionId })
+      .then((hasSavedPassword) => {
+        if (cancelled) return;
+        setSavedPasswordStatus(hasSavedPassword ? "available" : "missing");
+        if (authSecretEditedRef.current) return;
+        if (!hasSavedPassword) {
+          setAuthSecret('');
+          setError('无法读取已保存密码，请重新输入');
+        } else {
+          setError((current) => current === '无法读取已保存密码，请重新输入' ? '' : current);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSavedPasswordStatus("error");
+        if (!authSecretEditedRef.current) setError('无法读取已保存密码，请重新输入');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authKind, connectionAuthKind, connectionId]);
+
   useEffect(() => () => {
     if (isTauri()) {
       void invoke('clear_connection_test_draft', { testId }).catch(() => undefined);
@@ -3090,7 +3131,9 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
     groupId: groupId || null,
     jumpHostId: connection?.jumpHostId ?? null,
     authKind,
-    authSecret: authSecret || null,
+    authSecret: connection?.authKind === 'password' && authKind === 'password' && !authSecretEdited
+      ? null
+      : authSecret || null,
     passphrase: passphrase || null,
     connectTimeoutSecs: Number(connectTimeoutSecs),
     autoReconnect,
@@ -3114,7 +3157,10 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
         ? await invoke<Connection>('update_connection', { id: connection.id, draft })
         : await invoke<Connection>('create_connection', { draft, draftTestId: testId });
       setAuthSecret('');
+      authSecretEditedRef.current = false;
+      setAuthSecretEdited(false);
       setPassphrase('');
+      setShowSecret(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
       onSaved(saved);
     } catch (saveError) {
@@ -3211,6 +3257,8 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
     const file = event.target.files?.[0];
     if (!file) return;
     try {
+      authSecretEditedRef.current = true;
+      setAuthSecretEdited(true);
       setAuthSecret(await file.text());
       setError('');
     } catch (readError) {
@@ -3227,11 +3275,11 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
         <label className="form-field connection-host-field"><span>{t("主机地址")}</span><input required maxLength={253} value={hostname} onChange={(event) => { setHostname(event.target.value); setPendingTestHostKey(null); setConnectionTestMessage(null); }} autoCapitalize="none" /></label>
         <label className="form-field connection-port-field"><span>{t("端口")}</span><input required type="text" inputMode="numeric" maxLength={5} value={port} onChange={(event) => { setPort(event.target.value); setPendingTestHostKey(null); setConnectionTestMessage(null); }} /></label>
         <label className="form-field"><span>{t("用户名")}</span><input required maxLength={255} value={username} onChange={(event) => setUsername(event.target.value)} autoCapitalize="none" /></label>
-        <label className="form-field"><span>{t("认证方式")}</span><select value={authKind} onChange={(event) => { setAuthKind(event.target.value as AuthKind); setAuthSecret(''); setPassphrase(''); }}><option value="password">{t("密码")}</option><option value="private_key">{t("SSH 私钥")}</option></select></label>
+        <label className="form-field"><span>{t("认证方式")}</span><select value={authKind} onChange={(event) => { const nextAuthKind = event.target.value as AuthKind; authSecretEditedRef.current = false; setAuthSecretEdited(false); setSavedPasswordStatus(nextAuthKind === "password" && connectionAuthKind === "password" && isTauri() ? "loading" : "not-applicable"); setError(""); setAuthKind(nextAuthKind); setAuthSecret(''); setPassphrase(''); setShowSecret(false); }}><option value="password">{t("密码")}</option><option value="private_key">{t("SSH 私钥")}</option></select></label>
       </div>
-      {authKind === 'password' ? <label className="form-field"><span>{t("密码")}{connection ? t("（留空表示不更改）") : ''}</span><input type="password" autoComplete="new-password" value={authSecret} onChange={(event) => setAuthSecret(event.target.value)} required={!connection || needsSecret} /></label> : <>
+      {authKind === 'password' ? <div className="form-field"><label className="form-field-label" htmlFor={authSecretInputId}>{t("密码")}{connection ? t("（留空表示不更改）") : ''}</label><div className="secret-input-control"><input id={authSecretInputId} type={showSecret ? "text" : "password"} autoComplete="new-password" value={authSecret} onChange={(event) => { authSecretEditedRef.current = true; setAuthSecretEdited(true); setAuthSecret(event.target.value); setError(""); }} required={!connection || needsSecret} />{secretVisibilityButton}</div></div> : <>
         <label className="form-field"><span>{t("OpenSSH 私钥文件")}{connection ? t("（留空表示不更改）") : ''}</span><input key={authKind} ref={fileInputRef} type="file" accept=".pem,.key,id_rsa,id_ed25519,id_ecdsa" onChange={(event) => void choosePrivateKey(event)} required={!connection || needsSecret} /><small className="field-status">{authSecret ? t("已读取私钥文件，保存后内容只写入 Windows 凭据管理器") : connection ? t("不读取或显示已保存的私钥") : t("支持常见 OpenSSH 私钥格式")}</small></label>
-        <label className="form-field"><span>{t("私钥口令")}</span><input type="password" autoComplete="new-password" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} /></label>
+        <div className="form-field"><label className="form-field-label" htmlFor={passphraseInputId}>{t("私钥口令")}</label><div className="secret-input-control"><input id={passphraseInputId} type={showSecret ? "text" : "password"} autoComplete="new-password" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} />{secretVisibilityButton}</div></div>
       </>}
       <div className="form-grid connection-advanced">
         <label className="form-field"><span>{t("连接超时（秒）")}</span><input required type="number" min="1" max="120" value={connectTimeoutSecs} onChange={(event) => setConnectTimeoutSecs(event.target.value)} /></label>
@@ -3254,7 +3302,7 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
         {!connection && <button type="button" className="secondary-button" disabled={Boolean(testBlockReason) || testingConnection || saving} data-tooltip={t(testBlockReason || '使用当前表单信息测试 SSH 登录')} onClick={() => void testDraftConnection()}>{testingConnection ? t("正在测试…") : t("测试连接")}</button>}
         <span className="statusbar-spacer" />
         <button type="button" className="secondary-button" onClick={onClose}>{t("取消")}</button>
-        <button type="submit" className="primary-button" disabled={!isTauri() || saving || testingConnection}>{saving ? t("正在保存…") : connection ? t("保存更改") : t("保存连接")}</button>
+        <button type="submit" className="primary-button" disabled={!isTauri() || saving || testingConnection || (savedPasswordStatus === "loading" && !authSecretEdited)}>{saving ? t("正在保存…") : connection ? t("保存更改") : t("保存连接")}</button>
       </div>
     </form>
   </dialog>;

@@ -217,6 +217,16 @@ async fn list_groups(core: State<'_, AppCore>) -> Result<Vec<ConnectionGroup>, S
 }
 
 #[tauri::command]
+async fn has_connection_password_for_edit(
+    core: State<'_, AppCore>,
+    id: String,
+) -> Result<bool, String> {
+    core.has_connection_password_for_edit(&id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn create_connection(
     core: State<'_, AppCore>,
     draft: ConnectionDraft,
@@ -1337,6 +1347,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             get_application_info,
             list_connections,
             list_groups,
+            has_connection_password_for_edit,
             create_connection,
             update_connection,
             delete_connection,
