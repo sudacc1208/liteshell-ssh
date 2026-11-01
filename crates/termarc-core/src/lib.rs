@@ -1054,8 +1054,35 @@ impl Drop for FileTransferGuard {
 }
 
 struct ManagedPortForward {
-    control: termarc_ssh::LocalForwardControl,
+    control: ManagedForwardControl,
     info: PortForwardInfo,
+}
+
+enum ManagedForwardControl {
+    Ssh(termarc_ssh::LocalForwardControl),
+    #[cfg(test)]
+    Test(Arc<std::sync::atomic::AtomicBool>),
+}
+
+impl ManagedForwardControl {
+    fn is_running(&self) -> bool {
+        match self {
+            Self::Ssh(control) => control.is_running(),
+            #[cfg(test)]
+            Self::Test(stopped) => !stopped.load(std::sync::atomic::Ordering::Acquire),
+        }
+    }
+
+    async fn stop(self) -> Result<()> {
+        match self {
+            Self::Ssh(control) => control.stop().await,
+            #[cfg(test)]
+            Self::Test(stopped) => {
+                stopped.store(true, std::sync::atomic::Ordering::Release);
+                Ok(())
+            }
+        }
+    }
 }
 
 struct PortForwardRegistration {
@@ -1064,7 +1091,13 @@ struct PortForwardRegistration {
     listen_address: String,
     mode: PortForwardMode,
     target_address: Option<String>,
-    control: termarc_ssh::LocalForwardControl,
+    control: ManagedForwardControl,
+}
+
+#[cfg(test)]
+struct ForwardRegistrationPause {
+    reached: tokio::sync::oneshot::Sender<()>,
+    resume: tokio::sync::oneshot::Receiver<()>,
 }
 
 #[derive(Clone)]
@@ -1102,6 +1135,9 @@ pub struct AppCore {
     terminal_sessions: Arc<Mutex<HashMap<String, ManagedTerminalSession>>>,
     file_transfers: Arc<Mutex<HashMap<String, SftpTransferControl>>>,
     port_forwards: Arc<Mutex<HashMap<String, ManagedPortForward>>>,
+    forward_lifecycle: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    forward_registration_pause: Arc<Mutex<Option<ForwardRegistrationPause>>>,
     metrics_samples: Arc<Mutex<HashMap<String, PreviousMetricsSample>>>,
     mcp_client_id: Arc<Mutex<Option<String>>>,
 }
@@ -1116,6 +1152,9 @@ impl AppCore {
             terminal_sessions: Arc::new(Mutex::new(HashMap::new())),
             file_transfers: Arc::new(Mutex::new(HashMap::new())),
             port_forwards: Arc::new(Mutex::new(HashMap::new())),
+            forward_lifecycle: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(test)]
+            forward_registration_pause: Arc::new(Mutex::new(None)),
             metrics_samples: Arc::new(Mutex::new(HashMap::new())),
             mcp_client_id: Arc::new(Mutex::new(None)),
         }
@@ -1372,6 +1411,7 @@ impl AppCore {
 
     /// 删除连接并清理与其关联的系统凭据
     pub async fn delete_connection(&self, id: &str) -> Result<()> {
+        let _forward_lifecycle = self.forward_lifecycle.lock().await;
         let existing = self
             .store
             .get_connection(id)
@@ -1707,7 +1747,7 @@ impl AppCore {
                     listen_address: bind_address.to_string(),
                     mode: PortForwardMode::Local,
                     target_address: Some(format_forward_endpoint(remote_host, remote_port)),
-                    control,
+                    control: ManagedForwardControl::Ssh(control),
                 })
                 .await
             }
@@ -1740,7 +1780,7 @@ impl AppCore {
                     listen_address: bind_address.to_string(),
                     mode: PortForwardMode::DynamicSocks,
                     target_address: None,
-                    control,
+                    control: ManagedForwardControl::Ssh(control),
                 })
                 .await
             }
@@ -1786,7 +1826,7 @@ impl AppCore {
                     listen_address: format_forward_endpoint(remote_bind_address, assigned_port),
                     mode: PortForwardMode::Remote,
                     target_address: Some(format_forward_endpoint(local_host, local_port)),
-                    control,
+                    control: ManagedForwardControl::Ssh(control),
                 })
                 .await
             }
@@ -1798,6 +1838,7 @@ impl AppCore {
         &self,
         registration: PortForwardRegistration,
     ) -> Result<PortForwardStartResult> {
+        let _forward_lifecycle = self.forward_lifecycle.lock().await;
         if !self
             .store
             .record_connection_success(&registration.connection_id)
@@ -1805,6 +1846,16 @@ impl AppCore {
         {
             let _ = registration.control.stop().await;
             bail!("连接配置已被删除，已关闭新建的端口转发");
+        }
+        #[cfg(test)]
+        if let Some(pause) = self
+            .forward_registration_pause
+            .lock()
+            .ok()
+            .and_then(|mut pause| pause.take())
+        {
+            let _ = pause.reached.send(());
+            let _ = pause.resume.await;
         }
         let forward_id = Uuid::new_v4().to_string();
         let info = PortForwardInfo {
@@ -6015,16 +6066,21 @@ fn group_from_storage(stored: StoredGroup) -> ConnectionGroup {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppCore, format_forward_endpoint, mcp_approval_request_digest, mcp_delete_request_digest,
+        AppCore, ForwardRegistrationPause, ManagedForwardControl, PortForwardRegistration,
+        format_forward_endpoint, mcp_approval_request_digest, mcp_delete_request_digest,
         mcp_remote_path_is_strictly_within, mcp_remote_path_is_within,
         validate_forward_target_host, validate_monitor_preferences, validate_remote_bind_address,
     };
     use crate::domain::{
         AuthKind, ConnectionDraft, ConnectionPreferences, McpAccessSettings, McpCommandExecution,
         McpDeletePathResult, McpHostDetails, McpHostPermission, MonitorPreferences,
-        ServerDiskMetrics, ServerMetrics, ServerMetricsResult, ServerSystemInfoResult,
+        PortForwardMode, ServerDiskMetrics, ServerMetrics, ServerMetricsResult,
+        ServerSystemInfoResult,
     };
-    use std::time::Instant;
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
     use termarc_ssh::{McpCommandAction, McpCommandOutput};
     use termarc_storage::{ConnectionStorageInput, Store, StoredConnection};
     use uuid::Uuid;
@@ -6332,6 +6388,90 @@ mod tests {
         assert_eq!(audit.error_kind.as_deref(), Some("approval_cancelled"));
         assert_eq!(audit.client_id.as_deref(), Some("Phase3 test@0.1.0"));
         assert!(!audit.operation_summary.contains("delete-cancel.txt"));
+    }
+
+    #[tokio::test]
+    async fn deleting_connection_waits_for_forward_registration_to_finish() {
+        let database = TestDatabase::new();
+        let store = Store::open_writable(&database.path)
+            .await
+            .expect("open the test database");
+        store.migrate().await.expect("migrate the test database");
+        let connection_id = "forward-delete-race-host";
+        store
+            .create_connection(&ConnectionStorageInput {
+                id: connection_id,
+                group_id: None,
+                name: "Forward deletion race host",
+                hostname: "127.0.0.1",
+                port: 22,
+                username: "test",
+                auth_kind: "password",
+                connect_timeout_secs: 1,
+                auto_reconnect: false,
+                jump_host_id: None,
+                credential_ref: "test-only-missing-credential",
+                host_key_pin: None,
+            })
+            .await
+            .expect("create the test connection");
+        let core = AppCore::new(store);
+        let (checked_sender, checked_receiver) = tokio::sync::oneshot::channel();
+        let (resume_sender, resume_receiver) = tokio::sync::oneshot::channel();
+        *core
+            .forward_registration_pause
+            .lock()
+            .expect("lock the test registration pause") = Some(ForwardRegistrationPause {
+            reached: checked_sender,
+            resume: resume_receiver,
+        });
+
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let registration_core = core.clone();
+        let stopped_by_control = stopped.clone();
+        let registration = tokio::spawn(async move {
+            registration_core
+                .register_port_forward(PortForwardRegistration {
+                    connection_id: connection_id.to_owned(),
+                    connection_name: "Forward deletion race host".to_owned(),
+                    listen_address: "127.0.0.1:40000".to_owned(),
+                    mode: PortForwardMode::Local,
+                    target_address: Some("127.0.0.1:80".to_owned()),
+                    control: ManagedForwardControl::Test(stopped_by_control),
+                })
+                .await
+        });
+        checked_receiver
+            .await
+            .expect("registration reaches the pause after checking the connection");
+
+        let deletion_core = core.clone();
+        let mut deletion =
+            tokio::spawn(async move { deletion_core.delete_connection(connection_id).await });
+        let deleted_before_registration_resumed =
+            tokio::time::timeout(Duration::from_millis(100), &mut deletion)
+                .await
+                .is_ok();
+        let _ = resume_sender.send(());
+
+        assert!(
+            !deleted_before_registration_resumed,
+            "connection deletion must wait while a checked forward is being registered"
+        );
+        registration
+            .await
+            .expect("register the test forward")
+            .expect("complete forward registration");
+        deletion
+            .await
+            .expect("delete the test connection")
+            .expect("complete connection deletion");
+        assert!(
+            core.list_port_forwards()
+                .expect("list active forwards")
+                .is_empty()
+        );
+        assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
     }
 
     #[tokio::test]
