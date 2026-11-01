@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sqlx::{
-    Row, SqlitePool,
+    Row, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 
@@ -368,6 +368,10 @@ impl Store {
             .connect_with(options)
             .await?;
         let store = Self { pool };
+        {
+            let mut connection = store.pool.acquire().await?;
+            check_sqlite_integrity(&mut connection).await?;
+        }
         store.verify_current_schema().await?;
         Ok(store)
     }
@@ -393,6 +397,7 @@ impl Store {
             .execute(&mut *connection)
             .await?;
         let migration = async {
+            check_sqlite_integrity(&mut connection).await?;
             let version: i64 = sqlx::query_scalar("PRAGMA user_version")
                 .fetch_one(&mut *connection)
                 .await?;
@@ -1687,6 +1692,19 @@ impl Store {
     }
 }
 
+async fn check_sqlite_integrity(connection: &mut SqliteConnection) -> sqlx::Result<()> {
+    let result = sqlx::query_scalar::<_, String>("PRAGMA quick_check(1)")
+        .fetch_all(&mut *connection)
+        .await?;
+    if result.as_slice() == ["ok"] {
+        Ok(())
+    } else {
+        Err(sqlx::Error::Protocol(
+            "SQLite database integrity check failed".to_owned(),
+        ))
+    }
+}
+
 fn host_summary_from_row(row: sqlx::sqlite::SqliteRow) -> sqlx::Result<HostSummary> {
     let port: i64 = row.try_get("port")?;
     let port = u16::try_from(port).map_err(|error| sqlx::Error::ColumnDecode {
@@ -1780,6 +1798,72 @@ mod tests {
             .expect("open test database");
         store.migrate().await.expect("migrate test database");
         store
+    }
+
+    #[tokio::test]
+    async fn startup_rejects_database_with_a_corrupt_non_schema_page() {
+        let database = TestDatabase::new();
+        let store = create_current_database(database.path()).await;
+        let root_page: i64 =
+            sqlx::query_scalar("SELECT rootpage FROM sqlite_master WHERE name = 'monitor_history'")
+                .fetch_one(&store.pool)
+                .await
+                .expect("read the monitor history root page");
+        assert!(root_page > 1);
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_one(&store.pool)
+            .await
+            .expect("checkpoint the test database");
+        store.close().await;
+
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(database.path())
+            .expect("open the test database file");
+        let mut header = [0_u8; 18];
+        std::io::Read::read_exact(&mut file, &mut header).expect("read the SQLite header");
+        let page_size = u16::from_be_bytes([header[16], header[17]]) as u64;
+        assert!(page_size > 0);
+        std::io::Seek::seek(
+            &mut file,
+            std::io::SeekFrom::Start((root_page as u64 - 1) * page_size),
+        )
+        .expect("seek to the monitor history root page");
+        std::io::Write::write_all(&mut file, &[0]).expect("corrupt the isolated page");
+        file.sync_all().expect("flush the corrupted test page");
+        drop(file);
+
+        let desktop_store = Store::open_writable(database.path())
+            .await
+            .expect("open the structurally corrupt desktop database");
+        let migration_result = desktop_store.migrate().await;
+        desktop_store.close().await;
+        let migration_error = migration_result
+            .expect_err("desktop startup must reject a database with a corrupt data page");
+        assert!(
+            migration_error
+                .to_string()
+                .contains("integrity check failed")
+        );
+
+        let schema_store = Store::open_read_only(database.path())
+            .await
+            .expect("open the structurally corrupt test database");
+        schema_store
+            .verify_current_schema()
+            .await
+            .expect("schema-only verification should not read the damaged page");
+        schema_store.close().await;
+
+        let mcp_error = match Store::open_mcp(database.path()).await {
+            Ok(store) => {
+                store.close().await;
+                panic!("MCP must reject a database with a corrupt data page");
+            }
+            Err(error) => error,
+        };
+        assert!(mcp_error.to_string().contains("integrity check failed"));
     }
 
     #[tokio::test]
