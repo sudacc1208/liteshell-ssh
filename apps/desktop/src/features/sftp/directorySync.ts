@@ -101,6 +101,29 @@ export function collectDirectoriesToCreate(
   return [...required].sort((left, right) => pathDepth(left) - pathDepth(right) || left.localeCompare(right));
 }
 
+/** 创建同步目录，并在成功或部分创建后刷新远程文件区 */
+export async function createDirectoriesWithCancellation(
+  relativePaths: readonly string[],
+  isCancelled: () => boolean,
+  createDirectory: (relativePath: string) => Promise<boolean>,
+  onRemoteDirectoryChanged: () => void,
+): Promise<boolean> {
+  let createdDirectory = false;
+  let completed = false;
+  try {
+    for (const relativePath of relativePaths) {
+      if (isCancelled()) return false;
+      createdDirectory = await createDirectory(relativePath) || createdDirectory;
+    }
+    completed = !isCancelled();
+    return completed;
+  } finally {
+    if (createdDirectory || (completed && relativePaths.length > 0)) {
+      onRemoteDirectoryChanged();
+    }
+  }
+}
+
 /** 检查远程相对路径能否安全映射到 Windows */
 export function isWindowsCompatibleRelativePath(relativePath: string): boolean {
   const forbiddenCharacters = new Set(["<", ">", ":", '"', "/", "\\", "|", "?", "*"]);

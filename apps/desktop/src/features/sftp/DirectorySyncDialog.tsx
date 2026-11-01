@@ -9,6 +9,7 @@ import {
   canSync,
   collectDirectoriesToCreate,
   compareDirectoryTrees,
+  createDirectoriesWithCancellation,
   joinLocalPath,
   joinRemotePath,
   selectedRows,
@@ -223,12 +224,17 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
           });
         }
       } else {
-        for (const relativePath of directoriesToCreate) {
-          if (isCancelled()) return;
-          await createRemoteDirectory(host.id, sessionId, remotePath, relativePath, onHostKeyRequired);
-          setScanProgress((progress) => ({ ...progress, count: progress.count + 1, path: relativePath }));
-        }
-        if (directoriesToCreate.length > 0) onRemoteDirectoryChanged();
+        const directoriesCompleted = await createDirectoriesWithCancellation(
+          directoriesToCreate,
+          isCancelled,
+          async (relativePath) => {
+            const created = await createRemoteDirectory(host.id, sessionId, remotePath, relativePath, onHostKeyRequired);
+            setScanProgress((progress) => ({ ...progress, count: progress.count + 1, path: relativePath }));
+            return created;
+          },
+          onRemoteDirectoryChanged,
+        );
+        if (!directoriesCompleted) return;
       }
 
       if (isCancelled()) return;
@@ -498,7 +504,7 @@ async function createRemoteDirectory(
   root: string,
   relativePath: string,
   onHostKeyRequired: (result: SftpHostKeyEvent) => void,
-): Promise<void> {
+): Promise<boolean> {
   const parts = relativePath.split("/");
   const name = parts.pop();
   if (!name || parts.some((part) => !part || part === "." || part === ".." || part.includes("\\"))) {
@@ -509,14 +515,14 @@ async function createRemoteDirectory(
     sessionId,
     request: { connectionId: hostId, operation: "create_directory", path: parentPath, name },
   });
-  if (result.status === "completed" || result.status === "completed_with_warning") return;
+  if (result.status === "completed" || result.status === "completed_with_warning") return true;
   if (result.status === "destination_exists") {
     const directory = await invoke<RemoteDirectoryResult>("list_remote_directory", {
       id: hostId,
       path: joinRemotePath(parentPath, name),
       sessionId,
     });
-    if (directory.status === "listed") return;
+    if (directory.status === "listed") return false;
     throwRemoteDirectoryError(directory);
   }
   if (result.status === "host_key_confirmation_required" || result.status === "host_key_changed") {

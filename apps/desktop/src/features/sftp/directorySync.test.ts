@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  createDirectoriesWithCancellation,
   collectDirectoriesToCreate,
   compareDirectoryTrees,
   isWindowsCompatibleRelativePath,
@@ -104,6 +105,46 @@ test("去重并按层级顺序创建同步目标所需目录", () => {
 
   assert.deepEqual(fileAndSubdirectory, ["assets", "assets/img"]);
   assert.deepEqual(selectedDirectory, ["assets"]);
+});
+
+test("远程目录部分创建后取消时刷新文件区并停止后续创建", async () => {
+  const createdPaths: string[] = [];
+  let cancelled = false;
+  let refreshCount = 0;
+
+  const completed = await createDirectoriesWithCancellation(
+    ["assets", "assets/img"],
+    () => cancelled,
+    async (path) => {
+      createdPaths.push(path);
+      cancelled = true;
+      return true;
+    },
+    () => { refreshCount += 1; },
+  );
+
+  assert.equal(completed, false);
+  assert.deepEqual(createdPaths, ["assets"]);
+  assert.equal(refreshCount, 1);
+});
+
+test("远程目录部分创建后失败时仍刷新文件区", async () => {
+  let refreshCount = 0;
+
+  await assert.rejects(
+    createDirectoriesWithCancellation(
+      ["assets", "assets/img"],
+      () => false,
+      async (path) => {
+        if (path === "assets/img") throw new Error("创建失败");
+        return true;
+      },
+      () => { refreshCount += 1; },
+    ),
+    /创建失败/,
+  );
+
+  assert.equal(refreshCount, 1);
 });
 
 test("校验 Windows 文件名中的保留名称和非法字符", () => {
