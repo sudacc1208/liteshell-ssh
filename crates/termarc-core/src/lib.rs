@@ -1032,8 +1032,13 @@ struct DraftConnectionTest {
 }
 
 struct FileTransferGuard {
-    active_transfers: Arc<Mutex<HashMap<String, SftpTransferControl>>>,
+    active_transfers: Arc<Mutex<HashMap<String, ManagedFileTransfer>>>,
     transfer_id: String,
+}
+
+struct ManagedFileTransfer {
+    connection_id: String,
+    control: SftpTransferControl,
 }
 
 struct PreviousMetricsSample {
@@ -1143,6 +1148,7 @@ impl TerminalSessionBinding {
 }
 
 struct ManagedTerminalSession {
+    connection_id: String,
     binding: TerminalSessionBinding,
     control: TerminalControl,
 }
@@ -1154,9 +1160,10 @@ pub struct AppCore {
     pending_host_keys: Arc<Mutex<HashMap<String, PendingHostKey>>>,
     draft_connection_tests: Arc<Mutex<HashMap<String, DraftConnectionTest>>>,
     terminal_sessions: Arc<Mutex<HashMap<String, ManagedTerminalSession>>>,
-    file_transfers: Arc<Mutex<HashMap<String, SftpTransferControl>>>,
+    file_transfers: Arc<Mutex<HashMap<String, ManagedFileTransfer>>>,
     port_forwards: Arc<Mutex<HashMap<String, ManagedPortForward>>>,
     forward_lifecycle: Arc<tokio::sync::Mutex<()>>,
+    session_lifecycle: Arc<tokio::sync::Mutex<()>>,
     #[cfg(test)]
     forward_registration_pause: Arc<Mutex<Option<ForwardRegistrationPause>>>,
     metrics_samples: Arc<Mutex<HashMap<String, PreviousMetricsSample>>>,
@@ -1174,6 +1181,7 @@ impl AppCore {
             file_transfers: Arc::new(Mutex::new(HashMap::new())),
             port_forwards: Arc::new(Mutex::new(HashMap::new())),
             forward_lifecycle: Arc::new(tokio::sync::Mutex::new(())),
+            session_lifecycle: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             forward_registration_pause: Arc::new(Mutex::new(None)),
             metrics_samples: Arc::new(Mutex::new(HashMap::new())),
@@ -1433,6 +1441,7 @@ impl AppCore {
     /// 删除连接并清理与其关联的系统凭据
     pub async fn delete_connection(&self, id: &str) -> Result<()> {
         let _forward_lifecycle = self.forward_lifecycle.lock().await;
+        let _session_lifecycle = self.session_lifecycle.lock().await;
         let existing = self
             .store
             .get_connection(id)
@@ -1440,6 +1449,26 @@ impl AppCore {
             .with_context(|| format!("找不到连接 {id}"))?;
         if self.store.count_jump_host_references(id).await? > 0 {
             bail!("此连接正在被其他连接用作跳板机，请先修改相关连接的跳板机设置");
+        }
+        let active_sessions = self
+            .terminal_sessions
+            .lock()
+            .map_err(|_| anyhow::anyhow!("终端会话状态不可用"))?
+            .values()
+            .filter(|session| session.connection_id == id && !session.control.is_closed())
+            .count();
+        if active_sessions > 0 {
+            bail!("此连接仍有 {active_sessions} 个活动终端会话，请先关闭会话后再删除");
+        }
+        let active_transfers = self
+            .file_transfers
+            .lock()
+            .map_err(|_| anyhow::anyhow!("文件传输状态不可用"))?
+            .values()
+            .filter(|transfer| transfer.connection_id == id)
+            .count();
+        if active_transfers > 0 {
+            bail!("此连接仍有 {active_transfers} 项文件传输，请等待或取消后再删除");
         }
         self.stop_forwards_for_connection(id).await?;
         self.store.delete_connection(id).await?;
@@ -2000,6 +2029,7 @@ impl AppCore {
         .await
         {
             Ok((control, output)) => {
+                let _session_lifecycle = self.session_lifecycle.lock().await;
                 if !self.store.record_connection_success(id).await? {
                     let _ = control.close().await;
                     bail!("连接配置已被删除，已关闭新建的终端会话");
@@ -2010,7 +2040,11 @@ impl AppCore {
                     .map_err(|_| anyhow::anyhow!("终端会话状态不可用"))?
                     .insert(
                         session_id.clone(),
-                        ManagedTerminalSession { binding, control },
+                        ManagedTerminalSession {
+                            connection_id: id.to_owned(),
+                            binding,
+                            control,
+                        },
                     );
                 Ok(TerminalStartResult::Connected { session_id, output })
             }
@@ -5525,9 +5559,30 @@ impl AppCore {
             }
             active.insert(request.transfer_id.clone(), transfer_control.clone());
         }
-        let _guard = FileTransferGuard {
-            active_transfers: self.file_transfers.clone(),
-            transfer_id: request.transfer_id.clone(),
+        let (transfer_control, _guard) = {
+            let _session_lifecycle = self.session_lifecycle.lock().await;
+            let transfer_control = SftpTransferControl::new();
+            {
+                let mut active = self
+                    .file_transfers
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("文件传输状态不可用"))?;
+                if active.contains_key(&request.transfer_id) {
+                    bail!("文件传输标识已在使用");
+                }
+                active.insert(
+                    request.transfer_id.clone(),
+                    ManagedFileTransfer {
+                        connection_id: request.connection_id.clone(),
+                        control: transfer_control.clone(),
+                    },
+                );
+            }
+            let guard = FileTransferGuard {
+                active_transfers: self.file_transfers.clone(),
+                transfer_id: request.transfer_id.clone(),
+            };
+            (transfer_control, guard)
         };
         let (connection, authentication, pins) =
             ssh_context(&self.store, &request.connection_id).await?;
@@ -5619,7 +5674,7 @@ impl AppCore {
         let Some(cancellation) = active.get(transfer_id) else {
             return Ok(false);
         };
-        Ok(cancellation.cancel())
+        Ok(cancellation.control.cancel())
     }
 
     /// 将终端输入发送到指定 SSH 会话
@@ -5638,6 +5693,7 @@ impl AppCore {
 
     /// 主动关闭指定 SSH PTY 会话
     pub async fn close_terminal(&self, session_id: &str) -> Result<()> {
+        let _session_lifecycle = self.session_lifecycle.lock().await;
         let control = self
             .terminal_sessions
             .lock()
@@ -6495,6 +6551,58 @@ mod tests {
                 .is_empty()
         );
         assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn deleting_connection_is_rejected_while_file_transfer_is_active() {
+        let database = TestDatabase::new();
+        let store = Store::open_writable(&database.path)
+            .await
+            .expect("open the test database");
+        store.migrate().await.expect("migrate the test database");
+        let connection_id = "active-transfer-delete-host";
+        store
+            .create_connection(&ConnectionStorageInput {
+                id: connection_id,
+                group_id: None,
+                name: "Active transfer delete host",
+                hostname: "127.0.0.1",
+                port: 22,
+                username: "test",
+                auth_kind: "password",
+                connect_timeout_secs: 1,
+                auto_reconnect: false,
+                jump_host_id: None,
+                credential_ref: "test-only-missing-credential",
+                host_key_pin: None,
+            })
+            .await
+            .expect("create the test connection");
+        let core = AppCore::new(store);
+        core.file_transfers
+            .lock()
+            .expect("lock active transfers")
+            .insert(
+                "active-transfer".to_owned(),
+                super::ManagedFileTransfer {
+                    connection_id: connection_id.to_owned(),
+                    control: termarc_ssh::SftpTransferControl::new(),
+                },
+            );
+
+        let error = core
+            .delete_connection(connection_id)
+            .await
+            .expect_err("connection deletion must wait for its active file transfer");
+
+        assert!(error.to_string().contains("1 项文件传输"));
+        assert!(
+            core.store
+                .get_connection(connection_id)
+                .await
+                .expect("read the retained connection")
+                .is_some()
+        );
     }
 
     #[tokio::test]
