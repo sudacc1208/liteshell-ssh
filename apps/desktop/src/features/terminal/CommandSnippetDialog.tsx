@@ -3,6 +3,7 @@ import { ArrowLeft, Check, Copy, Pencil, Plus, Save, Trash2, X, Zap } from "luci
 import { useLocaleText } from "../../lib/localization";
 import { useMessageDialogs } from "../../components/messageDialogContext";
 import { maximumCommandLength, maximumSnippetCount, validateCommandSnippetDraft, type CommandSnippet, type CommandSnippetDraft } from "./commandSnippets";
+import { insertSnippetAndClose } from "./commandSnippetInsertion";
 
 type Props = {
   closeRequest: number;
@@ -177,8 +178,7 @@ export function CommandSnippetDialog({ closeRequest, onClose, onInsert }: Props)
     if (editorOpen) return;
     const confirmation = t("确认后将命令插入当前终端。终端程序可能会立即处理输入：");
     if (!(await askConfirm(t("确认插入快捷命令"), `${confirmation}\n\n${snippet.command}`))) return;
-    onInsert(snippet.command);
-    await close();
+    await insertSnippetAndClose(snippet.command, onInsert, close);
   };
 
   return (
