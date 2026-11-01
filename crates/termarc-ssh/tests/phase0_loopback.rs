@@ -56,6 +56,7 @@ struct TestServer {
     connection_count: Arc<AtomicUsize>,
     sftp_response_delay: Option<Duration>,
     sftp_directory_fixture: Option<SftpDirectoryFixture>,
+    sftp_readdir_calls: Arc<AtomicUsize>,
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +91,7 @@ impl server::Server for TestServer {
             monitor_execs: self.monitor_execs.clone(),
             sftp_response_delay: self.sftp_response_delay,
             sftp_directory_fixture: self.sftp_directory_fixture,
+            sftp_readdir_calls: self.sftp_readdir_calls.clone(),
             ..Default::default()
         }
     }
@@ -110,6 +112,7 @@ struct TestSession {
     monitor_execs: Arc<AtomicUsize>,
     sftp_response_delay: Option<Duration>,
     sftp_directory_fixture: Option<SftpDirectoryFixture>,
+    sftp_readdir_calls: Arc<AtomicUsize>,
     remote_forward_bind_address: Option<String>,
     remote_forward_port: Option<u16>,
     remote_forward_cancel: Option<tokio::sync::watch::Sender<bool>>,
@@ -369,6 +372,7 @@ impl server::Handler for TestSession {
             self.sftp_fail_first_read.clone(),
             self.monitor_fixture,
             self.sftp_directory_fixture,
+            self.sftp_readdir_calls.clone(),
         );
         if let Some(delay) = self.sftp_response_delay.filter(|delay| !delay.is_zero()) {
             russh_sftp::server::run(BatchedResponseDelay::new(sftp_stream, delay), sftp_probe)
@@ -450,6 +454,7 @@ struct SftpProbe {
     root_entry_count: usize,
     root_entries_per_response: usize,
     root_eof_delay: Option<Duration>,
+    readdir_calls: Arc<AtomicUsize>,
     files: HashMap<String, Vec<u8>>,
     directories: HashSet<String>,
     fail_first_read: Arc<AtomicBool>,
@@ -462,6 +467,7 @@ impl Default for SftpProbe {
             root_entry_count: 2,
             root_entries_per_response: 2,
             root_eof_delay: None,
+            readdir_calls: Arc::new(AtomicUsize::new(0)),
             files: HashMap::from([
                 ("/authorized/file.txt".to_owned(), b"authorized".to_vec()),
                 (
@@ -494,9 +500,11 @@ impl SftpProbe {
         fail_first_read: Arc<AtomicBool>,
         monitor_fixture: bool,
         directory_fixture: Option<SftpDirectoryFixture>,
+        readdir_calls: Arc<AtomicUsize>,
     ) -> Self {
         let mut probe = Self {
             fail_first_read,
+            readdir_calls,
             ..Self::default()
         };
         if let Some(fixture) = directory_fixture {
@@ -654,6 +662,7 @@ impl russh_sftp::server::Handler for SftpProbe {
     }
 
     async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
+        self.readdir_calls.fetch_add(1, Ordering::SeqCst);
         if handle == "/" && self.root_position < self.root_entry_count {
             let start = self.root_position;
             let end = start
@@ -1159,6 +1168,75 @@ async fn terminal_directory_page_returns_before_slow_end_of_directory_probe() ->
             .map_err(|error| anyhow::anyhow!("check the next file-table page: {error:?}"))?;
         anyhow::ensure!(next_page.entries.is_empty());
         anyhow::ensure!(!next_page.truncated);
+        control.close().await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    task.abort();
+    let _ = task.await;
+    result
+}
+
+#[tokio::test]
+async fn terminal_directory_pages_reuse_cursor_without_rescanning_previous_entries()
+-> anyhow::Result<()> {
+    let readdir_calls = Arc::new(AtomicUsize::new(0));
+    let (address, fingerprint, task) = spawn_loopback_ssh_server_with(TestServer {
+        sftp_response_delay: Some(Duration::from_millis(5)),
+        sftp_directory_fixture: Some(SftpDirectoryFixture {
+            entry_count: 40,
+            entries_per_response: 20,
+            eof_delay: None,
+        }),
+        sftp_readdir_calls: readdir_calls.clone(),
+        ..Default::default()
+    })
+    .await?;
+    let result = async {
+        let (control, _output) = open_terminal(TerminalOpenRequest {
+            hostname: "127.0.0.1",
+            port: address.port(),
+            username: "phase0",
+            authentication: Authentication::Password("phase0-test".to_owned()),
+            confirmed_pins: HashMap::from([("127.0.0.1".to_owned(), fingerprint)]),
+            timeout_duration: Duration::from_secs(5),
+            columns: 100,
+            rows: 32,
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("open a pinned terminal session: {error:?}"))?;
+
+        let first_page = control
+            .list_remote_directory_page("/", 0, 100, Duration::from_secs(5))
+            .await
+            .map_err(|error| anyhow::anyhow!("list the first directory page: {error:?}"))?;
+        anyhow::ensure!(first_page.entries.len() == 20);
+        anyhow::ensure!(first_page.truncated);
+        anyhow::ensure!(readdir_calls.load(Ordering::SeqCst) == 1);
+
+        let second_page = control
+            .list_remote_directory_page(&first_page.canonical_path, 20, 100, Duration::from_secs(5))
+            .await
+            .map_err(|error| anyhow::anyhow!("list the second directory page: {error:?}"))?;
+        anyhow::ensure!(second_page.entries.len() == 20);
+        anyhow::ensure!(second_page.truncated);
+        anyhow::ensure!(
+            readdir_calls.load(Ordering::SeqCst) == 2,
+            "the second page reopened SFTP and rescanned the first page"
+        );
+
+        let final_page = control
+            .list_remote_directory_page(
+                &second_page.canonical_path,
+                40,
+                100,
+                Duration::from_secs(5),
+            )
+            .await
+            .map_err(|error| anyhow::anyhow!("check the final directory page: {error:?}"))?;
+        anyhow::ensure!(final_page.entries.is_empty());
+        anyhow::ensure!(!final_page.truncated);
+        anyhow::ensure!(readdir_calls.load(Ordering::SeqCst) == 3);
         control.close().await?;
         Ok::<(), anyhow::Error>(())
     }

@@ -324,8 +324,8 @@ impl TerminalControl {
             entries,
             truncated,
         };
-        if truncated && !cursor.pending.is_empty() {
-            // 仅在当前批次仍有缓存项时保留通道，其他后续页按偏移重新读取
+        if truncated {
+            // 保留仍可续读的目录句柄，避免下一页重新扫描已返回的条目
             cursor.last_used = Instant::now();
             let mut cursors = self.directory_cursors.lock().await;
             prune_remote_directory_cursors(&mut cursors);
