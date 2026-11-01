@@ -68,9 +68,12 @@ impl Phase0Server {
     ) -> Result<String, ErrorData> {
         let enabled = self
             .store
-            .mcp_host_enabled(&host_id)
+            .list_mcp_host_policies()
             .await
-            .map_err(|_| ErrorData::internal_error("host policy is unavailable", None))?;
+            .map_err(|_| ErrorData::internal_error("host policy is unavailable", None))?
+            .into_iter()
+            .find(|policy| policy.id == host_id)
+            .is_some_and(|policy| policy.enabled);
         Ok(if enabled { "enabled" } else { "disabled" }.to_owned())
     }
 }
