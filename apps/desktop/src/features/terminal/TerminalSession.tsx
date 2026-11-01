@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
 import { MAX_AUTO_RECONNECT_ATTEMPTS, ReconnectScheduler } from "./reconnectPolicy";
 import { deferTerminalStart } from "./terminalStartLifecycle";
+import { insertTerminalText } from "./terminalTextInsertion";
 import { useLocaleText } from "../../lib/localization";
 
 type TerminalStartResult =
@@ -284,7 +285,8 @@ export function TerminalSession({
     const request = insertTextRequest;
     if (!active || !request || request.clientKey !== clientKey || lastInsertTextRequestRef.current === request.requestId) return;
     lastInsertTextRequestRef.current = request.requestId;
-    if (sessionIdRef.current) terminalRef.current?.paste(request.text);
+    const terminal = terminalRef.current;
+    if (sessionIdRef.current && terminal) insertTerminalText(terminal, request.text);
   }, [active, clientKey, insertTextRequest]);
 
   useEffect(() => {
