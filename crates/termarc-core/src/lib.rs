@@ -1062,6 +1062,12 @@ enum ManagedForwardControl {
     Ssh(termarc_ssh::LocalForwardControl),
     #[cfg(test)]
     Test(Arc<std::sync::atomic::AtomicBool>),
+    #[cfg(test)]
+    TestBlocking {
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+        stop_started: tokio::sync::oneshot::Sender<()>,
+        resume: tokio::sync::oneshot::Receiver<()>,
+    },
 }
 
 impl ManagedForwardControl {
@@ -1070,6 +1076,10 @@ impl ManagedForwardControl {
             Self::Ssh(control) => control.is_running(),
             #[cfg(test)]
             Self::Test(stopped) => !stopped.load(std::sync::atomic::Ordering::Acquire),
+            #[cfg(test)]
+            Self::TestBlocking { stopped, .. } => {
+                !stopped.load(std::sync::atomic::Ordering::Acquire)
+            }
         }
     }
 
@@ -1078,6 +1088,17 @@ impl ManagedForwardControl {
             Self::Ssh(control) => control.stop().await,
             #[cfg(test)]
             Self::Test(stopped) => {
+                stopped.store(true, std::sync::atomic::Ordering::Release);
+                Ok(())
+            }
+            #[cfg(test)]
+            Self::TestBlocking {
+                stopped,
+                stop_started,
+                resume,
+            } => {
+                let _ = stop_started.send(());
+                let _ = resume.await;
                 stopped.store(true, std::sync::atomic::Ordering::Release);
                 Ok(())
             }
@@ -1937,6 +1958,7 @@ impl AppCore {
 
     /// 停止指定的 SSH 端口转发并释放其监听端口
     pub async fn stop_port_forward(&self, forward_id: &str) -> Result<bool> {
+        let _forward_lifecycle = self.forward_lifecycle.lock().await;
         let Some(forward) = self
             .port_forwards
             .lock()
@@ -6066,15 +6088,16 @@ fn group_from_storage(stored: StoredGroup) -> ConnectionGroup {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppCore, ForwardRegistrationPause, ManagedForwardControl, PortForwardRegistration,
-        format_forward_endpoint, mcp_approval_request_digest, mcp_delete_request_digest,
-        mcp_remote_path_is_strictly_within, mcp_remote_path_is_within,
-        validate_forward_target_host, validate_monitor_preferences, validate_remote_bind_address,
+        AppCore, ForwardRegistrationPause, ManagedForwardControl, ManagedPortForward,
+        PortForwardInfo, PortForwardRegistration, format_forward_endpoint,
+        mcp_approval_request_digest, mcp_delete_request_digest, mcp_remote_path_is_strictly_within,
+        mcp_remote_path_is_within, validate_forward_target_host, validate_monitor_preferences,
+        validate_remote_bind_address,
     };
     use crate::domain::{
         AuthKind, ConnectionDraft, ConnectionPreferences, McpAccessSettings, McpCommandExecution,
         McpDeletePathResult, McpHostDetails, McpHostPermission, MonitorPreferences,
-        PortForwardMode, ServerDiskMetrics, ServerMetrics, ServerMetricsResult,
+        PortForwardMode, PortForwardStatus, ServerDiskMetrics, ServerMetrics, ServerMetricsResult,
         ServerSystemInfoResult,
     };
     use std::{
@@ -6472,6 +6495,95 @@ mod tests {
                 .is_empty()
         );
         assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn deleting_connection_waits_for_manual_forward_stop_to_finish() {
+        let database = TestDatabase::new();
+        let store = Store::open_writable(&database.path)
+            .await
+            .expect("open the test database");
+        store.migrate().await.expect("migrate the test database");
+        let connection_id = "forward-stop-race-host";
+        store
+            .create_connection(&ConnectionStorageInput {
+                id: connection_id,
+                group_id: None,
+                name: "Forward stop race host",
+                hostname: "127.0.0.1",
+                port: 22,
+                username: "test",
+                auth_kind: "password",
+                connect_timeout_secs: 1,
+                auto_reconnect: false,
+                jump_host_id: None,
+                credential_ref: "test-only-missing-credential",
+                host_key_pin: None,
+            })
+            .await
+            .expect("create the test connection");
+        let core = AppCore::new(store);
+        let forward_id = "forward-stop-race-id";
+        let (stop_started_sender, stop_started_receiver) = tokio::sync::oneshot::channel();
+        let (resume_sender, resume_receiver) = tokio::sync::oneshot::channel();
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        core.port_forwards
+            .lock()
+            .expect("lock active forwards")
+            .insert(
+                forward_id.to_owned(),
+                ManagedPortForward {
+                    control: ManagedForwardControl::TestBlocking {
+                        stopped: stopped.clone(),
+                        stop_started: stop_started_sender,
+                        resume: resume_receiver,
+                    },
+                    info: PortForwardInfo {
+                        id: forward_id.to_owned(),
+                        connection_id: connection_id.to_owned(),
+                        connection_name: "Forward stop race host".to_owned(),
+                        listen_address: "127.0.0.1:40000".to_owned(),
+                        mode: PortForwardMode::Local,
+                        target_address: Some("127.0.0.1:80".to_owned()),
+                        status: PortForwardStatus::Running,
+                    },
+                },
+            );
+
+        let stopping_core = core.clone();
+        let stopping =
+            tokio::spawn(async move { stopping_core.stop_port_forward(forward_id).await });
+        stop_started_receiver
+            .await
+            .expect("manual stop reaches the blocking control");
+
+        let deletion_core = core.clone();
+        let mut deletion =
+            tokio::spawn(async move { deletion_core.delete_connection(connection_id).await });
+        let deleted_before_stop_completed =
+            tokio::time::timeout(Duration::from_millis(100), &mut deletion)
+                .await
+                .is_ok();
+        let _ = resume_sender.send(());
+
+        assert!(
+            !deleted_before_stop_completed,
+            "connection deletion must wait for a removed forward to finish stopping"
+        );
+        stopping
+            .await
+            .expect("stop the manually selected forward")
+            .expect("complete manual forward stop");
+        deletion
+            .await
+            .expect("delete the test connection")
+            .expect("complete connection deletion");
+        assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
+        assert!(
+            core.list_port_forwards()
+                .expect("list active forwards")
+                .is_empty()
+        );
     }
 
     #[tokio::test]
