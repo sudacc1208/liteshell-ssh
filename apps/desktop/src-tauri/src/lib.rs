@@ -1,6 +1,3 @@
-// Windows 发布构建不显示额外控制台窗口
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 use serde::Serialize;
 use std::{
     fmt::Display,
@@ -544,7 +541,7 @@ async fn save_workspace_layout_preferences(
     core: State<'_, AppCore>,
     preferences: WorkspaceLayoutPreferences,
 ) -> Result<WorkspaceLayoutPreferences, String> {
-    logged_command_result(
+    command_result(
         "save_workspace_layout_preferences",
         core.save_workspace_layout_preferences(preferences).await,
     )

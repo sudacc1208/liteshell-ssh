@@ -80,6 +80,7 @@ impl RuntimeLogIssue {
 /// 持有日志目录与后台写入器，保证桌面进程运行期间日志持续落盘
 pub struct RuntimeLogState {
     log_dir: PathBuf,
+    instance_prefix: Option<String>,
     _worker_guard: Option<Mutex<WorkerGuard>>,
     _instance_lock: Option<File>,
     initialization_issue: Option<RuntimeLogIssue>,
@@ -88,19 +89,24 @@ pub struct RuntimeLogState {
 impl RuntimeLogState {
     /// 初始化仅接收 LiteShell 自身事件的按日分段日志
     pub fn initialize(log_dir: PathBuf) -> Self {
-        let (worker_guard, instance_lock, initialization_issue) = match initialize_writer(&log_dir)
-        {
-            Ok((worker_guard, instance_lock)) => {
-                (Some(Mutex::new(worker_guard)), Some(instance_lock), None)
-            }
-            Err(error) => (
-                None,
-                None,
-                Some(RuntimeLogIssue::from_initialization(&error)),
-            ),
-        };
+        let (worker_guard, instance_lock, instance_prefix, initialization_issue) =
+            match initialize_writer(&log_dir) {
+                Ok((worker_guard, instance_lock, instance_prefix)) => (
+                    Some(Mutex::new(worker_guard)),
+                    Some(instance_lock),
+                    Some(instance_prefix),
+                    None,
+                ),
+                Err(error) => (
+                    None,
+                    None,
+                    None,
+                    Some(RuntimeLogIssue::from_initialization(&error)),
+                ),
+            };
         Self {
             log_dir,
+            instance_prefix,
             _worker_guard: worker_guard,
             _instance_lock: instance_lock,
             initialization_issue,
@@ -111,13 +117,14 @@ impl RuntimeLogState {
     pub fn unavailable() -> Self {
         Self {
             log_dir: PathBuf::new(),
+            instance_prefix: None,
             _worker_guard: None,
             _instance_lock: None,
             initialization_issue: Some(RuntimeLogIssue::PathUnavailable),
         }
     }
 
-    /// 读取最近 500 条经过字段筛选的桌面日志
+    /// 读取当前运行实例最近 500 条经过字段筛选的桌面日志
     pub fn list_recent(&self) -> Result<Vec<RuntimeLogEntry>, RuntimeLogIssue> {
         if self._worker_guard.is_none() {
             return Err(self
@@ -125,6 +132,11 @@ impl RuntimeLogState {
                 .unwrap_or(RuntimeLogIssue::RecorderUnavailable));
         }
 
+        let instance_prefix = self
+            .instance_prefix
+            .as_deref()
+            .ok_or(RuntimeLogIssue::RecorderUnavailable)?;
+        let log_prefix = format!("{instance_prefix}.");
         let directory =
             fs::read_dir(&self.log_dir).map_err(|error| RuntimeLogIssue::from_io(&error))?;
         let mut paths = Vec::new();
@@ -135,8 +147,7 @@ impl RuntimeLogState {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| {
-                    name.starts_with(&format!("{LOG_FILE_PREFIX}."))
-                        && name.ends_with(&format!(".{LOG_FILE_SUFFIX}"))
+                    name.starts_with(&log_prefix) && name.ends_with(&format!(".{LOG_FILE_SUFFIX}"))
                 });
             if is_log
                 && entry
@@ -182,7 +193,7 @@ impl RuntimeLogState {
     }
 }
 
-fn initialize_writer(log_dir: &Path) -> io::Result<(WorkerGuard, File)> {
+fn initialize_writer(log_dir: &Path) -> io::Result<(WorkerGuard, File, String)> {
     fs::create_dir_all(log_dir)?;
 
     let instance_prefix = create_instance_prefix();
@@ -198,7 +209,7 @@ fn initialize_writer(log_dir: &Path) -> io::Result<(WorkerGuard, File)> {
     }
 
     cleanup_expired_instance_logs(log_dir, &instance_prefix)?;
-    let appender = SizeLimitedDailyAppender::new(log_dir, instance_prefix)?;
+    let appender = SizeLimitedDailyAppender::new(log_dir, instance_prefix.clone())?;
     let (writer, worker_guard) = tracing_appender::non_blocking(appender);
     let layer = tracing_subscriber::fmt::layer()
         .json()
@@ -215,7 +226,7 @@ fn initialize_writer(log_dir: &Path) -> io::Result<(WorkerGuard, File)> {
         return Err(io::Error::other(error));
     }
 
-    Ok((worker_guard, instance_lock))
+    Ok((worker_guard, instance_lock, instance_prefix))
 }
 
 fn create_instance_prefix() -> String {
