@@ -790,6 +790,9 @@ pub enum SftpMutation {
     Delete {
         path: String,
     },
+    DeleteRecursive {
+        path: String,
+    },
     DeleteWithinRoots {
         path: String,
         allowed_roots: Vec<String>,
@@ -2597,6 +2600,14 @@ async fn apply_sftp_mutation(
             delete_remote_entry(sftp, &target).await?;
             Ok(SftpMutationOutcome::Completed)
         }
+        SftpMutation::DeleteRecursive { path } => {
+            let (parent, name) = canonical_remote_target(sftp, &path).await?;
+            let target = join_remote_path(&parent, &name);
+            delete_remote_entry_recursively(sftp, &target)
+                .await
+                .context("递归删除远程项目失败；服务器可能已删除部分内容")?;
+            Ok(SftpMutationOutcome::Completed)
+        }
         SftpMutation::DeleteWithinRoots {
             path,
             allowed_roots,
@@ -2716,6 +2727,56 @@ async fn delete_remote_entry(sftp: &SftpSession, target: &str) -> Result<()> {
             .await
             .context("无法删除远程文件或符号链接")?,
         SftpFileType::Other => bail!("不支持删除远程特殊文件"),
+    }
+    Ok(())
+}
+
+async fn delete_remote_entry_recursively(sftp: &SftpSession, target: &str) -> Result<()> {
+    let Some(metadata) = remote_entry_metadata(sftp, target).await? else {
+        bail!("远程删除目标不存在：{target}");
+    };
+    match metadata.file_type() {
+        SftpFileType::File | SftpFileType::Symlink => {
+            return sftp
+                .remove_file(target)
+                .await
+                .context("无法删除远程文件或符号链接");
+        }
+        SftpFileType::Other => bail!("不支持删除远程特殊文件"),
+        SftpFileType::Dir => {}
+    }
+
+    let mut pending_directories = vec![target.to_owned()];
+    let mut directories_to_remove = Vec::new();
+    while let Some(directory) = pending_directories.pop() {
+        let entries = sftp
+            .read_dir(directory.clone())
+            .await
+            .context("无法读取远程文件夹内容")?;
+        for entry in entries {
+            let name = entry.file_name();
+            validate_remote_entry_name(&name).map_err(anyhow::Error::msg)?;
+            if name.contains('\\') {
+                bail!("服务器返回了无法安全处理的远程文件名");
+            }
+            let child_path = join_remote_path(&directory, &name);
+            match entry.file_type() {
+                SftpFileType::Dir => pending_directories.push(child_path),
+                SftpFileType::File | SftpFileType::Symlink => {
+                    sftp.remove_file(&child_path)
+                        .await
+                        .context("无法删除远程文件或符号链接")?
+                }
+                SftpFileType::Other => bail!("目录中包含不支持删除的远程特殊文件"),
+            }
+        }
+        directories_to_remove.push(directory);
+    }
+
+    for directory in directories_to_remove.into_iter().rev() {
+        sftp.remove_dir(&directory)
+            .await
+            .context("无法删除远程文件夹；其中可能仍有无法删除的内容")?;
     }
     Ok(())
 }
@@ -6382,7 +6443,7 @@ mod tests {
 
         let result = commit_local_file(&temporary, &target, None, false).await;
 
-        assert!(matches!(result, Ok(())));
+        assert!(matches!(result, Ok(())), "commit failed: {result:?}");
         assert_eq!(
             std::fs::read(&target).expect("read committed download"),
             b"downloaded content"

@@ -10,24 +10,26 @@ type Props = {
   hostId: string;
   sessionId: string;
   currentPath: string;
+  connectionContextVersion: number;
   reloadKey: number;
   onOpenPath: (path: string) => void;
   onHostKeyRequired: (result: SftpHostKeyEvent) => void;
 };
 
-export function RemoteDirectoryTree({ hostId, sessionId, currentPath, reloadKey, onOpenPath, onHostKeyRequired }: Props) {
+export function RemoteDirectoryTree({ hostId, sessionId, currentPath, connectionContextVersion, reloadKey, onOpenPath, onHostKeyRequired }: Props) {
   const t = useLocaleText();
   return (
     <aside className="remote-directory-tree" aria-label={t("远程目录树")}>
       <div className="remote-directory-tree-heading">{t("目录")}</div>
       <div className="remote-directory-tree-scroll">
         <DirectoryBranch
-          key={JSON.stringify([hostId, sessionId])}
+          key={JSON.stringify([hostId, sessionId, connectionContextVersion])}
           hostId={hostId}
           sessionId={sessionId}
           path="/"
           name="/"
           currentPath={currentPath}
+          connectionContextVersion={connectionContextVersion}
           reloadKey={reloadKey}
           initiallyExpanded
           onOpenPath={onOpenPath}
@@ -38,7 +40,7 @@ export function RemoteDirectoryTree({ hostId, sessionId, currentPath, reloadKey,
   );
 }
 
-function DirectoryBranch({ hostId, sessionId, path, name, currentPath, reloadKey, initiallyExpanded = false, onOpenPath, onHostKeyRequired }: Props & { path: string; name: string; initiallyExpanded?: boolean }) {
+function DirectoryBranch({ hostId, sessionId, path, name, currentPath, connectionContextVersion, reloadKey, initiallyExpanded = false, onOpenPath, onHostKeyRequired }: Props & { path: string; name: string; initiallyExpanded?: boolean }) {
   const t = useLocaleText();
   const [expanded, setExpanded] = useState(initiallyExpanded);
   const [collapsedForPath, setCollapsedForPath] = useState<string | null>(null);
@@ -191,7 +193,6 @@ function DirectoryBranch({ hostId, sessionId, path, name, currentPath, reloadKey
           type="button"
           className="remote-directory-tree-label"
           aria-current={currentPath === path ? "location" : undefined}
-          data-tooltip={path}
           onClick={() => onOpenPath(path)}
         >
           <FileEntryIcon name={name} kind="directory" />
@@ -215,6 +216,7 @@ function DirectoryBranch({ hostId, sessionId, path, name, currentPath, reloadKey
               path={entry.path}
               name={entry.name}
               currentPath={currentPath}
+              connectionContextVersion={connectionContextVersion}
               reloadKey={reloadKey}
               onOpenPath={onOpenPath}
               onHostKeyRequired={onHostKeyRequired}

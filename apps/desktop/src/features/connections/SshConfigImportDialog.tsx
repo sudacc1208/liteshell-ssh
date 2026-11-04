@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
-import { FileInput, Search, Server, X } from "lucide-react";
+import { FileInput, LoaderCircle, Search, Server, X } from "lucide-react";
 import { useLocaleText } from "../../lib/localization";
 import { parseOpenSshConfig, type OpenSshConfigHost, type OpenSshConfigParseResult } from "./openSshConfig";
 
@@ -88,12 +88,12 @@ export function SshConfigImportDialog({ open, connections, importedAliases, impo
     && connection.jumpHostId === null) ?? null;
 
   return <dialog ref={dialogRef} className="connection-dialog ssh-config-import-dialog" aria-labelledby="ssh-config-import-title" onClose={() => { if (open) onOpenChange(false); }} onClick={(event) => { if (event.target === event.currentTarget) onOpenChange(false); }}>
-    <div className="dialog-heading"><h2 id="ssh-config-import-title">{t("导入 OpenSSH 配置")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} data-tooltip={t("关闭")} onClick={() => onOpenChange(false)}><X size={17} /></button></div>
+    <div className="dialog-heading"><h2 id="ssh-config-import-title">{t("导入 OpenSSH 配置")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={() => onOpenChange(false)}><X size={17} /></button></div>
     <p className="ssh-config-import-note">{t("导入 Host、HostName、User、Port 和 IdentityFile；密码、私钥内容和主机指纹不会导入。IdentityFile 仅用于预选私钥认证。")}</p>
     <div className="ssh-config-import-toolbar">
       <input ref={fileInputRef} className="ssh-config-import-file-input" type="file" aria-label={t("选择 OpenSSH 配置文件")} onChange={(event) => void readConfigFile(event)} />
-      <button type="button" className="secondary-button" disabled={reading} onClick={() => fileInputRef.current?.click()}><FileInput size={15} aria-hidden="true" />{reading ? t("正在读取…") : t("选择配置文件")}</button>
-      {fileName && <span className="ssh-config-import-filename" data-tooltip={fileName}>{fileName}</span>}
+      <button type="button" className="secondary-button" disabled={reading} onClick={() => fileInputRef.current?.click()}>{reading ? <LoaderCircle className="loading-icon-bounce" size={15} aria-hidden="true" /> : <FileInput size={15} aria-hidden="true" />}{reading ? t("正在读取…") : t("选择配置文件")}</button>
+      {fileName && <span className="ssh-config-import-filename">{fileName}</span>}
     </div>
     {parseResult && parseResult.hosts.length > 10 && <label className="ssh-config-import-search"><Search size={15} aria-hidden="true" /><input aria-label={t("搜索导入条目")} placeholder={t("搜索名称或主机地址")} value={search} onChange={(event) => setSearch(event.target.value)} /></label>}
     {parseResult && <div className="ssh-config-import-notices">

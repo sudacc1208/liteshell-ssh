@@ -82,6 +82,7 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
   const validCurrentDraft = (mode === "remote" ? validRemoteTarget : validLocalPort && validRemoteTarget)
     && isPortForwardDraft(buildCurrentDraft())
     && Boolean(host && isSafeForwardText(host.name, 200));
+  const visibleSavedRules = host ? savedRules.filter((rule) => rule.request.connectionId === host.id) : [];
   const saveCurrentRule = () => {
     const request = buildCurrentDraft();
     if (!host || !request || !isTauri || starting || !validCurrentDraft) return;
@@ -183,7 +184,7 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
           </>}
           <div className="forwarding-form-actions">
             <button className="primary-button forwarding-start-button" type="submit" disabled={!isTauri || !host || starting || (mode !== "remote" && !validLocalPort) || !validRemoteTarget}>
-              {starting ? <LoaderCircle className="transfer-spinner" size={15} /> : <Play size={14} />}
+              {starting ? <LoaderCircle className="loading-icon-bounce" size={15} /> : <Play size={14} />}
               {starting ? t("正在连接…") : t("启动转发")}
             </button>
             <button className="secondary-button forwarding-save-rule-button" type="button" disabled={!isTauri || !host || starting || !validCurrentDraft} onClick={saveCurrentRule}>{t("保存常用规则")}</button>
@@ -204,10 +205,10 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
         {savedRuleFeedback && <p className="forwarding-success" role="status">{t(savedRuleFeedback)}</p>}
       </section>
 
-      {savedRules.length > 0 && <section className="forwarding-list-section" aria-label={t("常用转发规则")}>
-        <div className="forwarding-list-heading"><h2>{t("常用转发规则")}</h2><span>{savedRules.length} {t("条")}</span></div>
+      {visibleSavedRules.length > 0 && <section className="forwarding-list-section" aria-label={t("常用转发规则")}>
+        <div className="forwarding-list-heading"><h2>{t("常用转发规则")}</h2><span>{visibleSavedRules.length} {t("条")}</span></div>
         <div className="forwarding-list forwarding-saved-rules-list">
-          {savedRules.map((rule) => {
+          {visibleSavedRules.map((rule) => {
             const [source, target] = formatSavedForwardRoute(rule.request, t);
             return (
               <article className="forwarding-row forwarding-saved-row" key={rule.id}>
@@ -243,7 +244,7 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
                 </div>
                 <span className="forwarding-mode-label">{forward.mode === "dynamic_socks" ? t("动态 SOCKS5") : forward.mode === "remote" ? t("远程端口") : t("本地端口")}</span>
                 <span className={forward.status === "running" ? "forwarding-status-label active" : "forwarding-status-label"}>{forward.status === "running" ? t("运行中") : t("已停止")}</span>
-                <button className="icon-button forwarding-stop-button" type="button" aria-label={forward.status === "running" ? t("停止转发") : t("移除记录")} data-tooltip={forward.status === "running" ? t("停止转发") : t("移除记录")} onClick={() => onStop(forward.id)}>
+                <button className="icon-button forwarding-stop-button" type="button" aria-label={forward.status === "running" ? t("停止转发") : t("移除记录")} data-tooltip={forward.status === "running" ? t("停止转发") : undefined} onClick={() => onStop(forward.id)}>
                   {forward.status === "running" ? <Square size={14} /> : <span>{t("移除")}</span>}
                 </button>
               </article>

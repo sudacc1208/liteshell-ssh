@@ -17,7 +17,7 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
 
   return (
     <div className="transfer-queue-pane">
-      <div className="transfer-queue-heading"><strong>{t("文件传输")}</strong><div className="transfer-queue-heading-actions"><span>{items.length} {t("项")}</span>{cancellableItems.length > 0 && <button type="button" className="danger-button transfer-clear-button transfer-cancel-all-button" data-tooltip={t("取消所有未完成传输")} onClick={() => cancellableItems.forEach((item) => onCancel(item.id))}>{t("取消未完成")}</button>}{hasFinishedItems && <button type="button" className="secondary-button transfer-clear-button" onClick={onClearFinished}>{t("清除已结束")}</button>}</div></div>
+      <div className="transfer-queue-heading"><strong>{t("文件传输")}</strong><div className="transfer-queue-heading-actions"><span>{items.length} {t("项")}</span>{cancellableItems.length > 0 && <button type="button" className="danger-button transfer-clear-button transfer-cancel-all-button" onClick={() => cancellableItems.forEach((item) => onCancel(item.id))}>{t("取消未完成")}</button>}{hasFinishedItems && <button type="button" className="secondary-button transfer-clear-button" onClick={onClearFinished}>{t("清除已结束")}</button>}</div></div>
       <div className="transfer-queue-list">
         {items.slice().reverse().map((item) => {
           const progress = item.totalBytes && item.totalBytes > 0
@@ -41,7 +41,7 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
                 {item.direction === "upload" ? <Upload className="transfer-direction-icon upload" size={17} /> : item.direction === "download" ? <Download className="transfer-direction-icon download" size={17} /> : <Copy className="transfer-direction-icon remote-copy" size={17} />}
                 <div className="transfer-queue-copy"><strong>{item.fileName}</strong><span>{item.hostName} · {item.direction === "upload" ? t("上传到服务器") : item.direction === "download" ? t("下载到本机") : t("远程复制")}</span></div>
                 <span className={`transfer-queue-status ${item.status}`}>
-                  {item.status === "running" ? <LoaderCircle size={15} className="transfer-spinner" />
+                  {item.status === "running" ? <LoaderCircle size={15} className="loading-icon-bounce" />
                     : item.status === "completed" ? <CircleCheck size={15} />
                       : item.status === "failed" || item.status === "cancelled" ? <CircleX size={15} /> : null}
                   {t(statusLabel)}

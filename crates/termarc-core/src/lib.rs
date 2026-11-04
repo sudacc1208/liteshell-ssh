@@ -347,6 +347,7 @@ pub mod domain {
     pub struct RemoteFileTransferRequest {
         pub transfer_id: String,
         pub connection_id: String,
+        pub session_id: String,
         pub direction: FileTransferDirection,
         pub local_path: Option<String>,
         pub source_remote_path: Option<String>,
@@ -525,6 +526,10 @@ pub mod domain {
         #[serde(default = "default_terminal_font_family")]
         pub font_family: TerminalFontFamily,
         pub theme: TerminalTheme,
+        #[serde(default = "default_terminal_cursor_style")]
+        pub cursor_style: TerminalCursorStyle,
+        #[serde(default)]
+        pub cursor_blink: bool,
         #[serde(default = "default_terminal_scrollback_lines")]
         pub scrollback_lines: u32,
     }
@@ -562,6 +567,10 @@ pub mod domain {
         TerminalFontFamily::CascadiaMono
     }
 
+    fn default_terminal_cursor_style() -> TerminalCursorStyle {
+        TerminalCursorStyle::Block
+    }
+
     fn default_terminal_scrollback_lines() -> u32 {
         10_000
     }
@@ -581,6 +590,15 @@ pub mod domain {
     pub enum TerminalTheme {
         Light,
         Dark,
+    }
+
+    /// 终端光标形状
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TerminalCursorStyle {
+        Block,
+        Underline,
+        Bar,
     }
 
     /// 工作区面板排列与尺寸偏好
@@ -852,6 +870,8 @@ pub mod domain {
                 font_size: 14,
                 font_family: TerminalFontFamily::CascadiaMono,
                 theme: TerminalTheme::Light,
+                cursor_style: TerminalCursorStyle::Block,
+                cursor_blink: false,
                 scrollback_lines: 10_000,
             }
         }
@@ -1126,25 +1146,57 @@ struct ForwardRegistrationPause {
     resume: tokio::sync::oneshot::Receiver<()>,
 }
 
-#[derive(Clone)]
-struct TerminalSessionBinding {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConnectionProfileBinding {
     connection_id: String,
     hostname: String,
     port: u16,
     username: String,
+    auth_kind: String,
+    credential_ref: Option<String>,
     connect_timeout_secs: u16,
+    jump_host_id: Option<String>,
+}
+
+impl From<&StoredConnection> for ConnectionProfileBinding {
+    fn from(connection: &StoredConnection) -> Self {
+        Self {
+            connection_id: connection.id.clone(),
+            hostname: connection.hostname.clone(),
+            port: connection.port,
+            username: connection.username.clone(),
+            auth_kind: connection.auth_kind.clone(),
+            credential_ref: connection.credential_ref.clone(),
+            connect_timeout_secs: connection.connect_timeout_secs,
+            jump_host_id: connection.jump_host_id.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct TerminalSessionBinding {
+    connection: ConnectionProfileBinding,
+    jump_chain: Vec<ConnectionProfileBinding>,
     confirmed_pins: HashMap<String, String>,
 }
 
 impl TerminalSessionBinding {
     fn matches(&self, connection: &StoredConnection, pins: &HashMap<String, String>) -> bool {
-        self.connection_id == connection.id
-            && self.hostname == connection.hostname
-            && self.port == connection.port
-            && self.username == connection.username
-            && self.connect_timeout_secs == connection.connect_timeout_secs
+        self.connection == ConnectionProfileBinding::from(connection)
             && self.confirmed_pins.eq(pins)
     }
+
+    /// 比较 SSH 连接与跳板路由，主机密钥指纹由传输握手单独校验
+    fn matches_transfer_context(&self, current: &Self) -> bool {
+        self.connection == current.connection && self.jump_chain == current.jump_chain
+    }
+}
+
+fn file_transfer_session_is_current(
+    session_binding: Option<&TerminalSessionBinding>,
+    current_binding: &TerminalSessionBinding,
+) -> bool {
+    session_binding.is_some_and(|binding| binding.matches_transfer_context(current_binding))
 }
 
 struct ManagedTerminalSession {
@@ -1355,7 +1407,6 @@ impl AppCore {
         if existing.auth_kind != draft.auth_kind.as_storage_value() && secret.is_none() {
             bail!("更改认证方式时必须重新填写凭据");
         }
-
         if secret.is_none() && existing.auth_kind == draft.auth_kind.as_storage_value() {
             let credential_ref = existing
                 .credential_ref
@@ -1368,6 +1419,7 @@ impl AppCore {
                 bail!("此连接没有可用凭据，请重新输入凭据");
             }
         }
+
         let new_credential_ref = if let Some(secret) = secret {
             let reference = format!("termarc-{}", Uuid::new_v4());
             store_credentials(
@@ -2007,15 +2059,8 @@ impl AppCore {
         columns: u32,
         rows: u32,
     ) -> Result<TerminalStartResult> {
-        let (connection, authentication, pins) = ssh_context(&self.store, id).await?;
-        let binding = TerminalSessionBinding {
-            connection_id: connection.id.clone(),
-            hostname: connection.hostname.clone(),
-            port: connection.port,
-            username: connection.username.clone(),
-            connect_timeout_secs: connection.connect_timeout_secs,
-            confirmed_pins: pins.clone(),
-        };
+        let (connection, authentication, pins, binding) =
+            ssh_context_with_binding(&self.store, id).await?;
         match termarc_ssh::open_terminal(termarc_ssh::TerminalOpenRequest {
             hostname: &connection.hostname,
             port: connection.port,
@@ -5439,7 +5484,7 @@ impl AppCore {
                 destination_path: destination_path.context("远程移动目标路径不能为空")?,
                 overwrite,
             },
-            RemoteFileOperationKind::Delete => termarc_ssh::SftpMutation::Delete { path },
+            RemoteFileOperationKind::Delete => termarc_ssh::SftpMutation::DeleteRecursive { path },
         };
         let (connection, authentication, pins) = ssh_context(&self.store, &connection_id).await?;
         let timeout_duration = Duration::from_secs(u64::from(connection.connect_timeout_secs));
@@ -5548,17 +5593,6 @@ impl AppCore {
         if request.transfer_id.is_empty() || request.transfer_id.len() > 128 {
             bail!("文件传输标识无效");
         }
-        let transfer_control = SftpTransferControl::new();
-        {
-            let mut active = self
-                .file_transfers
-                .lock()
-                .map_err(|_| anyhow::anyhow!("文件传输状态不可用"))?;
-            if active.contains_key(&request.transfer_id) {
-                bail!("文件传输标识已在使用");
-            }
-            active.insert(request.transfer_id.clone(), transfer_control.clone());
-        }
         let (transfer_control, _guard) = {
             let _session_lifecycle = self.session_lifecycle.lock().await;
             let transfer_control = SftpTransferControl::new();
@@ -5584,8 +5618,23 @@ impl AppCore {
             };
             (transfer_control, guard)
         };
-        let (connection, authentication, pins) =
-            ssh_context(&self.store, &request.connection_id).await?;
+        let (connection, authentication, pins, current_binding) =
+            ssh_context_with_binding(&self.store, &request.connection_id).await?;
+        let session_matches = {
+            let sessions = self
+                .terminal_sessions
+                .lock()
+                .map_err(|_| anyhow::anyhow!("终端会话状态不可用"))?;
+            file_transfer_session_is_current(
+                sessions
+                    .get(&request.session_id)
+                    .map(|session| &session.binding),
+                &current_binding,
+            )
+        };
+        if !session_matches {
+            bail!("连接配置已发生变化或终端会话已断开，请重新连接后重试");
+        }
 
         let direction = match request.direction {
             FileTransferDirection::Upload => SftpTransferDirection::Upload,
@@ -5616,6 +5665,9 @@ impl AppCore {
                 None
             }
         };
+        if request.session_id.is_empty() || request.session_id.len() > 128 {
+            bail!("文件传输所属终端会话无效");
+        }
         let transfer_request = SftpTransferRequest {
             hostname: &connection.hostname,
             port: connection.port,
@@ -5771,19 +5823,51 @@ async fn ssh_context(
     store: &Store,
     id: &str,
 ) -> Result<(StoredConnection, Authentication, HashMap<String, String>)> {
+    let (connection, authentication, pins, _) = ssh_context_with_binding(store, id).await?;
+    Ok((connection, authentication, pins))
+}
+
+async fn ssh_context_with_binding(
+    store: &Store,
+    id: &str,
+) -> Result<(
+    StoredConnection,
+    Authentication,
+    HashMap<String, String>,
+    TerminalSessionBinding,
+)> {
     let connection = store
         .get_connection(id)
         .await?
         .with_context(|| format!("找不到连接 {id}"))?;
-    ssh_context_from_connection(store, connection).await
+    ssh_context_from_connection_with_binding(store, connection).await
 }
 
 async fn ssh_context_from_connection(
     store: &Store,
     connection: StoredConnection,
 ) -> Result<(StoredConnection, Authentication, HashMap<String, String>)> {
+    let (connection, authentication, pins, _) =
+        ssh_context_from_connection_with_binding(store, connection).await?;
+    Ok((connection, authentication, pins))
+}
+
+async fn ssh_context_from_connection_with_binding(
+    store: &Store,
+    connection: StoredConnection,
+) -> Result<(
+    StoredConnection,
+    Authentication,
+    HashMap<String, String>,
+    TerminalSessionBinding,
+)> {
     let authentication = load_connection_authentication(&connection)?;
-    let proxy_jumps = load_proxy_jump_chain(store, &connection).await?;
+    let (proxy_jumps, jump_chain) = load_proxy_jump_chain_context_from_id(
+        store,
+        &connection.id,
+        connection.jump_host_id.as_deref(),
+    )
+    .await?;
     let authentication = if proxy_jumps.is_empty() {
         authentication
     } else {
@@ -5792,13 +5876,18 @@ async fn ssh_context_from_connection(
             proxy_jumps,
         }
     };
-    let pins = store
+    let pins: HashMap<String, String> = store
         .list_host_key_pins(&connection.id)
         .await?
         .into_iter()
         .map(|pin| (pin.algorithm, pin.fingerprint_sha256))
         .collect();
-    Ok((connection, authentication, pins))
+    let binding = TerminalSessionBinding {
+        connection: ConnectionProfileBinding::from(&connection),
+        jump_chain,
+        confirmed_pins: pins.clone(),
+    };
+    Ok((connection, authentication, pins, binding))
 }
 
 async fn mcp_ssh_context_from_connection(
@@ -5840,22 +5929,28 @@ fn load_connection_authentication(connection: &StoredConnection) -> Result<Authe
     }
 }
 
-async fn load_proxy_jump_chain(
-    store: &Store,
-    target: &StoredConnection,
-) -> Result<Vec<ProxyJumpHop>> {
-    load_proxy_jump_chain_from_id(store, &target.id, target.jump_host_id.as_deref()).await
-}
-
 async fn load_proxy_jump_chain_from_id(
     store: &Store,
     target_id: &str,
     jump_host_id: Option<&str>,
 ) -> Result<Vec<ProxyJumpHop>> {
+    Ok(
+        load_proxy_jump_chain_context_from_id(store, target_id, jump_host_id)
+            .await?
+            .0,
+    )
+}
+
+async fn load_proxy_jump_chain_context_from_id(
+    store: &Store,
+    target_id: &str,
+    jump_host_id: Option<&str>,
+) -> Result<(Vec<ProxyJumpHop>, Vec<ConnectionProfileBinding>)> {
     const MAX_PROXY_JUMPS: usize = 4;
     let mut next_id = jump_host_id.map(str::to_owned);
     let mut visited = HashSet::from([target_id.to_owned()]);
     let mut jumps = Vec::new();
+    let mut jump_chain = Vec::new();
     while let Some(id) = next_id {
         if !visited.insert(id.clone()) {
             bail!("跳板机配置形成循环连接");
@@ -5875,6 +5970,7 @@ async fn load_proxy_jump_chain_from_id(
             .map(|pin| (pin.algorithm, pin.fingerprint_sha256))
             .collect();
         next_id = connection.jump_host_id.clone();
+        jump_chain.push(ConnectionProfileBinding::from(&connection));
         jumps.push(ProxyJumpHop {
             name: connection.name,
             hostname: connection.hostname,
@@ -5885,7 +5981,8 @@ async fn load_proxy_jump_chain_from_id(
         });
     }
     jumps.reverse();
-    Ok(jumps)
+    jump_chain.reverse();
+    Ok((jumps, jump_chain))
 }
 
 fn bytes_per_second(previous: Option<u64>, current: Option<u64>, elapsed: Duration) -> Option<u64> {
@@ -6144,8 +6241,9 @@ fn group_from_storage(stored: StoredGroup) -> ConnectionGroup {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppCore, ForwardRegistrationPause, ManagedForwardControl, ManagedPortForward,
-        PortForwardInfo, PortForwardRegistration, format_forward_endpoint,
+        AppCore, ConnectionProfileBinding, ForwardRegistrationPause, ManagedForwardControl,
+        ManagedPortForward, PortForwardInfo, PortForwardRegistration, RemoteFileTransferRequest,
+        TerminalSessionBinding, file_transfer_session_is_current, format_forward_endpoint,
         mcp_approval_request_digest, mcp_delete_request_digest, mcp_remote_path_is_strictly_within,
         mcp_remote_path_is_within, validate_forward_target_host, validate_monitor_preferences,
         validate_remote_bind_address,
@@ -6157,6 +6255,7 @@ mod tests {
         ServerSystemInfoResult,
     };
     use std::{
+        collections::HashMap,
         sync::Arc,
         time::{Duration, Instant},
     };
@@ -6187,6 +6286,138 @@ mod tests {
             let _ = std::fs::remove_file(std::path::PathBuf::from(wal_path));
             let _ = std::fs::remove_file(std::path::PathBuf::from(shared_memory_path));
         }
+    }
+
+    #[test]
+    fn terminal_session_binding_rejects_replaced_connection_credentials() {
+        let connection = StoredConnection {
+            id: "connection-1".to_owned(),
+            group_id: None,
+            group_name: None,
+            name: "测试连接".to_owned(),
+            hostname: "server.example".to_owned(),
+            port: 22,
+            username: "admin".to_owned(),
+            auth_kind: "password".to_owned(),
+            connect_timeout_secs: 15,
+            auto_reconnect: false,
+            jump_host_id: None,
+            favorite: false,
+            last_connected_at: None,
+            credential_ref: Some("credential-old".to_owned()),
+        };
+        let pins = HashMap::new();
+        let binding = TerminalSessionBinding {
+            connection: ConnectionProfileBinding::from(&connection),
+            jump_chain: Vec::new(),
+            confirmed_pins: pins.clone(),
+        };
+        let mut updated = connection.clone();
+        updated.credential_ref = Some("credential-new".to_owned());
+
+        assert!(binding.matches(&connection, &pins));
+        assert!(
+            !binding.matches(&updated, &pins),
+            "已轮换凭据的连接不能与旧终端会话绑定匹配"
+        );
+        let current_binding = TerminalSessionBinding {
+            connection: ConnectionProfileBinding::from(&connection),
+            jump_chain: Vec::new(),
+            confirmed_pins: pins,
+        };
+        let updated_binding = TerminalSessionBinding {
+            connection: ConnectionProfileBinding::from(&updated),
+            jump_chain: Vec::new(),
+            confirmed_pins: HashMap::new(),
+        };
+        assert!(file_transfer_session_is_current(
+            Some(&binding),
+            &current_binding
+        ));
+        assert!(!file_transfer_session_is_current(None, &current_binding));
+        assert!(!file_transfer_session_is_current(
+            Some(&binding),
+            &updated_binding
+        ));
+    }
+
+    #[test]
+    fn file_transfer_session_binding_rejects_changed_jump_host_profile() {
+        let connection = StoredConnection {
+            id: "connection-1".to_owned(),
+            group_id: None,
+            group_name: None,
+            name: "测试连接".to_owned(),
+            hostname: "server.example".to_owned(),
+            port: 22,
+            username: "admin".to_owned(),
+            auth_kind: "password".to_owned(),
+            connect_timeout_secs: 15,
+            auto_reconnect: false,
+            jump_host_id: Some("jump-1".to_owned()),
+            favorite: false,
+            last_connected_at: None,
+            credential_ref: Some("credential-target".to_owned()),
+        };
+        let jump_host = StoredConnection {
+            id: "jump-1".to_owned(),
+            group_id: None,
+            group_name: None,
+            name: "跳板机".to_owned(),
+            hostname: "old-jump.example".to_owned(),
+            port: 22,
+            username: "jump-user".to_owned(),
+            auth_kind: "password".to_owned(),
+            connect_timeout_secs: 15,
+            auto_reconnect: false,
+            jump_host_id: None,
+            favorite: false,
+            last_connected_at: None,
+            credential_ref: Some("credential-jump".to_owned()),
+        };
+        let session_binding = TerminalSessionBinding {
+            connection: ConnectionProfileBinding::from(&connection),
+            jump_chain: vec![ConnectionProfileBinding::from(&jump_host)],
+            confirmed_pins: HashMap::new(),
+        };
+        let mut updated_jump_host = jump_host;
+        updated_jump_host.hostname = "new-jump.example".to_owned();
+        let current_binding = TerminalSessionBinding {
+            connection: ConnectionProfileBinding::from(&connection),
+            jump_chain: vec![ConnectionProfileBinding::from(&updated_jump_host)],
+            confirmed_pins: HashMap::new(),
+        };
+
+        assert!(
+            !file_transfer_session_is_current(Some(&session_binding), &current_binding),
+            "跳板机路由改变后不能让旧队列项沿用新路由"
+        );
+    }
+
+    #[test]
+    fn file_transfer_request_requires_the_bound_terminal_session() {
+        let request = serde_json::from_value::<RemoteFileTransferRequest>(serde_json::json!({
+            "transferId": "transfer-1",
+            "connectionId": "connection-1",
+            "sessionId": "session-1",
+            "direction": "upload",
+            "localPath": "C:\\temp\\file.txt",
+            "remotePath": "/tmp/file.txt",
+            "overwrite": false
+        }))
+        .expect("transfer request should include its terminal session");
+
+        assert_eq!(request.session_id, "session-1");
+        let missing_session =
+            serde_json::from_value::<RemoteFileTransferRequest>(serde_json::json!({
+                "transferId": "transfer-2",
+                "connectionId": "connection-1",
+                "direction": "upload",
+                "localPath": "C:\\temp\\file.txt",
+                "remotePath": "/tmp/file.txt",
+                "overwrite": false
+            }));
+        assert!(missing_session.is_err());
     }
 
     #[test]
@@ -6725,6 +6956,7 @@ mod tests {
         assert_eq!(audit.execution_result, "blocked");
         assert_eq!(audit.error_kind.as_deref(), Some("invalid_argument"));
     }
+
     #[tokio::test]
     async fn update_connection_rejects_a_missing_saved_credential_when_secret_is_unchanged() {
         let database = TestDatabase::new();

@@ -4,7 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { ArrowDownToLine, ArrowUpFromLine, FolderSync, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { useLocaleText } from "../../lib/localization";
 import { useMessageDialogs } from "../../components/messageDialogContext";
-import type { RemoteDirectoryEntry, RemoteDirectoryResult, SftpHostKeyEvent } from "./RemoteDirectoryPane";
+import type { RemoteDirectoryEntry, RemoteDirectoryResult, ServerOperationLogInput, SftpHostKeyEvent } from "./RemoteDirectoryPane";
 import {
   canSync,
   collectDirectoriesToCreate,
@@ -35,6 +35,7 @@ type Props = {
   onUpload: (request: { localPath: string; remotePath: string; fileName: string; overwrite: boolean }) => void;
   onDownload: (request: { localPath: string; remotePath: string; fileName: string; overwrite: boolean }) => void;
   onHostKeyRequired: (result: SftpHostKeyEvent) => void;
+  onOperation: (entry: ServerOperationLogInput) => void;
   onRemoteDirectoryChanged: () => void;
   initialLocalItems?: LocalDirectoryEntry[];
   initialLocalRoot?: string;
@@ -51,7 +52,7 @@ const maximumComparedEntries = 5000;
 const maximumDirectoryDepth = 64;
 const directorySyncPageSize = 500;
 
-export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUpload, onDownload, onHostKeyRequired, onRemoteDirectoryChanged, initialLocalItems, initialLocalRoot, directionOnly }: Props) {
+export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUpload, onDownload, onHostKeyRequired, onOperation, onRemoteDirectoryChanged, initialLocalItems, initialLocalRoot, directionOnly }: Props) {
   const t = useLocaleText();
   const { confirm } = useMessageDialogs();
   const [localRoot, setLocalRoot] = useState(initialLocalRoot ?? "");
@@ -229,6 +230,7 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
           isCancelled,
           async (relativePath) => {
             const created = await createRemoteDirectory(host.id, sessionId, remotePath, relativePath, onHostKeyRequired);
+            if (created) onOperation({ operation: "创建远程目录", detail: joinRemotePath(remotePath, relativePath), status: "success" });
             setScanProgress((progress) => ({ ...progress, count: progress.count + 1, path: relativePath }));
             return created;
           },
@@ -269,7 +271,7 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
     } finally {
       if (!isCancelled()) setWorking(null);
     }
-  }, [busy, checkedPaths, confirm, host.id, localRoot, onClose, onDownload, onHostKeyRequired, onRemoteDirectoryChanged, onUpload, presetLocalItems, remotePath, rows, sessionId, t, working]);
+  }, [busy, checkedPaths, confirm, host.id, localRoot, onClose, onDownload, onHostKeyRequired, onOperation, onRemoteDirectoryChanged, onUpload, presetLocalItems, remotePath, rows, sessionId, t, working]);
 
   useEffect(() => {
     syncRef.current = sync;
@@ -295,23 +297,23 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
       <section ref={dialogRef} className="directory-sync-dialog" role="dialog" aria-modal="true" aria-labelledby="directory-sync-title" tabIndex={-1}>
         <header className="directory-sync-header">
           <div><FolderSync size={19} /><h2 id="directory-sync-title">{t("文件夹比较")}</h2></div>
-          <button type="button" className="icon-button" aria-label={t("关闭")} data-tooltip={t("关闭")} disabled={busy} onClick={onClose}><X size={17} /></button>
+          <button type="button" className="icon-button" aria-label={t("关闭")} disabled={busy} onClick={onClose}><X size={17} /></button>
         </header>
 
         <div className="directory-sync-targets">
           <div className="directory-sync-target">
             <span>{t("本机文件夹")}</span>
-            <button type="button" className="directory-sync-path" disabled={busy} data-tooltip={localRootLabel || t("尚未选择")} onClick={() => void chooseLocalFolder()}>
+            <button type="button" className="directory-sync-path" disabled={busy} onClick={() => void chooseLocalFolder()}>
               {localRootLabel || t("选择本机文件夹")}
             </button>
           </div>
           <div className="directory-sync-target">
             <span>{t("远程文件夹")}</span>
-            <code data-tooltip={remotePath}>{host.name} / {remotePath}</code>
+            <code>{host.name} / {remotePath}</code>
           </div>
           <div className="directory-sync-target-actions">
             <button type="button" className="remote-directory-button" disabled={busy || !hasLocalSelection || !remotePath} onClick={() => void compareDirectories()}>
-              {working === "scan" ? <LoaderCircle className="directory-sync-spinner" size={15} /> : <RefreshCw size={15} />}
+              {working === "scan" ? <LoaderCircle className="loading-icon-bounce" size={15} /> : <RefreshCw size={15} />}
               {t(working === "scan" ? "比较中…" : "开始比较")}
             </button>
           </div>
@@ -321,9 +323,9 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
         {message && !busy && <div className="directory-sync-message" role="status">{t(message)}</div>}
         {error && <div className="directory-sync-error" role="alert">{t(error)}</div>}
         {busy && <div className="directory-sync-progress" role="status">
-          <LoaderCircle className="directory-sync-spinner" size={16} />
+          <LoaderCircle className="loading-icon-bounce" size={16} />
           <span>{t(working === "scan" ? "正在比较目录" : "正在准备同步")}{working === "scan" ? ` · ${scanProgress.count}` : ""}</span>
-          {scanProgress.path && <code data-tooltip={scanProgress.path}>{scanProgress.path}</code>}
+          {scanProgress.path && <code>{scanProgress.path}</code>}
           <button type="button" className="directory-sync-cancel" onClick={cancelCurrentOperation}>{t("停止")}</button>
         </div>}
 
@@ -349,7 +351,7 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
                   const selectable = canSync(row);
                   return <tr key={row.relativePath}>
                     <td><input type="checkbox" aria-label={`${t("选择")} ${row.relativePath}`} disabled={!selectable || busy} checked={checkedPaths.has(row.relativePath)} onChange={() => togglePath(row.relativePath)} /></td>
-                    <td className="directory-sync-relative-path" data-tooltip={row.relativePath}>{row.relativePath}</td>
+                    <td className="directory-sync-relative-path">{row.relativePath}</td>
                     <td>{t(formatEntrySummary(row.local))}</td>
                     <td>{t(formatEntrySummary(row.remote))}</td>
                     <td className="directory-sync-status-cell"><span className={`directory-sync-status directory-sync-status--${row.status}`}>{t(statusLabel(row.status))}</span>{row.detail && <span className="directory-sync-detail">{t(row.detail)}</span>}</td>

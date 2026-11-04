@@ -1,6 +1,5 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App.tsx";
 import { LocaleContext, type AppLocale } from "./lib/localization";
 import { RemoteTextFileWindow, type RemoteTextFilePreviewRequest } from "./features/sftp/RemoteTextFileWindow";
 import { MessageDialogHost, MessageDialogProvider } from "./components/MessageDialogProvider";
@@ -13,6 +12,7 @@ const searchParams = new URLSearchParams(window.location.search);
 const isFilePreviewWindow = searchParams.get("window") === "file-preview";
 
 if (isFilePreviewWindow) {
+  document.getElementById("boot-splash")?.remove();
   const request = parseFilePreviewRequest(searchParams.get("request"));
   const locale = request?.locale ?? "zh_cn";
   root.render(
@@ -27,13 +27,15 @@ if (isFilePreviewWindow) {
     </React.StrictMode>,
   );
 } else {
-  root.render(
-    <React.StrictMode>
-      <MessageDialogProvider>
-        <App />
-      </MessageDialogProvider>
-    </React.StrictMode>,
-  );
+  void import("./App.tsx").then(({ default: App }) => {
+    root.render(
+      <React.StrictMode>
+        <MessageDialogProvider>
+          <App />
+        </MessageDialogProvider>
+      </React.StrictMode>,
+    );
+  });
 }
 
 function parseFilePreviewRequest(value: string | null): RemoteTextFilePreviewRequest | null {

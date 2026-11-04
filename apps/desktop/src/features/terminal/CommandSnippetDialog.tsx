@@ -198,7 +198,7 @@ export function CommandSnippetDialog({ closeRequest, onClose, onInsert }: Props)
           </div>
           <div className="command-snippet-header-actions">
             {!editorOpen && <button type="button" className="icon-button" aria-label={t("新建快捷命令")} data-tooltip={t("新建快捷命令")} onClick={() => void openNewSnippet()}><Plus size={16} aria-hidden="true" /></button>}
-            <button type="button" className="icon-button" aria-label={t("关闭")} data-tooltip={t("关闭")} onClick={() => void close()}><X size={16} aria-hidden="true" /></button>
+            <button type="button" className="icon-button" aria-label={t("关闭")} onClick={() => void close()}><X size={16} aria-hidden="true" /></button>
           </div>
         </header>
         {editorOpen ? <div className="command-snippet-editor">
@@ -214,7 +214,7 @@ export function CommandSnippetDialog({ closeRequest, onClose, onInsert }: Props)
           {error && <p className="command-snippet-error command-snippet-list-error" role="alert">{t(error)}</p>}
           <div className="command-snippet-list" aria-label={t("已保存的快捷命令")}>
             {snippets.map((snippet) => <div key={snippet.id} className="command-snippet-item-row">
-              <button type="button" className="command-snippet-item" data-tooltip={t("插入终端")} onClick={() => void insertSnippet(snippet)}>
+              <button type="button" className="command-snippet-item" onClick={() => void insertSnippet(snippet)}>
                 <strong>{snippet.name}</strong><code>{snippet.command}</code>
               </button>
               <button type="button" className={`icon-button command-snippet-copy${copiedSnippetId === snippet.id ? " is-copied" : ""}`} aria-label={`${t(copiedSnippetId === snippet.id ? "已复制" : "复制")} ${snippet.name}`} data-tooltip={t(copiedSnippetId === snippet.id ? "已复制" : "复制")} onClick={() => void copySnippet(snippet)}>

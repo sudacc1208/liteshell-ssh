@@ -216,7 +216,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
         error: "",
       } : current);
       try {
-        await emit("remote-file-preview-saved", { connectionId: request.connectionId, path: entry.path });
+        await emit("remote-file-preview-saved", { connectionId: request.connectionId, sessionId: request.sessionId, path: entry.path });
       } catch {
         // 文件已保存，主窗口刷新失败不影响保存结果
       }
@@ -261,7 +261,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
                   <header className="remote-text-editor-toolbar">
                     <Folder size={16} className="remote-text-editor-toolbar-icon" aria-hidden="true" />
                     <div className="remote-text-editor-toolbar-copy">
-                      <span data-tooltip={textEditor.entry.path}>{remoteDirectoryPath}</span>
+                      <span>{remoteDirectoryPath}</span>
                       {!textEditor.loadFailed && <span role="status" className={`remote-text-editor-toolbar-status${textEditor.isEditing ? " is-editing" : ""}${textEditor.isEditing && textEditor.content !== textEditor.originalContents ? " is-dirty" : ""}`}>
                         {textEditor.isEditing ? textEditor.content === textEditor.originalContents ? t("编辑中") : t("有未保存修改") : textEditor.isPagedPreview ? t("大文件只读分页预览") : t("预览模式")}
                       </span>}
@@ -270,7 +270,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
                       {textEditor.isEditing
                         ? <>
                             <button type="button" className="secondary-button" disabled={textEditor.isSaving} onClick={() => setTextEditor((current) => current ? { ...current, content: current.originalContents, isEditing: false, error: "" } : current)}>{t("取消编辑")}</button>
-                            <button type="button" className="primary-button remote-text-editor-save" data-tooltip={t("保存（Ctrl+S）")} aria-keyshortcuts="Control+S Meta+S" disabled={textEditor.isSaving || textEditor.content === textEditor.originalContents} onClick={() => void saveTextFile()}><Save size={15} />{textEditor.isSaving ? t("保存中…") : t("保存")}</button>
+                            <button type="button" className="primary-button remote-text-editor-save" aria-keyshortcuts="Control+S Meta+S" disabled={textEditor.isSaving || textEditor.content === textEditor.originalContents} onClick={() => void saveTextFile()}><Save size={15} />{textEditor.isSaving ? t("保存中…") : t("保存")}</button>
                           </>
                         : <button type="button" className="primary-button" onClick={() => setTextEditor((current) => current ? { ...current, isEditing: true } : current)}><Pencil size={15} />{t("编辑")}</button>}
                     </div>}

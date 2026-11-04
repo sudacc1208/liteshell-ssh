@@ -2,10 +2,11 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { Terminal } from "@xterm/xterm";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
 import { MAX_AUTO_RECONNECT_ATTEMPTS, ReconnectScheduler } from "./reconnectPolicy";
 import { deferTerminalStart } from "./terminalStartLifecycle";
+import { consumeTerminalCommandHistoryInput } from "./terminalCommandHistory";
 import { insertTerminalText } from "./terminalTextInsertion";
 import { useLocaleText } from "../../lib/localization";
 
@@ -38,9 +39,12 @@ export function TerminalSession({
   fontSize,
   fontFamily,
   theme,
+  cursorStyle,
+  cursorBlink,
   scrollbackLines,
   message,
   searchRequest,
+  onSearchOpenChange,
   insertTextRequest,
   onStarted,
   onClosed,
@@ -56,9 +60,12 @@ export function TerminalSession({
   fontSize: number;
   fontFamily: string;
   theme: "light" | "dark";
+  cursorStyle: "block" | "underline" | "bar";
+  cursorBlink: boolean;
   scrollbackLines: number;
   message: string;
   searchRequest: number;
+  onSearchOpenChange: (clientKey: string, open: boolean) => void;
   insertTextRequest: TerminalTextInsertRequest | null;
   onStarted: (clientKey: string, result: TerminalSessionResult) => void;
   onClosed: (clientKey: string, reason: string | null) => void;
@@ -83,6 +90,8 @@ export function TerminalSession({
   const sessionIdRef = useRef("");
   const fontFamilyRef = useRef(fontFamily);
   const themeRef = useRef(theme);
+  const cursorStyleRef = useRef(cursorStyle);
+  const cursorBlinkRef = useRef(cursorBlink);
   const scrollbackLinesRef = useRef(scrollbackLines);
   const inputQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [reconnectScheduler] = useState(
@@ -91,6 +100,20 @@ export function TerminalSession({
       clearTimeout: (timerId) => window.clearTimeout(timerId),
     }),
   );
+  useLayoutEffect(() => {
+    themeRef.current = theme;
+    const terminal = terminalRef.current;
+    if (terminal) terminal.options.theme = terminalTheme(theme);
+  }, [theme]);
+  useLayoutEffect(() => {
+    cursorStyleRef.current = cursorStyle;
+    cursorBlinkRef.current = cursorBlink;
+    const terminal = terminalRef.current;
+    if (!terminal) return;
+    terminal.options.cursorStyle = cursorStyle;
+    terminal.options.cursorInactiveStyle = cursorStyle;
+    terminal.options.cursorBlink = cursorBlink;
+  }, [cursorBlink, cursorStyle]);
   const resizeRequestRef = useRef(0);
   const [resizeError, setResizeError] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -149,12 +172,14 @@ export function TerminalSession({
     if (!container) return;
 
     const terminal = new Terminal({
-      cursorBlink: true,
+      cursorBlink: cursorBlinkRef.current,
+      cursorStyle: cursorStyleRef.current,
+      cursorInactiveStyle: cursorStyleRef.current,
       convertEol: false,
       fontFamily: fontFamilyRef.current,
       fontSize: 14,
       scrollback: scrollbackLinesRef.current,
-      theme: terminalTheme("light"),
+      theme: terminalTheme(themeRef.current),
     });
     const fitAddon = new FitAddon();
     const searchAddon = new SearchAddon();
@@ -188,53 +213,30 @@ export function TerminalSession({
     };
 
       const trackCommandHistoryInput = (value: string) => {
-        if (!shellPromptDetectedRef.current && isRecognizedShellPrompt(
-          terminal.buffer.active.getLine(terminal.buffer.active.cursorY)?.translateToString(true) ?? "",
-        )) {
+        const activeBuffer = terminal.buffer.active;
+        const promptLine = activeBuffer.getLine(activeBuffer.baseY + activeBuffer.cursorY)?.translateToString(true) ?? "";
+        if (!shellPromptDetectedRef.current && isRecognizedShellPrompt(promptLine)) {
           shellPromptDetectedRef.current = true;
           commandHistoryDraftRef.current = "";
           commandHistoryCaptureRef.current = true;
         }
-        if (!commandHistoryCaptureRef.current || !shellPromptDetectedRef.current) return;
-        if (value === "\r" || value === "\n" || value === "\r\n") {
-          const command = commandHistoryDraftRef.current.trim();
-          if (command) onCommandExecutedRef.current(clientKey, command);
-          commandHistoryDraftRef.current = "";
-          commandHistoryCaptureRef.current = false;
-          return;
-        }
-        if (/[\r\n]/.test(value)) {
-          commandHistoryDraftRef.current = "";
-          commandHistoryCaptureRef.current = false;
-          return;
-        }
-        if (value === "\u007f" || value === "\b") {
-          commandHistoryDraftRef.current = Array.from(commandHistoryDraftRef.current).slice(0, -1).join("");
-          return;
-        }
-        if (value === "\u0015") {
-          commandHistoryDraftRef.current = "";
-          return;
-        }
-        if (value === "\u0017") {
-          commandHistoryDraftRef.current = commandHistoryDraftRef.current.replace(/\s*\S+\s*$/, "");
-          return;
-        }
-        if (value.includes("\u0003")) shellPromptDetectedRef.current = false;
-        const hasControlCharacter = Array.from(value).some((character) => {
-          const codePoint = character.codePointAt(0) ?? 0;
-          return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f);
-        });
-        if (hasControlCharacter || commandHistoryDraftRef.current.length + value.length > 4096) {
-          commandHistoryDraftRef.current = "";
-          commandHistoryCaptureRef.current = false;
-          return;
-        }
-        commandHistoryDraftRef.current += value;
+        const update = consumeTerminalCommandHistoryInput({
+          shellPromptDetected: shellPromptDetectedRef.current,
+          capture: commandHistoryCaptureRef.current,
+          draft: commandHistoryDraftRef.current,
+        }, value);
+        shellPromptDetectedRef.current = update.state.shellPromptDetected;
+        commandHistoryCaptureRef.current = update.state.capture;
+        commandHistoryDraftRef.current = update.state.draft;
+        update.commands.forEach((command) => onCommandExecutedRef.current(clientKey, command));
       };
 
     terminal.onData(sendInput);
     terminal.attachCustomKeyEventHandler((event) => {
+      if (event.type === "keydown" && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        return true;
+      }
       if (event.type === "keydown" && event.ctrlKey && !event.altKey && event.key.toLowerCase() === "f") {
         event.preventDefault();
         setSearchOpen(true);
@@ -300,6 +302,12 @@ export function TerminalSession({
   }, [active, searchRequest]);
 
   useEffect(() => {
+    onSearchOpenChange(clientKey, searchOpen);
+  }, [clientKey, onSearchOpenChange, searchOpen]);
+
+  useEffect(() => () => onSearchOpenChange(clientKey, false), [clientKey, onSearchOpenChange]);
+
+  useEffect(() => {
     if (searchQuery) findMatch(searchQuery, "next");
     else searchAddonRef.current?.clearDecorations();
   }, [findMatch, searchQuery]);
@@ -334,12 +342,10 @@ export function TerminalSession({
     const terminal = terminalRef.current;
     const fitAddon = fitAddonRef.current;
     if (!terminal || !fitAddon) return;
-    themeRef.current = theme;
     fontFamilyRef.current = fontFamily;
     scrollbackLinesRef.current = scrollbackLines;
     terminal.options.fontSize = fontSize;
     terminal.options.fontFamily = fontFamily;
-    terminal.options.theme = terminalTheme(theme);
     terminal.options.scrollback = scrollbackLines;
     requestAnimationFrame(() => {
       if (containerRef.current?.clientWidth && containerRef.current.clientHeight) {
@@ -349,7 +355,7 @@ export function TerminalSession({
         }
       }
     });
-  }, [fitTerminal, fontFamily, fontSize, scrollbackLines, syncTerminalSize, theme]);
+  }, [fitTerminal, fontFamily, fontSize, scrollbackLines, syncTerminalSize]);
 
   useEffect(() => {
     if (!active) return;
@@ -486,7 +492,7 @@ export function TerminalSession({
       <span className={`terminal-search-count${searchResult?.resultCount === 0 && searchQuery ? " empty" : ""}`} aria-live="polite">{searchResultLabel}</span>
       <button type="button" className="terminal-search-action" aria-label={t("上一个匹配项")} data-tooltip={t("上一个匹配项（Shift+Enter）")} disabled={!searchQuery} onClick={() => findMatch(searchQuery, "previous")}><ArrowUp size={16} /></button>
       <button type="button" className="terminal-search-action" aria-label={t("下一个匹配项")} data-tooltip={t("下一个匹配项（Enter）")} disabled={!searchQuery} onClick={() => findMatch(searchQuery, "next")}><ArrowDown size={16} /></button>
-      <button type="button" className="terminal-search-close" aria-label={t("关闭搜索")} data-tooltip={t("关闭搜索")} onClick={closeSearch}><X size={16} /></button>
+      <button type="button" className="terminal-search-close" aria-label={t("关闭搜索")} onClick={closeSearch}><X size={16} /></button>
     </div>}
     {message && <div className="terminal-session-message" role="status"><span>{t(message)}</span></div>}
     {!message && resizeError && <div className="terminal-session-warning" role="alert">{t(resizeError)}</div>}
@@ -519,8 +525,8 @@ function terminalSearchOptions(theme: "light" | "dark") {
 
 function terminalTheme(theme: "light" | "dark") {
   return theme === "dark"
-    ? { background: "#202a38", foreground: "#ffffff", cursor: "#ffffff", selectionBackground: "#55718f" }
-    : { background: "#ffffff", foreground: "#000000", cursor: "#000000", selectionBackground: "#b8d5ef" };
+    ? { background: "#202a38", foreground: "#ffffff", cursor: "#ffffff", selectionBackground: "#4979ad", selectionInactiveBackground: "#4979ad" }
+    : { background: "#ffffff", foreground: "#000000", cursor: "#000000", selectionBackground: "#6f9fd6", selectionInactiveBackground: "#6f9fd6" };
 }
 
 /** 给常见 Shell 提示符和纯文本状态词着色 */

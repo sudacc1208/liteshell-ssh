@@ -58,14 +58,14 @@ export function CommandHistoryDialog({ commands, onClose, onInsert }: Props) {
         <Clock3 size={16} aria-hidden="true" />
         <h2 id="command-history-title">{t("历史命令")}</h2>
       </div>
-      <button type="button" className="icon-button" aria-label={t("关闭")} data-tooltip={t("关闭")} onClick={onClose}><X size={16} aria-hidden="true" /></button>
+      <button type="button" className="icon-button" aria-label={t("关闭")} onClick={onClose}><X size={16} aria-hidden="true" /></button>
     </header>
     <label className="command-history-search">
       <Search size={15} aria-hidden="true" />
       <input ref={searchInputRef} type="search" autoComplete="off" spellCheck={false} value={query} placeholder={t("搜索历史命令")} aria-label={t("搜索历史命令")} onChange={(event) => setQuery(event.target.value)} />
     </label>
     <div className="command-history-list" aria-label={t("历史命令")}>
-      {filteredCommands.map(({ command, index }) => <button type="button" className="command-history-item" key={`${index}:${command}`} title={command} onClick={() => insertCommand(command)}>
+      {filteredCommands.map(({ command, index }) => <button type="button" className="command-history-item" key={`${index}:${command}`} onClick={() => insertCommand(command)}>
         <code>{command}</code>
       </button>)}
       {filteredCommands.length === 0 && <p className="command-snippet-empty">{commands.length === 0 ? t("暂无历史命令") : t("没有匹配的命令")}</p>}

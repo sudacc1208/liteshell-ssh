@@ -4,6 +4,7 @@ export type FileTransferStatus = "queued" | "running" | "completed" | "cancelled
 export type FileTransferRequest = {
   transferId: string;
   connectionId: string;
+  sessionId: string;
   direction: FileTransferDirection;
   localPath?: string;
   sourceRemotePath?: string;
@@ -49,4 +50,15 @@ export function canRetryFileTransfer(status: FileTransferStatus, retryable = tru
 
 export function isFinishedFileTransfer(status: FileTransferStatus): boolean {
   return status === "completed" || status === "cancelled" || status === "failed";
+}
+
+/** 查询归属于指定 SSH 会话且尚未结束的文件传输 */
+export function pendingTransfersForSession(
+  transfers: readonly QueuedFileTransfer[],
+  sessionKey: string,
+  connectionId: string,
+): QueuedFileTransfer[] {
+  return transfers.filter((item) =>
+    (item.sessionKey === sessionKey || (!item.sessionKey && item.request.connectionId === connectionId))
+    && !isFinishedFileTransfer(item.status));
 }
