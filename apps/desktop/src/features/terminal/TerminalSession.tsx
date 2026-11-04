@@ -170,6 +170,10 @@ export function TerminalSession({
       const sessionId = sessionIdRef.current;
       if (!sessionId) return;
         trackCommandHistoryInput(value);
+      if (shellPromptDetectedRef.current && !/[\r\n]/.test(value)) {
+        terminal.focus();
+        showTerminalCursor(terminal);
+      }
       if (shellPromptDetectedRef.current && /[\r\n]/.test(value)) {
         shellPromptDetectedRef.current = false;
         onTaskActivityChangeRef.current(clientKey, true);
@@ -521,7 +525,16 @@ function terminalTheme(theme: "light" | "dark") {
 
 /** 给常见 Shell 提示符和纯文本状态词着色 */
 const terminalEscapeCharacter = String.fromCharCode(27);
+const terminalCursorVisibleSequence = `${terminalEscapeCharacter}[?25h`;
 const terminalBellCharacter = String.fromCharCode(7);
+
+function showTerminalCursor(terminal: Terminal) {
+  terminal.write(terminalCursorVisibleSequence, () => {
+    const cursorRow = terminal.buffer.active.cursorY;
+    terminal.refresh(cursorRow, cursorRow);
+  });
+}
+
 const harmlessShellPromptPrefix = new RegExp(`^(?:(?:${terminalEscapeCharacter}\\[\\?[0-9;]*[hl])|(?:${terminalEscapeCharacter}\\[0?m))*`);
 const shellPromptControlSequences = new RegExp(
   `${terminalEscapeCharacter}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${terminalBellCharacter}]*(?:${terminalBellCharacter}|${terminalEscapeCharacter}\\\\))`,
@@ -609,7 +622,7 @@ class ShellPromptColorizer {
 
   private writeShellPrompt(text: string) {
     this.write(text);
-    this.terminal.write(this.encoder.encode(`${terminalEscapeCharacter}[?25h`));
+    showTerminalCursor(this.terminal);
   }
 
   private trackAnsiStyles(text: string) {
