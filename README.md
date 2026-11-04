@@ -4,7 +4,7 @@ LiteShell 是一款面向 Windows 的独立 SSH 桌面客户端，提供多服�
 
 项目仍在开发中，尚未发布正式版本。当前实现包括：
 
-- 多服务器 SSH 连接、交互式终端、多标签与终端分屏
+- 多服务器 SSH 连接、交互式终端和多标签
 - SFTP 双栏文件管理、传输队列、文件预览与编辑、远程目录比较和单向同步
 - Linux CPU、内存、磁盘和网络监控，支持历史趋势
 - SSH 本地、远程和 SOCKS5 端口转发
@@ -50,6 +50,16 @@ npm run tauri -- build
 Release 构建会自动编译并捆绑 `termarc-mcp-server.exe`。MSI 需要 WiX Toolset 3，NSIS 安装包需要 NSIS；具体要求见 [Tauri Windows 安装文档](https://v2.tauri.app/distribute/windows-installer/)。构建结果位于 workspace 的 `target/release/bundle/`。
 
 打包前会从 Cargo 和 npm 锁定文件生成 SPDX 2.3 SBOM，保存到 `target/release/sbom/`，并作为 `sbom/LiteShell.spdx.json` 放入安装包资源。项目根许可证尚未确定，正式公开或发布前需要先完成许可证选择。
+
+## 应用图标
+
+应用图标的矢量母版为 `apps/desktop/src-tauri/icons/icon.svg`。修改母版后运行以下命令，复用已安装的 Tauri CLI 生成透明 PNG 和 Windows 多分辨率 ICO；全蓝备选保存在同目录的 `variants/` 中，原始全蓝概念图也单独保留。
+
+```powershell
+python scripts/generate_termarc_icon.py
+```
+
+生成图标后需重新构建桌面程序，已运行的程序和已有安装包不会自动更新图标。
 
 ## 检查
 

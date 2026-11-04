@@ -1,77 +1,62 @@
-"""为 Windows Tauri 壳生成简洁的 LiteShell ICO 资源"""
+"""从 SVG 母版生成 LiteShell 桌面图标及全蓝备选资源"""
 
 from __future__ import annotations
 
-import math
 import struct
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
-SIZE = 64
-BACKGROUND = (24, 35, 52, 255)
-ACCENT = (68, 211, 196, 255)
-FOREGROUND = (232, 240, 247, 255)
+ROOT = Path(__file__).resolve().parents[1]
+ICONS = ROOT / "apps" / "desktop" / "src-tauri" / "icons"
+TAURI_CLI = ROOT / "apps" / "desktop" / "node_modules" / "@tauri-apps" / "cli" / "tauri.js"
+SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 
-def distance_to_segment(x: float, y: float, start: tuple[int, int], end: tuple[int, int]) -> float:
-    dx = end[0] - start[0]
-    dy = end[1] - start[1]
-    length_squared = dx * dx + dy * dy
-    projection = 0.0 if length_squared == 0 else max(
-        0.0,
-        min(1.0, ((x - start[0]) * dx + (y - start[1]) * dy) / length_squared),
-    )
-    nearest_x = start[0] + projection * dx
-    nearest_y = start[1] + projection * dy
-    return math.hypot(x - nearest_x, y - nearest_y)
+def generate_resources(source: Path, destination: Path) -> None:
+    """复用 Tauri 的 SVG 渲染，生成透明 PNG 和多分辨率 ICO"""
+    temporary_root = ROOT / "target"
+    temporary_root.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="liteshell-icons-", dir=temporary_root) as temporary:
+        output = Path(temporary)
+        command = ["node", str(TAURI_CLI), "icon", str(source), "--output", str(output)]
+        for size in (*SIZES, 1024):
+            command.extend(("--png", str(size)))
+        subprocess.run(command, cwd=ROOT, check=True)
 
+        images = [(size, (output / f"{size}x{size}.png").read_bytes()) for size in SIZES]
+        directory = bytearray(struct.pack("<HHH", 0, 1, len(images)))
+        offset = 6 + 16 * len(images)
+        for size, image in images:
+            # ICO 使用 0 表示 256 像素，每档直接保留 Tauri 生成的 RGBA PNG
+            directory.extend(struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(image), offset))
+            offset += len(image)
 
-def pixel_color(x: int, y: int) -> tuple[int, int, int, int]:
-    color = BACKGROUND
-    center_x, baseline_y = 32, 35
-    distance = math.hypot(x - center_x, y - baseline_y)
-    if y <= baseline_y and 14.5 <= distance <= 19.5:
-        color = ACCENT
-    if distance_to_segment(x, y, (13, 35), (13, 49)) <= 2.5:
-        color = ACCENT
-    if distance_to_segment(x, y, (51, 35), (51, 49)) <= 2.5:
-        color = ACCENT
-    if distance_to_segment(x, y, (13, 49), (51, 49)) <= 2.5:
-        color = ACCENT
-    if distance_to_segment(x, y, (24, 28), (34, 35)) <= 2.5:
-        color = FOREGROUND
-    if distance_to_segment(x, y, (34, 35), (24, 42)) <= 2.5:
-        color = FOREGROUND
-    if distance_to_segment(x, y, (38, 42), (45, 42)) <= 2.5:
-        color = ACCENT
-    return color
+        destination.with_suffix(".ico").write_bytes(bytes(directory) + b"".join(image for _, image in images))
+        destination.with_suffix(".png").write_bytes((output / "1024x1024.png").read_bytes())
+        print(f"Generated {destination.relative_to(ROOT)}.ico / .png")
 
 
 def main() -> None:
-    rgba = [pixel_color(x, y) for y in range(SIZE - 1, -1, -1) for x in range(SIZE)]
-    bgra = bytes(channel for red, green, blue, alpha in rgba for channel in (blue, green, red, alpha))
-    mask_row_bytes = ((SIZE + 31) // 32) * 4
-    mask = bytes(mask_row_bytes * SIZE)
-    image = struct.pack(
-        "<IiiHHIIiiII",
-        40,
-        SIZE,
-        SIZE * 2,
-        1,
-        32,
-        0,
-        len(bgra) + len(mask),
-        0,
-        0,
-        0,
-        0,
-    ) + bgra + mask
-    directory = struct.pack("<HHH", 0, 1, 1)
-    entry = struct.pack("<BBBBHHII", SIZE, SIZE, 0, 0, 1, 32, len(image), 22)
-    output = Path(__file__).resolve().parents[1] / "apps" / "desktop" / "src-tauri" / "icons" / "icon.ico"
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(directory + entry + image)
-    print(f"Wrote {output}")
+    if not TAURI_CLI.is_file():
+        raise SystemExit("缺少项目 Tauri CLI，请先运行 npm --prefix apps/desktop ci")
+
+    master = ICONS / "icon.svg"
+    variants = ICONS / "variants"
+    variants.mkdir(parents=True, exist_ok=True)
+    blue_source = variants / "icon-blue.svg"
+    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    tree = ET.parse(master)
+    left = tree.getroot().find("{http://www.w3.org/2000/svg}g[@id='left-column']")
+    right = tree.getroot().find("{http://www.w3.org/2000/svg}g[@id='right-column']")
+    if left is None or right is None or not left.get("fill"):
+        raise SystemExit("SVG 母版需保留 left-column、right-column 分组和左列填充色")
+    right.set("fill", left.attrib["fill"])
+    tree.write(blue_source, encoding="utf-8")
+    generate_resources(master, ICONS / "icon")
+    generate_resources(blue_source, variants / "icon-blue")
 
 
 if __name__ == "__main__":

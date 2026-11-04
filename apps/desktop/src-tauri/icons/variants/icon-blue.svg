@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" fill="none">
+  <title>LiteShell</title>
+  <defs>
+    <mask id="prompt-cutout" maskUnits="userSpaceOnUse" x="132" y="16" width="108" height="108">
+      <path fill="#fff" d="M132 16h108v108H132z" />
+      <path d="m169 43 38 27-38 27" stroke="#000" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" />
+    </mask>
+  </defs>
+  <g id="left-column" fill="#0066FE">
+    <path d="M16 16h68a40 40 0 0 1 40 40v68H16z" />
+    <path d="M16 132h108v108H56a40 40 0 0 1-40-40z" />
+  </g>
+  <g id="right-column" fill="#0066FE">
+    <path d="M132 56a40 40 0 0 1 40-40h68v68a40 40 0 0 1-40 40h-68z" mask="url(#prompt-cutout)" />
+    <path d="M132 132h68a40 40 0 0 1 40 40v68H132z" />
+  </g>
+</svg>

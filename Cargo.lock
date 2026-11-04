@@ -5281,7 +5281,7 @@ dependencies = [
 
 [[package]]
 name = "termarc-core"
-version = "0.1.0"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "serde",
@@ -5297,7 +5297,7 @@ dependencies = [
 
 [[package]]
 name = "termarc-desktop"
-version = "0.1.0"
+version = "0.1.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -5315,7 +5315,7 @@ dependencies = [
 
 [[package]]
 name = "termarc-mcp-server"
-version = "0.1.0"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "rand",
@@ -5332,7 +5332,7 @@ dependencies = [
 
 [[package]]
 name = "termarc-security"
-version = "0.1.0"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "keyring",
@@ -5340,7 +5340,7 @@ dependencies = [
 
 [[package]]
 name = "termarc-ssh"
-version = "0.1.0"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "rand",
@@ -5352,7 +5352,7 @@ dependencies = [
 
 [[package]]
 name = "termarc-storage"
-version = "0.1.0"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "serde",
