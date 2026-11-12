@@ -73,7 +73,9 @@ function splitOption(words: string[]): ParsedOption | null {
   const firstValue = equalsIndex < 0 ? "" : firstWord.slice(equalsIndex + 1);
   const values = equalsIndex >= 0
     ? [firstValue, ...words.slice(1)].filter((part) => part !== "")
-    : words[1] === "=" ? words.slice(2) : words.slice(1);
+    : words[1]?.startsWith("=")
+      ? [words[1].slice(1), ...words.slice(2)].filter((part) => part !== "")
+      : words.slice(1);
   return name ? { name, values } : null;
 }
 
@@ -132,8 +134,14 @@ function applyDirective(values: Map<string, string>, directive: Directive): void
 
 function hostNameForAlias(value: string | undefined, alias: string): { hostname: string; requiresManualReview: boolean } {
   if (!value) return { hostname: alias, requiresManualReview: false };
-  const hostname = value.replace(/%[hn]/gi, alias).replace(/%%/g, "%");
-  return /%[a-z]/i.test(hostname)
+  let requiresManualReview = false;
+  const hostname = value.replace(/%./g, (token) => {
+    if (token === "%%") return "%";
+    if (token === "%h" || token === "%n") return alias;
+    requiresManualReview = true;
+    return token;
+  });
+  return requiresManualReview
     ? { hostname: alias, requiresManualReview: true }
     : { hostname, requiresManualReview: false };
 }
@@ -226,8 +234,9 @@ export function parseOpenSshConfig(contents: string): OpenSshConfigParseResult {
     });
 
     const name = hostNameForAlias(values.get("hostname"), alias);
-    const port = Number(values.get("port") ?? "22");
-    if (!Number.isInteger(port) || port < 1 || port > 65535 || !name.hostname.trim()) {
+    const portText = values.get("port") ?? "22";
+    const port = Number(portText);
+    if (!/^\d+$/.test(portText) || !Number.isInteger(port) || port < 1 || port > 65535 || !name.hostname.trim()) {
       skippedCount += 1;
       continue;
     }
