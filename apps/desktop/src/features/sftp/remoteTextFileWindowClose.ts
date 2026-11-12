@@ -30,7 +30,12 @@ export function listenForRemoteTextFileWindowClose(
     if (confirmationInProgress) return;
     confirmationInProgress = true;
     try {
-      if (await confirmDiscardChanges()) await currentWindow.destroy();
+      if (await confirmDiscardChanges()) {
+        const latest = getState();
+        if (!latest || latest.isSaving || latest.content !== current.content
+          || latest.originalContents !== current.originalContents) return;
+        await currentWindow.destroy();
+      }
     } catch (reason) {
       onError(reason);
     } finally {

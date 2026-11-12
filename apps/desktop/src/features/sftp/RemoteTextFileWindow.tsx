@@ -198,6 +198,12 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
       return;
     }
     if (!approved) return;
+    const latest = textEditorRef.current;
+    if (!latest || latest.isSaving || latest.entry.path !== textEditor.entry.path
+      || latest.content !== textEditor.content || latest.originalContents !== textEditor.originalContents) {
+      setTextEditor((current) => current ? { ...current, error: "确认期间文件状态发生变化，请重新保存" } : current);
+      return;
+    }
     const { entry, content, originalContents } = textEditor;
     setTextEditor((current) => current ? { ...current, isSaving: true, error: "" } : current);
     try {
@@ -211,7 +217,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
       setTextEditor((current) => current ? {
         ...current,
         originalContents: content,
-        isEditing: false,
+        isEditing: current.content !== content,
         isSaving: false,
         error: "",
       } : current);

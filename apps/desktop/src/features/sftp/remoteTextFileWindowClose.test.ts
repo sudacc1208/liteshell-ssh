@@ -29,6 +29,28 @@ function createWindow() {
   };
 }
 
+test("close approval cannot discard edits made while the dialog was open", async () => {
+  const fakeWindow = createWindow();
+  let state = { isEditing: true, content: "changed", originalContents: "original", isSaving: false };
+  await listenForRemoteTextFileWindowClose(fakeWindow.window, () => state, async () => {
+    state = { ...state, content: "newer edit" };
+    return true;
+  }, () => assert.fail("unexpected error"));
+  await fakeWindow.requestClose();
+  assert.equal(fakeWindow.destroyed, false);
+});
+
+test("save started during close approval keeps the window alive", async () => {
+  const fakeWindow = createWindow();
+  let state = { isEditing: true, content: "changed", originalContents: "original", isSaving: false };
+  await listenForRemoteTextFileWindowClose(fakeWindow.window, () => state, async () => {
+    state = { ...state, isSaving: true };
+    return true;
+  }, () => assert.fail("unexpected error"));
+  await fakeWindow.requestClose();
+  assert.equal(fakeWindow.destroyed, false);
+});
+
 test("clean preview lets the native window close without intercepting it", async () => {
   const fakeWindow = createWindow();
   await listenForRemoteTextFileWindowClose(
