@@ -1,5 +1,5 @@
 import { CircleCheck, CircleX, Copy, Download, LoaderCircle, RotateCcw, Upload, X } from "lucide-react";
-import { canRetryFileTransfer, isFinishedFileTransfer, type FileTransferQueueItem } from "./transferTypes";
+import { canRetryFileTransfer, fileTransferProgress, isFinishedFileTransfer, type FileTransferQueueItem } from "./transferTypes";
 import { useLocaleText } from "../../lib/localization";
 
 export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }: {
@@ -20,9 +20,7 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
       <div className="transfer-queue-heading"><strong>{t("文件传输")}</strong><div className="transfer-queue-heading-actions"><span>{items.length} {t("项")}</span>{cancellableItems.length > 0 && <button type="button" className="danger-button transfer-clear-button transfer-cancel-all-button" onClick={() => cancellableItems.forEach((item) => onCancel(item.id))}>{t("取消未完成")}</button>}{hasFinishedItems && <button type="button" className="secondary-button transfer-clear-button" onClick={onClearFinished}>{t("清除已结束")}</button>}</div></div>
       <div className="transfer-queue-list">
         {items.slice().reverse().map((item) => {
-          const progress = item.totalBytes && item.totalBytes > 0
-            ? Math.min(100, item.transferredBytes / item.totalBytes * 100)
-            : item.status === "completed" ? 100 : 0;
+          const progress = fileTransferProgress(item);
           const hasDeterminateProgress = (item.totalBytes !== null && item.totalBytes > 0) || item.status === "completed";
           const hasIndeterminateProgress = item.status === "running" && item.totalBytes === null;
           const transferSpeed = item.status === "running" && item.speedBytesPerSecond && item.speedBytesPerSecond > 0

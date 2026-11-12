@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canRetryFileTransfer, isFinishedFileTransfer, pendingTransfersForSession } from "./transferTypes.ts";
+import { canRetryFileTransfer, fileTransferProgress, isFinishedFileTransfer, pendingTransfersForSession } from "./transferTypes.ts";
+
+test("完成状态不受缺失的末次进度消息影响", () => {
+  for (const totalBytes of [100, 0, null]) {
+    assert.equal(fileTransferProgress({ status: "completed", transferredBytes: 30, totalBytes }), 100);
+  }
+});
+
+test("进行中和失败的传输保留实际进度并限制非法数值", () => {
+  assert.equal(fileTransferProgress({ status: "failed", transferredBytes: 30, totalBytes: 100 }), 30);
+  for (const [transferredBytes, totalBytes, expected] of [[150, 100, 100], [-1, 100, 0], [NaN, 100, 0], [10, Infinity, 0], [10, 0, 0]] as const) {
+    assert.equal(fileTransferProgress({ status: "running", transferredBytes, totalBytes }), expected);
+  }
+});
 
 test("只允许可重试且没有进行中重试的失败传输再次入队", () => {
   assert.equal(canRetryFileTransfer("failed"), true);

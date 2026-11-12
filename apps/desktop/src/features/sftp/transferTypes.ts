@@ -52,6 +52,14 @@ export function isFinishedFileTransfer(status: FileTransferStatus): boolean {
   return status === "completed" || status === "cancelled" || status === "failed";
 }
 
+/** 完成状态优先于可能延迟或缺失的最后一次进度消息。 */
+export function fileTransferProgress(item: Pick<FileTransferQueueItem, "status" | "totalBytes" | "transferredBytes">): number {
+  if (item.status === "completed") return 100;
+  if (item.totalBytes === null || !Number.isFinite(item.totalBytes) || item.totalBytes <= 0) return 0;
+  if (!Number.isFinite(item.transferredBytes)) return 0;
+  return Math.max(0, Math.min(100, item.transferredBytes / item.totalBytes * 100));
+}
+
 /** 查询归属于指定 SSH 会话且尚未结束的文件传输 */
 export function pendingTransfersForSession(
   transfers: readonly QueuedFileTransfer[],
