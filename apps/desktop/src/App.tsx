@@ -2357,7 +2357,31 @@ function App() {
               const isVisible = !settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey;
               return <div key={session.clientKey} className="terminal-session-slot" hidden={!isVisible}>
                 <div className="terminal-session-body">
-                  <Suspense fallback={<div className="terminal-loading">{t("正在加载终端…")}</div>}><TerminalSession clientKey={session.clientKey} host={session.host} attempt={session.attempt} autoReconnect={session.host.autoReconnect} active={isVisible} fontSize={terminalPreferences.fontSize} fontFamily={terminalFontFamilies[terminalPreferences.fontFamily].css} theme={terminalPreferences.theme} cursorStyle={terminalPreferences.cursorStyle} cursorBlink={terminalPreferences.cursorBlink} scrollbackLines={terminalScrollbackLines} message={session.message} searchRequest={terminalSearchRequest.clientKey === session.clientKey ? terminalSearchRequest.requestId : 0} insertTextRequest={terminalTextInsertRequest} onSearchOpenChange={handleTerminalSearchOpenChange} onStarted={onTerminalStarted} onClosed={onTerminalClosed} onReconnect={reconnectTerminal} onTaskActivityChange={onTerminalTaskActivityChange} onCommandExecuted={onTerminalCommandExecuted} /></Suspense>
+                  <Suspense fallback={<div className="terminal-loading">{t("正在加载终端…")}</div>}>
+                    <TerminalSession
+                      clientKey={session.clientKey}
+                      host={session.host}
+                      attempt={session.attempt}
+                      autoReconnect={session.host.autoReconnect}
+                      active={isVisible}
+                      connected={session.status === "connected"}
+                      fontSize={terminalPreferences.fontSize}
+                      fontFamily={terminalFontFamilies[terminalPreferences.fontFamily].css}
+                      theme={terminalPreferences.theme}
+                      cursorStyle={terminalPreferences.cursorStyle}
+                      cursorBlink={terminalPreferences.cursorBlink}
+                      scrollbackLines={terminalScrollbackLines}
+                      message={session.message}
+                      searchRequest={terminalSearchRequest.clientKey === session.clientKey ? terminalSearchRequest.requestId : 0}
+                      insertTextRequest={terminalTextInsertRequest}
+                      onSearchOpenChange={handleTerminalSearchOpenChange}
+                      onStarted={onTerminalStarted}
+                      onClosed={onTerminalClosed}
+                      onReconnect={reconnectTerminal}
+                      onTaskActivityChange={onTerminalTaskActivityChange}
+                      onCommandExecuted={onTerminalCommandExecuted}
+                    />
+                  </Suspense>
                 </div>
               </div>;
             })}

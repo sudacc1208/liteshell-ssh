@@ -51,12 +51,22 @@ struct TestServer {
     command_stdout: Vec<u8>,
     command_stderr: Vec<u8>,
     command_exit_status: u32,
+    terminal_start: TestTerminalStart,
     monitor_fixture: bool,
     monitor_execs: Arc<AtomicUsize>,
     connection_count: Arc<AtomicUsize>,
     sftp_response_delay: Option<Duration>,
     sftp_directory_fixture: Option<SftpDirectoryFixture>,
     sftp_readdir_calls: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum TestTerminalStart {
+    #[default]
+    Accept,
+    RejectPty,
+    RejectShell,
+    SendBannerBeforeReply,
 }
 
 #[derive(Clone, Copy)]
@@ -87,6 +97,7 @@ impl server::Server for TestServer {
             command_stdout: self.command_stdout.clone(),
             command_stderr: self.command_stderr.clone(),
             command_exit_status: self.command_exit_status,
+            terminal_start: self.terminal_start,
             monitor_fixture: self.monitor_fixture,
             monitor_execs: self.monitor_execs.clone(),
             sftp_response_delay: self.sftp_response_delay,
@@ -108,6 +119,7 @@ struct TestSession {
     command_stdout: Vec<u8>,
     command_stderr: Vec<u8>,
     command_exit_status: u32,
+    terminal_start: TestTerminalStart,
     monitor_fixture: bool,
     monitor_execs: Arc<AtomicUsize>,
     sftp_response_delay: Option<Duration>,
@@ -264,6 +276,9 @@ impl server::Handler for TestSession {
         _modes: &[(russh::Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if matches!(self.terminal_start, TestTerminalStart::RejectPty) {
+            return session.channel_failure(channel);
+        }
         self.pty_channels.insert(channel);
         // PTY 数据由 Handler::data 处理，不保留未读取的 Channel 队列
         self.channels.remove(&channel);
@@ -276,6 +291,13 @@ impl server::Handler for TestSession {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        match self.terminal_start {
+            TestTerminalStart::RejectShell => return session.channel_failure(channel),
+            TestTerminalStart::SendBannerBeforeReply => {
+                session.data(channel, b"ready\r\n".to_vec())?;
+            }
+            _ => {}
+        }
         session.channel_success(channel)?;
         Ok(())
     }
@@ -845,6 +867,66 @@ async fn spawn_loopback_ssh_server_with(
             .map_err(anyhow::Error::from)
     });
     Ok((address, fingerprint, task))
+}
+
+fn loopback_terminal_request(
+    address: SocketAddr,
+    fingerprint: String,
+) -> TerminalOpenRequest<'static> {
+    TerminalOpenRequest {
+        hostname: "127.0.0.1",
+        port: address.port(),
+        username: "phase0",
+        authentication: Authentication::Password("phase0-test".to_owned()),
+        confirmed_pins: HashMap::from([("ssh-ed25519".to_owned(), fingerprint)]),
+        timeout_duration: Duration::from_secs(3),
+        columns: 100,
+        rows: 32,
+    }
+}
+
+#[tokio::test]
+async fn terminal_start_reports_pty_and_shell_rejection() -> anyhow::Result<()> {
+    for (terminal_start, request) in [
+        (TestTerminalStart::RejectPty, "PTY"),
+        (TestTerminalStart::RejectShell, "Shell"),
+    ] {
+        let (address, fingerprint, task) = spawn_loopback_ssh_server_with(TestServer {
+            terminal_start,
+            ..Default::default()
+        })
+        .await?;
+        let result = open_terminal(loopback_terminal_request(address, fingerprint)).await;
+        task.abort();
+        match result {
+            Err(TerminalOpenError::Failed(reason)) => {
+                assert_eq!(reason, format!("远程服务器拒绝 {request} 请求"));
+            }
+            Err(error) => anyhow::bail!("expected {request} rejection, got {error:?}"),
+            Ok(_) => anyhow::bail!("terminal reported connected after {request} rejection"),
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn terminal_start_preserves_output_before_shell_confirmation() -> anyhow::Result<()> {
+    let (address, fingerprint, task) = spawn_loopback_ssh_server_with(TestServer {
+        terminal_start: TestTerminalStart::SendBannerBeforeReply,
+        ..Default::default()
+    })
+    .await?;
+    let result = async {
+        let (control, mut output) = open_terminal(loopback_terminal_request(address, fingerprint))
+            .await
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        let first = timeout(Duration::from_secs(3), output.recv()).await?;
+        assert!(matches!(first, Some(TerminalOutputEvent::Data(data)) if data == b"ready\r\n"));
+        control.close().await
+    }
+    .await;
+    task.abort();
+    result
 }
 
 fn loopback_download_request(

@@ -4613,17 +4613,20 @@ pub async fn open_terminal(
             return Ok::<_, anyhow::Error>(None);
         }
 
-        let channel = session.channel_open_session().await?;
+        let mut channel = session.channel_open_session().await?;
+        let mut startup_output = Vec::new();
         channel
             .request_pty(true, "xterm-256color", columns, rows, 0, 0, &[])
             .await
-            .context("远程服务器拒绝 PTY 请求")?;
+            .context("发送 SSH PTY 请求失败")?;
+        wait_for_terminal_request_reply(&mut channel, "PTY", &mut startup_output).await?;
         channel
             .request_shell(true)
             .await
-            .context("远程服务器拒绝 Shell 请求")?;
+            .context("发送 SSH Shell 请求失败")?;
+        wait_for_terminal_request_reply(&mut channel, "Shell", &mut startup_output).await?;
         let (reader, writer) = channel.split();
-        Ok(Some((session, reader, writer)))
+        Ok(Some((session, reader, writer, startup_output)))
     };
 
     let established = match tokio::time::timeout(timeout_duration, operation).await {
@@ -4656,7 +4659,7 @@ pub async fn open_terminal(
         }
     };
 
-    let (session, mut reader, writer) = established;
+    let (session, mut reader, writer, startup_output) = established;
     let session = Arc::new(AsyncMutex::new(session));
     let sftp_session = Arc::new(AsyncMutex::new(None::<Arc<SftpSession>>));
     let directory_cursors = Arc::new(AsyncMutex::new(HashMap::new()));
@@ -4673,6 +4676,11 @@ pub async fn open_terminal(
     });
     let (command_sender, mut commands) = mpsc::channel(64);
     let (output_sender, output_receiver) = mpsc::channel(32);
+    if !startup_output.is_empty() {
+        let _ = output_sender
+            .send(TerminalOutputEvent::Data(startup_output))
+            .await;
+    }
     let task_session = session.clone();
     let task_sftp_session = sftp_session.clone();
     let task_directory_cursors = directory_cursors.clone();
@@ -4773,6 +4781,35 @@ pub async fn open_terminal(
             receiver: output_receiver,
         },
     ))
+}
+
+async fn wait_for_terminal_request_reply(
+    channel: &mut russh::Channel<russh::client::Msg>,
+    request: &str,
+    startup_output: &mut Vec<u8>,
+) -> anyhow::Result<()> {
+    const MAX_STARTUP_OUTPUT_BYTES: usize = 1024 * 1024;
+
+    // russh 的请求方法只确认请求已发送，服务器回应从通道读取
+    while let Some(message) = channel.wait().await {
+        match message {
+            ChannelMsg::Success => return Ok(()),
+            ChannelMsg::Failure => anyhow::bail!("远程服务器拒绝 {request} 请求"),
+            ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                anyhow::ensure!(
+                    startup_output.len() + data.len() <= MAX_STARTUP_OUTPUT_BYTES,
+                    "服务器确认终端前发送了过多输出"
+                );
+                startup_output.extend_from_slice(&data);
+            }
+            ChannelMsg::Eof
+            | ChannelMsg::Close
+            | ChannelMsg::ExitStatus { .. }
+            | ChannelMsg::ExitSignal { .. } => break,
+            _ => {}
+        }
+    }
+    anyhow::bail!("SSH 通道在服务器确认 {request} 请求前关闭")
 }
 
 /// 在 SSH 服务器上打开受主机密钥保护的本地 TCP 转发
