@@ -5,7 +5,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
 import { MAX_AUTO_RECONNECT_ATTEMPTS, ReconnectScheduler } from "./reconnectPolicy";
-import { deferTerminalStart } from "./terminalStartLifecycle";
+import { deferTerminalStart, resetTerminalDisplayForReconnect } from "./terminalStartLifecycle";
 import { consumeTerminalCommandHistoryInput } from "./terminalCommandHistory";
 import { insertTerminalText } from "./terminalTextInsertion";
 import { useLocaleText } from "../../lib/localization";
@@ -110,9 +110,7 @@ export function TerminalSession({
     cursorBlinkRef.current = cursorBlink;
     const terminal = terminalRef.current;
     if (!terminal) return;
-    terminal.options.cursorStyle = cursorStyle;
-    terminal.options.cursorInactiveStyle = cursorStyle;
-    terminal.options.cursorBlink = cursorBlink;
+    applyTerminalCursorPreferences(terminal, cursorStyle, cursorBlink);
   }, [cursorBlink, cursorStyle]);
   const resizeRequestRef = useRef(0);
   const [resizeError, setResizeError] = useState("");
@@ -431,7 +429,7 @@ export function TerminalSession({
       }
     };
 
-    const cancelScheduledStart = deferTerminalStart(() => {
+    const startTerminal = () => {
       void invoke<TerminalStartResult>("start_terminal", {
         id: host.id,
         columns: Math.max(2, terminal.cols),
@@ -463,6 +461,18 @@ export function TerminalSession({
           else onStartedRef.current(clientKey, { status: "failed", message: String(error) });
         }
       });
+    };
+
+    const cancelScheduledStart = deferTerminalStart(() => {
+      if (attempt === 0) {
+        startTerminal();
+        return;
+      }
+      resetTerminalDisplayForReconnect(terminal, () => !disposed, () => {
+        applyTerminalCursorPreferences(terminal, cursorStyleRef.current, cursorBlinkRef.current);
+        refreshTerminalCursor(terminal);
+        startTerminal();
+      });
     });
 
     return () => {
@@ -475,7 +485,7 @@ export function TerminalSession({
   }, [attempt, clientKey, fitTerminal, host.id, reconnectScheduler, syncTerminalSize]);
 
   return <div className="terminal-session-view">
-    <div ref={containerRef} className="terminal-screen terminal-session-screen" aria-label={t("SSH 交互终端")} />
+    <div ref={containerRef} className="terminal-session-screen" aria-label={t("SSH 交互终端")} />
     {searchOpen && <div className="terminal-search-bar" role="search" aria-label={t("搜索终端输出")}>
       <Search size={16} aria-hidden="true" />
       <input ref={searchInputRef} type="text" autoComplete="off" spellCheck={false} value={searchQuery} aria-label={t("搜索终端输出")} placeholder={t("查找终端输出")} onChange={(event) => {
@@ -534,11 +544,20 @@ const terminalEscapeCharacter = String.fromCharCode(27);
 const terminalCursorVisibleSequence = `${terminalEscapeCharacter}[?25h`;
 const terminalBellCharacter = String.fromCharCode(7);
 
+function applyTerminalCursorPreferences(terminal: Terminal, style: NonNullable<Terminal["options"]["cursorStyle"]>, blink: boolean) {
+  terminal.options.cursorStyle = style;
+  terminal.options.cursorInactiveStyle = style;
+  terminal.options.cursorBlink = blink;
+}
+
+function refreshTerminalCursor(terminal: Terminal) {
+  const { baseY, cursorY, viewportY } = terminal.buffer.active;
+  const cursorRow = baseY + cursorY - viewportY;
+  if (cursorRow >= 0 && cursorRow < terminal.rows) terminal.refresh(cursorRow, cursorRow);
+}
+
 function showTerminalCursor(terminal: Terminal) {
-  terminal.write(terminalCursorVisibleSequence, () => {
-    const cursorRow = terminal.buffer.active.cursorY;
-    terminal.refresh(cursorRow, cursorRow);
-  });
+  terminal.write(terminalCursorVisibleSequence, () => refreshTerminalCursor(terminal));
 }
 
 const harmlessShellPromptPrefix = new RegExp(`^(?:(?:${terminalEscapeCharacter}\\[\\?[0-9;]*[hl])|(?:${terminalEscapeCharacter}\\[0?m))*`);
