@@ -8,6 +8,7 @@ import { MAX_AUTO_RECONNECT_ATTEMPTS, ReconnectScheduler } from "./reconnectPoli
 import { deferTerminalStart, resetTerminalDisplayForReconnect } from "./terminalStartLifecycle";
 import { consumeTerminalCommandHistoryInput } from "./terminalCommandHistory";
 import { isRecognizedShellPrompt, refreshTerminalCursor, terminalInputLine, TerminalOutput } from "./terminalOutput";
+import { fitTerminalToPty, TerminalResizeQueue } from "./terminalResize";
 import { insertTerminalText } from "./terminalTextInsertion";
 import { useLocaleText } from "../../lib/localization";
 
@@ -38,6 +39,7 @@ export function TerminalSession({
   autoReconnect,
   active,
   connected,
+  focusRequest,
   fontSize,
   fontFamily,
   theme,
@@ -60,6 +62,7 @@ export function TerminalSession({
   autoReconnect: boolean;
   active: boolean;
   connected: boolean;
+  focusRequest: number;
   fontSize: number;
   fontFamily: string;
   theme: "light" | "dark";
@@ -82,6 +85,7 @@ export function TerminalSession({
   const fitAddonRef = useRef<FitAddon | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const lastFocusRequestRef = useRef(0);
   const lastSearchRequestRef = useRef(0);
   const lastInsertTextRequestRef = useRef(0);
   const terminalOutputRef = useRef<TerminalOutput | null>(null);
@@ -113,8 +117,11 @@ export function TerminalSession({
     if (!terminal) return;
     applyTerminalCursorPreferences(terminal, cursorStyle, cursorBlink);
   }, [cursorBlink, cursorStyle]);
-  const resizeRequestRef = useRef(0);
   const [resizeError, setResizeError] = useState("");
+  const [resizeQueue] = useState(() => new TerminalResizeQueue(
+    (sessionId, size) => invoke<void>("resize_terminal", { sessionId, columns: size.cols, rows: size.rows }),
+    setResizeError,
+  ));
   const [inputError, setInputError] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -127,25 +134,22 @@ export function TerminalSession({
   const onTaskActivityChangeRef = useRef(onTaskActivityChange);
   const onCommandExecutedRef = useRef(onCommandExecuted);
 
-  const fitTerminal = useCallback((fitAddon: FitAddon) => {
+  const fitAndResize = useCallback(() => {
+    const terminal = terminalRef.current;
+    const fitAddon = fitAddonRef.current;
+    const container = containerRef.current;
+    if (!terminal || !fitAddon || !container?.clientWidth || !container.clientHeight) return;
     try {
-      fitAddon.fit();
-      return true;
+      const size = fitTerminalToPty(terminal, fitAddon.proposeDimensions());
+      if (size) resizeQueue.update(size);
     } catch (error) {
-      setResizeError(`终端显示尺寸调整失败：${String(error)}`);
-      return false;
+      setResizeError("终端显示尺寸调整失败：" + String(error));
     }
-  }, []);
+  }, [resizeQueue]);
 
-  const syncTerminalSize = useCallback((sessionId: string, columns: number, rows: number) => {
-    const requestId = ++resizeRequestRef.current;
-    void invoke<void>("resize_terminal", { sessionId, columns, rows })
-      .then(() => {
-        if (resizeRequestRef.current === requestId) setResizeError("");
-      })
-      .catch((error: unknown) => {
-        if (resizeRequestRef.current === requestId) setResizeError(`终端尺寸同步失败：${String(error)}`);
-      });
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    searchInputRef.current?.focus();
   }, []);
 
   const findMatch = useCallback((term: string, direction: "next" | "previous") => {
@@ -241,8 +245,7 @@ export function TerminalSession({
       }
       if (event.type === "keydown" && event.ctrlKey && !event.altKey && event.key.toLowerCase() === "f") {
         event.preventDefault();
-        setSearchOpen(true);
-        searchInputRef.current?.focus();
+        openSearch();
         return false;
       }
       if (event.type !== "keydown" || !event.ctrlKey || !event.shiftKey) return true;
@@ -264,14 +267,6 @@ export function TerminalSession({
       return true;
     });
 
-    const fitAndResize = () => {
-      if (!container.clientWidth || !container.clientHeight) return;
-      if (!fitTerminal(fitAddon)) return;
-      const sessionId = sessionIdRef.current;
-      if (sessionId && terminal.cols > 1 && terminal.rows > 1) {
-        syncTerminalSize(sessionId, terminal.cols, terminal.rows);
-      }
-    };
     const resizeObserver = new ResizeObserver(fitAndResize);
     resizeObserver.observe(container);
     const fitFrame = requestAnimationFrame(fitAndResize);
@@ -285,7 +280,7 @@ export function TerminalSession({
       terminalOutputRef.current = null;
       const sessionId = sessionIdRef.current;
       sessionIdRef.current = "";
-      resizeRequestRef.current += 1;
+      resizeQueue.disconnect();
       if (sessionId) void invoke("close_terminal", { sessionId }).catch(() => {});
       searchAddon.dispose();
       searchAddonRef.current = null;
@@ -293,7 +288,7 @@ export function TerminalSession({
       terminalRef.current = null;
       fitAddonRef.current = null;
     };
-  }, [clientKey, fitTerminal, reconnectScheduler, syncTerminalSize]);
+  }, [clientKey, fitAndResize, openSearch, reconnectScheduler, resizeQueue]);
 
   useEffect(() => {
     const request = insertTextRequest;
@@ -306,8 +301,8 @@ export function TerminalSession({
   useEffect(() => {
     if (!active || searchRequest === 0 || lastSearchRequestRef.current === searchRequest) return;
     lastSearchRequestRef.current = searchRequest;
-    setSearchOpen(true);
-  }, [active, searchRequest]);
+    openSearch();
+  }, [active, openSearch, searchRequest]);
 
   useEffect(() => {
     onSearchOpenChange(clientKey, searchOpen);
@@ -320,13 +315,9 @@ export function TerminalSession({
     else searchAddonRef.current?.clearDecorations();
   }, [findMatch, searchQuery]);
 
-  useEffect(() => {
-    if (!searchOpen || !active) return;
-    const focusFrame = requestAnimationFrame(() => {
-      if (active) searchInputRef.current?.focus();
-    });
-    return () => cancelAnimationFrame(focusFrame);
-  }, [active, searchOpen]);
+  useLayoutEffect(() => {
+    if (searchOpen) searchInputRef.current?.focus();
+  }, [searchOpen]);
 
   const closeSearch = () => {
     setSearchOpen(false);
@@ -355,34 +346,19 @@ export function TerminalSession({
     terminal.options.fontSize = fontSize;
     terminal.options.fontFamily = fontFamily;
     terminal.options.scrollback = scrollbackLines;
-    const fitFrame = requestAnimationFrame(() => {
-      if (containerRef.current?.clientWidth && containerRef.current.clientHeight) {
-        if (!fitTerminal(fitAddon)) return;
-        if (sessionIdRef.current) {
-          syncTerminalSize(sessionIdRef.current, terminal.cols, terminal.rows);
-        }
-      }
-    });
+    const fitFrame = requestAnimationFrame(fitAndResize);
     return () => cancelAnimationFrame(fitFrame);
-  }, [fitTerminal, fontFamily, fontSize, scrollbackLines, syncTerminalSize]);
+  }, [fitAndResize, fontFamily, fontSize, scrollbackLines]);
 
   useEffect(() => {
-    if (!active) return;
-    const fitAddon = fitAddonRef.current;
-    const terminal = terminalRef.current;
-    if (!fitAddon || !terminal) return;
+    if (!active || focusRequest === 0 || lastFocusRequestRef.current === focusRequest) return;
     const focusFrame = requestAnimationFrame(() => {
-      if (!active) return;
-      if (containerRef.current?.clientWidth && containerRef.current.clientHeight) {
-        if (!fitTerminal(fitAddon)) return;
-        if (sessionIdRef.current) {
-          syncTerminalSize(sessionIdRef.current, terminal.cols, terminal.rows);
-        }
-        if (!searchOpen) terminal.focus();
-      }
+      lastFocusRequestRef.current = focusRequest;
+      if (searchOpen) searchInputRef.current?.focus();
+      else terminalRef.current?.focus();
     });
     return () => cancelAnimationFrame(focusFrame);
-  }, [active, fitTerminal, searchOpen, syncTerminalSize]);
+  }, [active, focusRequest, searchOpen]);
 
   useEffect(() => {
     // 重连按钮退出后浏览器可能将焦点留在页面主体
@@ -445,10 +421,10 @@ export function TerminalSession({
         flushStartupOutput();
         terminalOutput.dispose();
         channelClosed = true;
-        resizeRequestRef.current += 1;
+        resizeQueue.disconnect();
         shellPromptDetectedRef.current = false;
-          commandHistoryDraftRef.current = "";
-          commandHistoryCaptureRef.current = false;
+        commandHistoryDraftRef.current = "";
+        commandHistoryCaptureRef.current = false;
         onTaskActivityChangeRef.current(clientKey, false);
         reconnectScheduler.cancelStableReset();
         sessionIdRef.current = "";
@@ -459,10 +435,12 @@ export function TerminalSession({
     };
 
     const startTerminal = () => {
+      fitAndResize();
+      const size = { cols: terminal.cols, rows: terminal.rows };
       void invoke<TerminalStartResult>("start_terminal", {
         id: host.id,
-        columns: Math.max(2, terminal.cols),
-        rows: Math.max(2, terminal.rows),
+        columns: size.cols,
+        rows: size.rows,
         outputChannel: output,
       }).then((result) => {
         if (disposed) {
@@ -475,15 +453,13 @@ export function TerminalSession({
             return;
           }
           sessionIdRef.current = result.sessionId;
+          resizeQueue.connect(result.sessionId, size);
           flushStartupOutput();
-          resizeRequestRef.current += 1;
           setResizeError("");
           setInputError("");
           reconnectScheduler.resetAttemptsAfter(30000);
-          const fitAddon = fitAddonRef.current;
-          if (fitAddon && terminal.cols > 1 && terminal.rows > 1) {
-            if (fitTerminal(fitAddon)) syncTerminalSize(result.sessionId, terminal.cols, terminal.rows);
-          }
+          fitAndResize();
+          resizeQueue.update({ cols: terminal.cols, rows: terminal.rows });
           onStartedRef.current(clientKey, result);
         } else onStartedRef.current(clientKey, result);
       }).catch((error: unknown) => {
@@ -514,7 +490,7 @@ export function TerminalSession({
       terminalOutput.dispose();
       if (terminalOutputRef.current === terminalOutput) terminalOutputRef.current = null;
     };
-  }, [attempt, clientKey, fitTerminal, host.id, reconnectScheduler, syncTerminalSize]);
+  }, [attempt, clientKey, fitAndResize, host.id, reconnectScheduler, resizeQueue]);
 
   const warning = inputError || resizeError;
   return <div className="terminal-session-view">
