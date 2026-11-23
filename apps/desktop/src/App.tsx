@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
@@ -628,7 +628,12 @@ function App() {
   const mcpApprovalSecondsRemaining = pendingMcpApproval
     ? Math.ceil(Math.max(0, pendingMcpApproval.expiresAtUnixMs - approvalClockNow) / 1000)
     : 0;
-  const filteredHosts = hosts.filter((host) => `${host.name} ${host.hostname} ${host.username} ${host.groupName ?? ""}`.toLowerCase().includes(search.toLowerCase()));
+  const searchTerm = search.trim().toLowerCase();
+  const filteredHosts = useMemo(() => {
+    if (!searchTerm) return hosts;
+    return hosts.filter((host) => [host.name, host.hostname, host.username, host.groupName]
+      .some((field) => field?.toLowerCase().includes(searchTerm)));
+  }, [hosts, searchTerm]);
   const queueHostKeyPrompt = useCallback((prompt: HostKeyPrompt) => {
     const isDuplicateSftpPrompt = (candidate: HostKeyPrompt) => candidate.origin === "sftp"
       && prompt.origin === "sftp"
@@ -1068,7 +1073,7 @@ function App() {
     const timer = window.setTimeout(() => {
       setLoadingConnections(true);
       void Promise.all([
-        invoke<Connection[]>("list_connections", { query: search || null }),
+        invoke<Connection[]>("list_connections", { query: null }),
         invoke<ConnectionGroup[]>("list_groups"),
       ]).then(([connections, nextGroups]) => {
         if (cancelled) return;
@@ -1085,7 +1090,7 @@ function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [search, reloadCount]);
+  }, [reloadCount]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -2966,6 +2971,7 @@ function ConnectionPicker({
 }) {
   const t = useLocaleText();
   const visibleHosts = filteredHosts;
+  const searching = search.trim().length > 0;
   const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<string>>(() => new Set());
   const knownGroupIds = new Set(groups.map((group) => group.id));
   const orphanGroupIds = [...new Set(visibleHosts.map((host) => host.groupId).filter((id): id is string => id !== null && id !== "" && !knownGroupIds.has(id)))];
@@ -3010,18 +3016,18 @@ function ConnectionPicker({
       <header className="connection-picker-heading">
         <div><h2>{t("服务器列表")}</h2><p>{t("连接已保存的服务器，开始远程工作")}</p></div>
       </header>
-        {(loading || hosts.length > 0 || search.trim()) && <div className="connection-picker-toolbar">
+        {(loading || hosts.length > 0 || searching) && <div className="connection-picker-toolbar">
           <label className="connection-picker-search"><Search size={17} /><input ref={searchInputRef} aria-label={t("搜索服务器")} placeholder={t("搜索名称、地址或分组…")} value={search} onChange={(event) => onSearchChange(event.target.value)} /></label>
         </div>}
       {loading && <p className="connection-picker-message" role="status">{t("正在读取已保存的服务器…")}</p>}
       {!loading && error && <p className="connection-picker-message connection-picker-error" role="alert">{t(`连接列表读取失败：${error}`)}</p>}
-      {!loading && !error && search.trim() && visibleHosts.length === 0 && <div className="connection-picker-empty"><Search size={23} aria-hidden="true" /><strong>{t("没有匹配的服务器")}</strong><button type="button" className="text-tool" onClick={onClearSearch}>{t("清除搜索")}</button></div>}
-      {!loading && !error && !search.trim() && hosts.length === 0 && groups.length === 0 && <div className="connection-picker-empty connection-picker-empty-onboarding"><span className="connection-picker-empty-icon"><Server size={22} aria-hidden="true" /></span><strong>{t("暂无服务器")}</strong></div>}
+      {!loading && !error && searching && visibleHosts.length === 0 && <div className="connection-picker-empty"><Search size={23} aria-hidden="true" /><strong>{t("没有匹配的服务器")}</strong><button type="button" className="text-tool" onClick={onClearSearch}>{t("清除搜索")}</button></div>}
+      {!loading && !error && !searching && hosts.length === 0 && groups.length === 0 && <div className="connection-picker-empty connection-picker-empty-onboarding"><span className="connection-picker-empty-icon"><Server size={22} aria-hidden="true" /></span><strong>{t("暂无服务器")}</strong></div>}
       {!loading && !error && (pickerGroups.length > 0 || unassignedHosts.length > 0) && <div className="quick-connect-list">
         {pickerGroups.map(({ id, name, group }) => {
           const groupHosts = visibleHosts.filter((host) => host.groupId === id);
-          if (search && groupHosts.length === 0) return null;
-          const collapsed = !search.trim() && collapsedGroupIds.has(id);
+          if (searching && groupHosts.length === 0) return null;
+          const collapsed = !searching && collapsedGroupIds.has(id);
           return <section className="quick-connect-section" key={id}>
             <header className="quick-connect-section-heading">
               <button type="button" className="quick-connect-section-title quick-connect-group-toggle" aria-label={t(collapsed ? "展开分组 {name}" : "收起分组 {name}").replace("{name}", name)} aria-expanded={!collapsed} onClick={() => toggleGroup(id)}>
