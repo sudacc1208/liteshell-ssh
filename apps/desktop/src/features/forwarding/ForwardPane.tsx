@@ -1,6 +1,7 @@
 import { ArrowRight, Circle, LoaderCircle, Network, Play, Square, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useLocaleText } from "../../lib/localization";
+import { isPortForwardDraft, isSafeForwardText, type PortForwardDraft, type SavedPortForwardRule } from "./savedForwardRules";
 
 export type PortForwardMode = "local" | "dynamic_socks" | "remote";
 
@@ -14,26 +15,12 @@ export type PortForwardInfo = {
   status: "running" | "stopped";
 };
 
-export type PortForwardDraft = {
-  connectionId: string;
-} & (
-  | { mode: "local"; localPort: number; remoteHost: string; remotePort: number }
-  | { mode: "dynamic_socks"; localPort: number }
-  | { mode: "remote"; remoteBindAddress: string; remotePort: number; localHost: string; localPort: number }
-);
-
-type SavedPortForwardRule = {
-  id: string;
-  connectionName: string;
-  request: PortForwardDraft;
-};
-
-const savedForwardRulesStorageKey = "termarc.saved-port-forward-rules.v1";
-const maxSavedForwardRules = 100;
-
 type ForwardPaneProps = {
   host: { id: string; name: string } | null;
   forwards: PortForwardInfo[];
+  savedRules: SavedPortForwardRule[];
+  onSaveRule: (request: PortForwardDraft, connectionName: string) => void;
+  onRemoveRule: (ruleId: string) => void;
   isTauri: boolean;
   starting: boolean;
   error: string;
@@ -42,7 +29,9 @@ type ForwardPaneProps = {
   onStop: (forwardId: string) => void;
 };
 
-export function ForwardPane({ host, forwards, isTauri, starting, error, message, onStart, onStop }: ForwardPaneProps) {
+export function ForwardPane({
+  host, forwards, savedRules, onSaveRule, onRemoveRule, isTauri, starting, error, message, onStart, onStop,
+}: ForwardPaneProps) {
   const t = useLocaleText();
   const [mode, setMode] = useState<PortForwardMode>("local");
   const [localPort, setLocalPort] = useState(0);
@@ -52,57 +41,37 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
   const [remoteListenPort, setRemoteListenPort] = useState(0);
   const [localTargetHost, setLocalTargetHost] = useState("127.0.0.1");
   const [localTargetPort, setLocalTargetPort] = useState(8080);
-  const [savedRules, setSavedRules] = useState<SavedPortForwardRule[]>(readSavedForwardRules);
   const [savedRuleFeedback, setSavedRuleFeedback] = useState("");
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!host) return;
-    if (mode === "local") {
-      onStart({ mode, connectionId: host.id, localPort, remoteHost, remotePort });
-    } else if (mode === "dynamic_socks") {
-      onStart({ mode, connectionId: host.id, localPort });
-    } else {
-      onStart({ mode, connectionId: host.id, remoteBindAddress, remotePort: remoteListenPort, localHost: localTargetHost, localPort: localTargetPort });
-    }
-  };
-
-  const validLocalPort = Number.isInteger(localPort) && localPort >= 0 && localPort <= 65535;
-  const validRemoteTarget = mode === "dynamic_socks"
-    || (mode === "local"
-      ? Number.isInteger(remotePort) && remotePort >= 1 && remotePort <= 65535 && Boolean(remoteHost.trim())
-      : Number.isInteger(remoteListenPort) && remoteListenPort >= 0 && remoteListenPort <= 65535
-        && Number.isInteger(localTargetPort) && localTargetPort >= 1 && localTargetPort <= 65535 && Boolean(localTargetHost.trim()));
   const buildCurrentDraft = (): PortForwardDraft | null => {
     if (!host) return null;
     if (mode === "local") return { mode, connectionId: host.id, localPort, remoteHost, remotePort };
     if (mode === "dynamic_socks") return { mode, connectionId: host.id, localPort };
     return { mode, connectionId: host.id, remoteBindAddress, remotePort: remoteListenPort, localHost: localTargetHost, localPort: localTargetPort };
   };
-  const validCurrentDraft = (mode === "remote" ? validRemoteTarget : validLocalPort && validRemoteTarget)
-    && isPortForwardDraft(buildCurrentDraft())
-    && Boolean(host && isSafeForwardText(host.name, 200));
+  const request = buildCurrentDraft();
+  const canStart = isTauri && !starting && isPortForwardDraft(request);
+  const canSave = canStart && host && isSafeForwardText(host.name, 200);
   const visibleSavedRules = host ? savedRules.filter((rule) => rule.request.connectionId === host.id) : [];
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (canStart) onStart(request);
+  };
+
   const saveCurrentRule = () => {
-    const request = buildCurrentDraft();
-    if (!host || !request || !isTauri || starting || !validCurrentDraft) return;
-    const existingRule = savedRules.find((rule) => JSON.stringify(rule.request) === JSON.stringify(request));
-    const nextRules = existingRule
-      ? savedRules.map((rule) => rule.id === existingRule.id ? { ...rule, connectionName: host.name } : rule)
-      : [...savedRules, { id: crypto.randomUUID(), connectionName: host.name, request }].slice(-maxSavedForwardRules);
+    if (!canSave || !host || !request) return;
     try {
-      localStorage.setItem(savedForwardRulesStorageKey, JSON.stringify(nextRules));
-      setSavedRules(nextRules);
+      onSaveRule(request, host.name);
       setSavedRuleFeedback("常用转发规则已保存");
     } catch {
       setSavedRuleFeedback("保存转发规则失败");
     }
   };
+
   const removeSavedRule = (ruleId: string) => {
-    const nextRules = savedRules.filter((rule) => rule.id !== ruleId);
     try {
-      localStorage.setItem(savedForwardRulesStorageKey, JSON.stringify(nextRules));
-      setSavedRules(nextRules);
+      onRemoveRule(ruleId);
       setSavedRuleFeedback("常用转发规则已删除");
     } catch {
       setSavedRuleFeedback("删除转发规则失败");
@@ -183,11 +152,11 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
             </label>
           </>}
           <div className="forwarding-form-actions">
-            <button className="primary-button forwarding-start-button" type="submit" disabled={!isTauri || !host || starting || (mode !== "remote" && !validLocalPort) || !validRemoteTarget}>
+            <button className="primary-button forwarding-start-button" type="submit" disabled={!canStart}>
               {starting ? <LoaderCircle className="loading-icon-bounce" size={15} /> : <Play size={14} />}
               {starting ? t("正在连接…") : t("启动转发")}
             </button>
-            <button className="secondary-button forwarding-save-rule-button" type="button" disabled={!isTauri || !host || starting || !validCurrentDraft} onClick={saveCurrentRule}>{t("保存常用规则")}</button>
+            <button className="secondary-button forwarding-save-rule-button" type="button" disabled={!canSave} onClick={saveCurrentRule}>{t("保存常用规则")}</button>
           </div>
         </form>
         <p className="forwarding-safety-note">
@@ -253,64 +222,6 @@ export function ForwardPane({ host, forwards, isTauri, starting, error, message,
       </section>
     </div>
   );
-}
-
-function readSavedForwardRules(): SavedPortForwardRule[] {
-  try {
-    const stored = localStorage.getItem(savedForwardRulesStorageKey);
-    if (!stored) return [];
-    const parsed: unknown = JSON.parse(stored);
-    if (!Array.isArray(parsed)) return [];
-    const rules = new Map<string, SavedPortForwardRule>();
-    for (const value of parsed) {
-      if (isSavedForwardRule(value)) rules.set(value.id, value);
-    }
-    return [...rules.values()].slice(-maxSavedForwardRules);
-  } catch {
-    return [];
-  }
-}
-
-function isSavedForwardRule(value: unknown): value is SavedPortForwardRule {
-  if (!isRecord(value)) return false;
-  return isSafeForwardText(value.id, 128)
-    && isSafeForwardText(value.connectionName, 200)
-    && isPortForwardDraft(value.request);
-}
-
-function isPortForwardDraft(value: unknown): value is PortForwardDraft {
-  if (!isRecord(value) || !isSafeForwardText(value.connectionId, 128)) return false;
-  if (value.mode === "local") {
-    return isPort(value.localPort, true)
-      && isSafeForwardText(value.remoteHost, 253)
-      && isPort(value.remotePort, false);
-  }
-  if (value.mode === "dynamic_socks") return isPort(value.localPort, true);
-  if (value.mode === "remote") {
-    return (value.remoteBindAddress === "127.0.0.1" || value.remoteBindAddress === "0.0.0.0")
-      && isPort(value.remotePort, true)
-      && isSafeForwardText(value.localHost, 253)
-      && isPort(value.localPort, false);
-  }
-  return false;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isSafeForwardText(value: unknown, maxLength: number): value is string {
-  return typeof value === "string"
-    && value.trim().length > 0
-    && value.length <= maxLength
-    && ![...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
-}
-
-function isPort(value: unknown, allowAutomatic: boolean): value is number {
-  return typeof value === "number"
-    && Number.isInteger(value)
-    && value >= (allowAutomatic ? 0 : 1)
-    && value <= 65535;
 }
 
 function formatSavedForwardRoute(request: PortForwardDraft, t: (text: string) => string): [string, string] {

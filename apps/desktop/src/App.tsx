@@ -13,7 +13,8 @@ import { RemoteDirectoryPane, type RemoteDirectoryEntry, type RemoteFileClipboar
 import { sftpSessionKeysForHostKeyConfirmation } from "./features/sftp/sftpHostKeyRefresh";
 import { TransferQueuePane } from "./features/sftp/TransferQueuePane";
 import { canCancelFileTransfer, canRetryFileTransfer, isFinishedFileTransfer, pendingTransfersForSession, type FileTransferQueueItem, type FileTransferRequest, type FileTransferResult, type FileTransferStreamMessage, type QueuedFileTransfer } from "./features/sftp/transferTypes";
-import { ForwardPane, type PortForwardDraft, type PortForwardInfo } from "./features/forwarding/ForwardPane";
+import { ForwardPane, type PortForwardInfo } from "./features/forwarding/ForwardPane";
+import { useSavedForwardRules, type PortForwardDraft } from "./features/forwarding/savedForwardRules";
 import { defaultApplicationPreferences, resolveLoadedApplicationPreferences, type ApplicationPreferences } from "./lib/applicationPreferences";
 import { LocaleContext, translateText, useLocaleText, type AppLocale } from "./lib/localization";
 import { TooltipLayer } from "./components/TooltipLayer";
@@ -423,6 +424,9 @@ function App() {
   const [remoteFileClipboardsBySession, setRemoteFileClipboardsBySession] = useState<Record<string, RemoteFileClipboard | null>>({});
   const [fileTransfers, setFileTransfers] = useState<QueuedFileTransfer[]>([]);
   const [portForwards, setPortForwards] = useState<PortForwardInfo[]>([]);
+  const { savedRules: savedForwardRules, saveRule: saveForwardRule, removeRule: removeForwardRule } = useSavedForwardRules();
+  const forwardListRevisionRef = useRef(0);
+  const [forwardListFailure, setForwardListFailure] = useState<{ sessionKey: string; message: string } | null>(null);
   const [startingLocalForwardBySession, setStartingLocalForwardBySession] = useState<Record<string, boolean>>({});
   const [localForwardFeedbackBySession, setLocalForwardFeedbackBySession] = useState<Record<string, { error: string; message: string }>>({});
   const [activeTerminalKey, setActiveTerminalKey] = useState("");
@@ -1267,17 +1271,22 @@ function App() {
   };
 
   useEffect(() => {
-    if (!isTauri() || showSessionPicker || activePane !== "转发") return;
+    if (!isTauri() || !workspaceToolsVisible || activePane !== "转发") return;
     let cancelled = false;
     let requestPending = false;
     const refreshForwards = async () => {
       if (requestPending) return;
       requestPending = true;
+      const revision = forwardListRevisionRef.current;
+      const isCurrent = () => !cancelled && forwardListRevisionRef.current === revision;
       try {
         const forwards = await invoke<PortForwardInfo[]>("list_port_forwards");
-        if (!cancelled) setPortForwards(forwards);
+        if (isCurrent()) {
+          setPortForwards(forwards);
+          setForwardListFailure(null);
+        }
       } catch (error) {
-        if (!cancelled) updateForwardFeedback(activeTerminalKey, { error: `读取转发状态失败：${String(error)}` });
+        if (isCurrent()) setForwardListFailure({ sessionKey: activeTerminalKey, message: `读取转发状态失败：${String(error)}` });
       } finally {
         requestPending = false;
       }
@@ -1288,7 +1297,7 @@ function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activePane, activeTerminalKey, showSessionPicker, updateForwardFeedback]);
+  }, [activePane, activeTerminalKey, workspaceToolsVisible]);
 
   useEffect(() => {
     if (!pendingMcpApprovalId || pendingMcpApprovalExpiresAt == null) return;
@@ -1738,6 +1747,8 @@ function App() {
           });
       switch (result.status) {
         case "started":
+          forwardListRevisionRef.current += 1;
+          setForwardListFailure((failure) => failure?.sessionKey === sessionClientKey ? null : failure);
           setPortForwards((current) => [result.forward, ...current.filter((forward) => forward.id !== result.forward.id)]);
           updateForwardFeedback(sessionClientKey, { message: result.forward.mode === "dynamic_socks"
             ? `SOCKS5 代理已启动：${result.forward.listenAddress}`
@@ -1783,10 +1794,11 @@ function App() {
     const forward = portForwards.find((item) => item.id === forwardId);
     updateForwardFeedback(sessionClientKey, { error: "", message: "" });
     try {
-      await invoke<boolean>("stop_port_forward", { forwardId });
-      const forwards = await invoke<PortForwardInfo[]>("list_port_forwards");
-      setPortForwards(forwards);
-      if (forward) appendHostOperationLog(forward.connectionId, { operation: "停止端口转发", detail: forward.listenAddress, status: "success" });
+      const stopped = await invoke<boolean>("stop_port_forward", { forwardId });
+      forwardListRevisionRef.current += 1;
+      setForwardListFailure((failure) => failure?.sessionKey === sessionClientKey ? null : failure);
+      setPortForwards((current) => current.filter((item) => item.id !== forwardId));
+      if (forward && stopped) appendHostOperationLog(forward.connectionId, { operation: "停止端口转发", detail: forward.listenAddress, status: "success" });
     } catch (error) {
       updateForwardFeedback(sessionClientKey, { error: `停止转发失败：${String(error)}` });
       if (forward) appendHostOperationLog(forward.connectionId, { operation: "停止端口转发", detail: forward.listenAddress, status: "failure" });
@@ -2434,6 +2446,7 @@ function App() {
             const sessionClipboard = remoteFileClipboardsBySession[session.clientKey] ?? null;
             const sessionTransfers = fileTransfers.filter((item) => item.sessionKey === session.clientKey);
             const sessionForwardFeedback = localForwardFeedbackBySession[session.clientKey] ?? { error: "", message: "" };
+            const sessionForwardListError = forwardListFailure?.sessionKey === session.clientKey ? forwardListFailure.message : "";
             const operationLogEntries = hostOperationLogs[sessionHost.id] ?? [];
             const shouldMountFilePane = sessionIsActive && sessionPane === "文件" || Boolean(visitedFilePaneBySession[session.clientKey]);
             return <section key={session.clientKey} className="utility-panel" style={{ display: sessionIsActive ? undefined : "none" }} aria-label={`${getTerminalLabel(session)} ${t("会话工具")}`}>
@@ -2463,7 +2476,21 @@ function App() {
                   })} onClipboardChange={(clipboard) => setRemoteFileClipboardsBySession((current) => ({ ...current, [session.clientKey]: clipboard }))} onUpload={(request) => enqueueFileTransfer(session, "upload", request)} onDownload={(request) => enqueueFileTransfer(session, "download", request)} onRemoteCopy={(request) => enqueueFileTransfer(session, "remote_copy", request)} onOperation={appendHostOperationLog} onHostKeyRequired={(result) => onSftpHostKeyRequired(session.clientKey, result)} />}
                 </div>
                 <div className="transfer-panel-wrapper" hidden={sessionPane !== "传输"}><TransferQueuePane items={sessionTransfers} onCancel={cancelFileTransfer} onRetry={retryFileTransfer} onClearFinished={() => clearFinishedFileTransfers(session.clientKey)} /></div>
-                <div hidden={sessionPane !== "转发"}><ForwardPane host={sessionHost} forwards={portForwards.filter((forward) => forward.connectionId === sessionHost.id)} isTauri={isTauri()} starting={Boolean(startingLocalForwardBySession[session.clientKey])} error={sessionForwardFeedback.error} message={sessionForwardFeedback.message} onStart={(request) => void startPortForward(request, session.clientKey)} onStop={(forwardId) => void stopPortForward(forwardId, session.clientKey)} /></div>
+                <div hidden={sessionPane !== "转发"}>
+                  <ForwardPane
+                    host={sessionHost}
+                    forwards={portForwards.filter((forward) => forward.connectionId === sessionHost.id)}
+                    savedRules={savedForwardRules}
+                    onSaveRule={saveForwardRule}
+                    onRemoveRule={removeForwardRule}
+                    isTauri={isTauri()}
+                    starting={Boolean(startingLocalForwardBySession[session.clientKey])}
+                    error={sessionForwardFeedback.error || sessionForwardListError}
+                    message={sessionForwardFeedback.message}
+                    onStart={(request) => void startPortForward(request, session.clientKey)}
+                    onStop={(forwardId) => void stopPortForward(forwardId, session.clientKey)}
+                  />
+                </div>
                 {sessionPane === "日志" && <section className="log-pane" aria-label={t("服务器操作记录")}>
                   <div className="log-pane-heading"><div><h2>{t("服务器操作记录")}</h2><p>{sessionHost.name}</p></div></div>
                   {operationLogEntries.length === 0
