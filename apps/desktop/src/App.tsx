@@ -223,12 +223,6 @@ type TerminalSessionEntry = {
 type TerminalTextInsertRequest = { requestId: number; clientKey: string; text: string };
 
 const panes: UtilityPane[] = ["文件", "传输", "转发", "日志"];
-const workspacePaneKeys: Record<UtilityPane, WorkspacePaneKey> = {
-  文件: "files",
-  传输: "transfers",
-  转发: "forwards",
-  日志: "logs",
-};
 const workspacePaneLabels: Record<WorkspacePaneKey, UtilityPane> = {
   files: "文件",
   transfers: "传输",
@@ -341,10 +335,20 @@ function App() {
   const { alert, confirm } = useMessageDialogs();
   const [hosts, setHosts] = useState<Connection[]>([]);
   const [groups, setGroups] = useState<ConnectionGroup[]>([]);
-  const [defaultActivePane, setDefaultActivePane] = useState<UtilityPane>(workspacePaneLabels[defaultWorkspaceLayoutPreferences.activePane]);
+  const [storedWorkspaceLayout, setStoredWorkspaceLayout] = useState<WorkspaceLayoutPreferences | null>(null);
+  const [workspaceLayoutEdits, setWorkspaceLayoutEdits] = useState<Partial<WorkspaceLayoutPreferences>>({});
+  const workspaceLayout = useMemo(() => ({
+    ...defaultWorkspaceLayoutPreferences,
+    ...storedWorkspaceLayout,
+    ...workspaceLayoutEdits,
+  }), [storedWorkspaceLayout, workspaceLayoutEdits]);
+  const { filePaneSharePercent: fileShare, terminalExpanded, monitorOpen } = workspaceLayout;
+  const defaultActivePane = workspacePaneLabels[workspaceLayout.activePane];
+  const setMonitorOpen = useCallback((open: boolean) => {
+    setWorkspaceLayoutEdits((current) => current.monitorOpen === open ? current : { ...current, monitorOpen: open });
+  }, []);
   const [activePaneBySession, setActivePaneBySession] = useState<Record<string, UtilityPane>>({});
   const [visitedFilePaneBySession, setVisitedFilePaneBySession] = useState<Record<string, boolean>>({});
-  const [monitorOpen, setMonitorOpen] = useState(defaultWorkspaceLayoutPreferences.monitorOpen);
   const [monitorReloadCount, setMonitorReloadCount] = useState(0);
   const [monitorSamples, setMonitorSamples] = useState<Record<string, MonitorSample>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -386,7 +390,6 @@ function App() {
   const [mcpAccessSettings, setMcpAccessSettings] = useState<McpAccessSettings>({ enabled: false, hosts: [] });
   const [mcpAccessSettingsDraft, setMcpAccessSettingsDraft] = useState<McpAccessSettings>({ enabled: false, hosts: [] });
   const [loadingMonitorPreferences, setLoadingMonitorPreferences] = useState(() => isTauri());
-  const [workspaceLayoutLoaded, setWorkspaceLayoutLoaded] = useState(() => !isTauri());
   const [workspaceLayoutError, setWorkspaceLayoutError] = useState("");
   const [savingMonitorPreferences, setSavingMonitorPreferences] = useState(false);
   const [monitorPreferencesError, setMonitorPreferencesError] = useState("");
@@ -445,8 +448,6 @@ function App() {
   const [movingConnection, setMovingConnection] = useState<Connection | null>(null);
   const [groupDialogOpen, setGroupDialogOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<ConnectionGroup | null>(null);
-  const [terminalExpanded, setTerminalExpanded] = useState(defaultWorkspaceLayoutPreferences.terminalExpanded);
-  const [fileShare, setFileShare] = useState(defaultWorkspaceLayoutPreferences.filePaneSharePercent);
   const [search, setSearch] = useState("");
   const [reloadCount, setReloadCount] = useState(0);
   const [loadingConnections, setLoadingConnections] = useState(() => isTauri());
@@ -522,6 +523,7 @@ function App() {
   const fileTransferSpeedSamplesRef = useRef(new Map<string, { bytes: number; sampledAt: number; bytesPerSecond: number | null }>());
   const applicationPreferencesDirtyRef = useRef(false);
   const applicationPreferencesSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const workspaceLayoutSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingApplicationThemeRef = useRef<ApplicationPreferences["theme"] | null>(null);
   const terminalPreferencesDirtyRef = useRef(false);
   const applicationThemeTransitionTimerRef = useRef<number | null>(null);
@@ -1227,12 +1229,7 @@ function App() {
     void invoke<WorkspaceLayoutPreferences>("get_workspace_layout_preferences")
       .then((preferences) => {
         if (cancelled) return;
-        setFileShare(preferences.filePaneSharePercent);
-        setTerminalExpanded(preferences.terminalExpanded);
-        setMonitorOpen(preferences.monitorOpen);
-        setDefaultActivePane(workspacePaneLabels[preferences.activePane]);
-        setWorkspaceLayoutError("");
-        setWorkspaceLayoutLoaded(true);
+        setStoredWorkspaceLayout((current) => current ?? preferences);
       })
       .catch((error: unknown) => {
         if (!cancelled) setWorkspaceLayoutError(`读取工作区布局失败：${String(error)}`);
@@ -1241,27 +1238,31 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!isTauri() || !workspaceLayoutLoaded) return;
+    if (!isTauri() || storedWorkspaceLayout === null || Object.keys(workspaceLayoutEdits).length === 0) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void invoke<WorkspaceLayoutPreferences>("save_workspace_layout_preferences", {
-        preferences: {
-          filePaneSharePercent: fileShare,
-          terminalExpanded,
-          monitorOpen,
-          activePane: workspacePaneKeys[defaultActivePane],
-        },
-      }).then(() => {
-        if (!cancelled) setWorkspaceLayoutError("");
-      }).catch((error: unknown) => {
-        if (!cancelled) setWorkspaceLayoutError(`保存工作区布局失败：${String(error)}`);
-      });
+      workspaceLayoutSaveQueueRef.current = workspaceLayoutSaveQueueRef.current
+        .then(async () => {
+          if (cancelled) return;
+          await invoke<WorkspaceLayoutPreferences>("save_workspace_layout_preferences", { preferences: workspaceLayout });
+          if (!cancelled) setWorkspaceLayoutError("");
+        })
+        .catch((error: unknown) => {
+          if (!cancelled) setWorkspaceLayoutError(`保存工作区布局失败：${String(error)}`);
+        });
     }, 300);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [defaultActivePane, fileShare, monitorOpen, terminalExpanded, workspaceLayoutLoaded]);
+  }, [storedWorkspaceLayout, workspaceLayout, workspaceLayoutEdits]);
+
+  const restoreDefaultWorkspaceLayout = () => {
+    setWorkspaceLayoutEdits({ ...defaultWorkspaceLayoutPreferences });
+    setStoredWorkspaceLayout((current) => current ?? defaultWorkspaceLayoutPreferences);
+    setActivePaneBySession({});
+    setVisitedFilePaneBySession({});
+  };
 
   useEffect(() => {
     if (!isTauri() || showSessionPicker || activePane !== "转发") return;
@@ -1886,7 +1887,7 @@ function App() {
       setVisitedFilePaneBySession((current) => ({ ...current, [clientKey]: true }));
     }
     setActiveTerminalKey(clientKey);
-  }, [defaultActivePane, updateTerminalSessions]);
+  }, [defaultActivePane, setMonitorOpen, updateTerminalSessions]);
 
   const getTerminalLabel = useCallback((session: TerminalSessionEntry) => {
     const match = session.label.match(terminalCopySuffixPattern);
@@ -1930,7 +1931,7 @@ function App() {
     if ((activePaneBySession[clientKey] ?? defaultActivePane) === "文件") {
       setVisitedFilePaneBySession((current) => current[clientKey] ? current : { ...current, [clientKey]: true });
     }
-  }, [activePaneBySession, defaultActivePane]);
+  }, [activePaneBySession, defaultActivePane, setMonitorOpen]);
 
   const openOrSelectHost = useCallback((host: Connection) => {
     const existing = terminalSessions.find((session) => session.clientKey === activeTerminalKey && session.host.id === host.id)
@@ -2348,7 +2349,7 @@ function App() {
             </div>}
             {!settingsOpen && activeTerminal?.status === "disconnected" && <button className="toolbar-button" aria-label={t("重新连接当前终端")} disabled={Boolean(hostKeyPrompt)} onClick={() => reconnectTerminal(activeTerminal.clientKey)}><RotateCcw size={15} aria-hidden="true" />{t("重连")}</button>}
             {!settingsOpen && terminalSessions.length > 0 && !sessionPickerOpen && selectedHost && !selectedHostConnected && <button className="toolbar-button" aria-label={t("连接到所选服务器")} disabled={Boolean(hostKeyPrompt) || terminalSessions.some((session) => session.host.id === selectedHost.id && session.status === "connecting")} onClick={() => openTerminal(selectedHost)}><SquareTerminal size={15} aria-hidden="true" />{t("连接")}</button>}
-            {!settingsOpen && !showSessionPicker && <button className="icon-button" aria-label={terminalExpanded ? t("还原终端") : t("展开终端")} data-tooltip={terminalExpanded ? t("还原终端") : t("展开终端")} onClick={() => setTerminalExpanded((expanded) => !expanded)}>{terminalExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>}
+            {!settingsOpen && !showSessionPicker && <button className="icon-button" aria-label={terminalExpanded ? t("还原终端") : t("展开终端")} data-tooltip={terminalExpanded ? t("还原终端") : t("展开终端")} onClick={() => setWorkspaceLayoutEdits((current) => ({ ...current, terminalExpanded: !(current.terminalExpanded ?? terminalExpanded) }))}>{terminalExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>}
           </div>}
 
           <section id="session-panel" className={`terminal-panel${!activeTerminal && showSessionPicker ? " terminal-panel--dashboard" : ""}`} role="tabpanel" aria-labelledby={activeTerminal ? `session-${activeTerminal.clientKey}` : sessionPickerOpen && terminalSessions.length > 0 ? "session-picker-tab" : undefined} aria-label={activeTerminal ? undefined : showSessionPicker ? t("选择服务器") : t("终端会话")}>
@@ -2369,10 +2370,20 @@ function App() {
               onPointerMove={(event) => {
                 if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
                 const rect = workbenchRef.current?.getBoundingClientRect();
-                if (rect) setFileShare(Math.round(Math.max(24, Math.min(55, (rect.bottom - event.clientY) / rect.height * 100))));
+                if (!rect) return;
+                const share = Math.round(Math.max(24, Math.min(55, (rect.bottom - event.clientY) / rect.height * 100)));
+                setWorkspaceLayoutEdits((current) => current.filePaneSharePercent === share ? current : { ...current, filePaneSharePercent: share });
               }}
               onPointerUp={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }}
-              onKeyDown={(event) => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); setFileShare((value) => Math.max(24, Math.min(55, value + (event.key === "ArrowUp" ? 2 : -2)))); } }}><span /></div>
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                event.preventDefault();
+                const step = event.key === "ArrowUp" ? 2 : -2;
+                setWorkspaceLayoutEdits((current) => {
+                  const share = Math.max(24, Math.min(55, (current.filePaneSharePercent ?? fileShare) + step));
+                  return current.filePaneSharePercent === share ? current : { ...current, filePaneSharePercent: share };
+                });
+              }}><span /></div>
           {terminalSessions.map((session) => {
             const sessionHost = hosts.find((host) => host.id === session.host.id) ?? session.host;
             const sessionPane = activePaneBySession[session.clientKey] ?? defaultActivePane;
@@ -2490,7 +2501,7 @@ function App() {
           </form>
           <section className="settings-preferences-group settings-layout-preferences" aria-label={t("工作区布局")}>
             <h3>{t("工作区布局")}</h3>
-          <button className="secondary-button" onClick={() => { setFileShare(defaultWorkspaceLayoutPreferences.filePaneSharePercent); setMonitorOpen(defaultWorkspaceLayoutPreferences.monitorOpen); setTerminalExpanded(defaultWorkspaceLayoutPreferences.terminalExpanded); setDefaultActivePane(workspacePaneLabels[defaultWorkspaceLayoutPreferences.activePane]); setActivePaneBySession({}); setVisitedFilePaneBySession({}); setWorkspaceLayoutLoaded(true); }}>{t("恢复默认布局")}</button>
+          <button className="secondary-button" onClick={restoreDefaultWorkspaceLayout}>{t("恢复默认布局")}</button>
           {workspaceLayoutError && <p className="settings-error" role="alert">{t(workspaceLayoutError)}</p>}
           </section>
         </div> : settingsTab === "application-info" ? <div className="settings-content settings-application-info-content">
@@ -2995,7 +3006,7 @@ function ConnectionPicker({
   const renderHost = (host: Connection) => <div className="quick-connect-item" key={host.id}>
     <button type="button" className="quick-connect-entry" aria-label={t("连接到 {name}").replace("{name}", host.name)} onClick={() => onConnect(host)}>
       <span className="quick-connect-icon"><Server size={17} aria-hidden="true" /></span>
-      <span className="quick-connect-copy"><strong>{host.name}{host.favorite && <Star size={13} fill="currentColor" aria-label={t("已收藏")} />}</strong><small>{host.hostname}:{host.port}</small></span>
+      <span className="quick-connect-copy"><strong><span title={host.name}>{host.name}</span>{host.favorite && <Star size={13} fill="currentColor" aria-label={t("已收藏")} />}</strong><small title={`${host.hostname}:${host.port}`}>{host.hostname}:{host.port}</small></span>
       <ConnectionState sessions={sessions} hostId={host.id} />
       <span className="quick-connect-action"><SquareTerminal size={15} aria-hidden="true" />{t("连接")}</span>
     </button>
@@ -3082,7 +3093,7 @@ function HomeDashboard({ hosts, sessions, loading, error, onConnect }: {
         {loading && <p className="home-dashboard-message" role="status">{t("正在读取已保存的服务器…")}</p>}
         {!loading && error && <p className="home-dashboard-message home-dashboard-error" role="alert">{t("连接列表读取失败：" + error)}</p>}
         {!loading && !error && quickHosts.length === 0 && <div className="home-dashboard-empty"><Server size={21} aria-hidden="true" /><strong>{t("暂无服务器")}</strong></div>}
-        {!loading && !error && quickHosts.map((host) => <button key={host.id} type="button" className="home-dashboard-host" onClick={() => onConnect(host)}><span className="home-dashboard-host-icon"><Server size={16} aria-hidden="true" /></span><span><strong>{host.name}{host.favorite && <Star size={12} fill="currentColor" aria-label={t("已收藏")} />}</strong><small>{host.hostname}:{host.port}</small></span><span className="home-dashboard-host-action"><SquareTerminal size={14} aria-hidden="true" />{t("连接")}</span></button>)}
+        {!loading && !error && quickHosts.map((host) => <button key={host.id} type="button" className="home-dashboard-host" onClick={() => onConnect(host)}><span className="home-dashboard-host-icon"><Server size={16} aria-hidden="true" /></span><span><strong><span title={host.name}>{host.name}</span>{host.favorite && <Star size={12} fill="currentColor" aria-label={t("已收藏")} />}</strong><small title={`${host.hostname}:${host.port}`}>{host.hostname}:{host.port}</small></span><span className="home-dashboard-host-action"><SquareTerminal size={14} aria-hidden="true" />{t("连接")}</span></button>)}
       </section>
     </div>
   </div>;
