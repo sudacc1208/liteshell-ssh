@@ -26,6 +26,8 @@ LiteShell 目前仍在开发中。提交前请先确认改动符合项目的安�
 
 ```powershell
 cargo fmt --all -- --check
+npm --prefix apps/desktop run build:mcp
+npm --prefix apps/desktop run sbom
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 npm --prefix apps/desktop run typecheck

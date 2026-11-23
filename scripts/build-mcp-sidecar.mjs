@@ -10,6 +10,7 @@ const rustcDetails = execFileSync("rustc", ["-vV"], {
 });
 const hostTriple = rustcDetails.match(/^host: (.+)$/m)?.[1];
 const targetTriple = process.env.TAURI_ENV_TARGET_TRIPLE ?? hostTriple;
+const debug = process.argv.includes("--debug");
 
 if (targetTriple !== "x86_64-pc-windows-msvc") {
   throw new Error(
@@ -21,15 +22,14 @@ execFileSync(
   "cargo",
   [
     "build",
+    "--locked",
     "--manifest-path",
     "Cargo.toml",
     "--package",
     "termarc-mcp-server",
     "--bin",
     "termarc-mcp-server",
-    "--release",
-    "--target",
-    targetTriple,
+    ...(debug ? [] : ["--release", "--target", targetTriple]),
   ],
   { cwd: repositoryRoot, stdio: "inherit" },
 );
@@ -38,8 +38,7 @@ const executableName = "termarc-mcp-server.exe";
 const source = path.join(
   repositoryRoot,
   "target",
-  targetTriple,
-  "release",
+  ...(debug ? ["debug"] : [targetTriple, "release"]),
   executableName,
 );
 const binaryDirectory = path.join(repositoryRoot, "apps", "desktop", "src-tauri", "binaries");

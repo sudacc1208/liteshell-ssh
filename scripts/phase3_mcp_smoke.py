@@ -242,24 +242,36 @@ def wait_for_mcp_audit_state(
     tool_name: str,
     execution_result: str,
     error_kind: str | None,
+    *,
+    pending_delete_path: str | None = None,
     timeout: float = 30,
 ) -> None:
     deadline = time.monotonic() + timeout
     last_state: tuple[str, str | None] | None = None
+    approval: tuple[str, str] | None = None
     while time.monotonic() < deadline:
         with closing(sqlite3.connect(database_path, timeout=1)) as connection:
-            row = connection.execute(
+            last_state = connection.execute(
                 "SELECT execution_result, error_kind FROM audit_events "
                 "WHERE host_id = ? AND tool_name = ? ORDER BY rowid DESC LIMIT 1",
                 (host_id, tool_name),
             ).fetchone()
-        last_state = row
-        if row == (execution_result, error_kind):
+            if pending_delete_path is not None:
+                approval = connection.execute(
+                    "SELECT target_path, decision FROM mcp_approval_requests "
+                    "WHERE host_id = ? AND approval_kind = 'delete_path' "
+                    "ORDER BY created_at_unix_ms DESC LIMIT 1",
+                    (host_id,),
+                ).fetchone()
+        if last_state == (execution_result, error_kind) and (
+            pending_delete_path is None or approval == (pending_delete_path, "pending")
+        ):
             return
         time.sleep(0.02)
+    approval_state = f", pending delete approval was {approval!r}" if pending_delete_path is not None else ""
     raise SystemExit(
         f"MCP audit did not reach {execution_result}/{error_kind} for {tool_name}; "
-        f"last state was {last_state!r}"
+        f"last state was {last_state!r}{approval_state}"
     )
 
 
@@ -289,17 +301,8 @@ def verify_mcp_delete_cancellation(
             "termarc_delete_path",
             "awaiting_approval",
             None,
+            pending_delete_path=target_path,
         )
-        with closing(sqlite3.connect(database_path, timeout=1)) as connection:
-            approval = connection.execute(
-                "SELECT target_path, decision FROM mcp_approval_requests "
-                "WHERE host_id = ? ORDER BY created_at_unix_ms DESC LIMIT 1",
-                (host_id,),
-            ).fetchone()
-        if approval != (target_path, "pending"):
-            raise SystemExit(
-                f"MCP delete did not create the exact pending desktop approval: {approval!r}"
-            )
 
         session.send(
             {

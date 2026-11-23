@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 from pathlib import Path
@@ -9,6 +10,13 @@ from pathlib import Path
 
 def main() -> None:
     repository = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--output", type=Path, default=repository / "docs" / "development" / "dependency-licenses.md"
+    )
+    parser.add_argument("--check", action="store_true", help="检查已有清单是否与当前锁定依赖一致")
+    args = parser.parse_args()
+
     metadata = subprocess.run(
         [
             "cargo",
@@ -38,7 +46,7 @@ def main() -> None:
         for dependency_id in resolved_nodes.get(member, set())
         if dependency_id not in workspace_members
     }
-    third_party = [package for package_id, package in packages.items() if package_id not in workspace_members]
+    third_party = [packages[package_id] for package_id in resolved_nodes if package_id not in workspace_members]
     third_party.sort(key=lambda package: (package["name"].casefold(), package["version"]))
 
     rows = []
@@ -54,8 +62,7 @@ def main() -> None:
             f"{license_name} | {source} |"
         )
 
-    output = repository / "docs" / "development" / "dependency-licenses.md"
-    output.write_text(
+    report = (
         "# Rust 第三方依赖许可证清单\n\n"
         "依据根目录 `Cargo.lock` 与 `cargo metadata --locked --filter-platform x86_64-pc-windows-msvc` 自动生成。"
         "清单包含 Windows x64 构建实际解析到的第三方依赖；许可证字段来自各 crate 发布元数据；"
@@ -67,9 +74,16 @@ def main() -> None:
         "| Crate | 版本 | 依赖关系 | 声明许可证 | 来源 |\n"
         "|---|---:|---|---|---|\n"
         + "\n".join(rows)
-        + "\n",
-        encoding="utf-8",
+        + "\n"
     )
+    output = args.output
+    if args.check:
+        if not output.is_file() or output.read_text(encoding="utf-8") != report:
+            raise SystemExit(f"清单缺失或与锁定的 Windows 依赖不一致：{output}")
+        print(f"Verified {len(third_party)} crates")
+        return
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(report, encoding="utf-8")
     print(f"Wrote {output} ({len(third_party)} crates)")
 
 

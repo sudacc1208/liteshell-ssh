@@ -4,10 +4,9 @@
   "version": "0.1.7",
   "identifier": "dev.termarc.desktop",
   "build": {
-    "beforeDevCommand": "npm run build:mcp && npm run dev",
+    "beforeDevCommand": "npm run build:mcp && npm run sbom && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build && npm run build:mcp:sidecar",
-    "beforeBundleCommand": "npm run sbom -- --release-sidecar",
+    "beforeBuildCommand": "npm run build && npm run build:mcp:sidecar && npm run sbom -- --release-sidecar",
     "frontendDist": "../dist"
   },
   "app": {

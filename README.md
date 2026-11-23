@@ -65,6 +65,8 @@ python scripts/generate_termarc_icon.py
 
 ```powershell
 cargo fmt --all -- --check
+npm --prefix apps/desktop run build:mcp
+npm --prefix apps/desktop run sbom
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 npm --prefix apps/desktop run typecheck

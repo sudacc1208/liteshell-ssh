@@ -12,30 +12,43 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
           components: rustfmt, clippy
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Prepare desktop build resources
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm --prefix apps/desktop run build:mcp
+          npm --prefix apps/desktop run sbom
       - name: Lint Rust workspace
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test Rust workspace
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
       - name: Build Phase 0 validation probes
         run: |
-          cargo build -p termarc-security --example phase0_credential_probe
-          cargo build -p termarc-storage --example phase0_sqlite_probe
-          cargo build -p termarc-mcp-server --features phase0-validation --bin termarc-mcp-phase0
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked -p termarc-security --example phase0_credential_probe
+          cargo build --locked -p termarc-storage --example phase0_sqlite_probe
+          cargo build --locked -p termarc-mcp-server --features phase0-validation --bin termarc-mcp-phase0
       - name: Run local protocol and storage probes
         run: |
-          python scripts/phase0_mcp_smoke.py
+          $PSNativeCommandUseErrorActionPreference = $true
           python scripts/phase0_credentials_smoke.py
           python scripts/phase0_sqlite_mcp_smoke.py
+          python scripts/phase3_mcp_smoke.py
       - name: Verify dependency license inventory
+        shell: pwsh
         run: |
-          python scripts/generate_dependency_licenses.py
-          git diff --exit-code -- docs/development/dependency-licenses.md
+          $PSNativeCommandUseErrorActionPreference = $true
+          $inventory = Join-Path $env:RUNNER_TEMP 'liteshell/dependency-licenses.md'
+          python scripts/generate_dependency_licenses.py --output $inventory
+          python scripts/generate_dependency_licenses.py --output $inventory --check
 
   desktop:
     runs-on: windows-latest

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420",
-    "build:mcp": "cargo build --manifest-path ../../Cargo.toml -p termarc-mcp-server",
+    "build:mcp": "node ../../scripts/build-mcp-sidecar.mjs --debug",
     "build:mcp:sidecar": "node ../../scripts/build-mcp-sidecar.mjs",
     "sbom": "node ../../scripts/generate_sbom.mjs",
     "build": "tsc -b && vite build",
