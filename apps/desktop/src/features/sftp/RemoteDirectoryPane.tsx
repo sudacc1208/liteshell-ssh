@@ -190,10 +190,13 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
   const currentRequestKeyRef = useRef(requestKey);
   const requestGenerationRef = useRef(0);
   const connectionContextVersionRef = useRef(connectionContextVersion);
+  const uploadContextRef = useRef<{ cacheKey: string; sessionId: string | null } | null>(null);
   const pageLoading = pageLoadingRequest?.requestKey === requestKey;
   useLayoutEffect(() => {
     onSelectEntriesRef.current = onSelectEntries;
     onHostKeyRequiredRef.current = onHostKeyRequired;
+    if (uploadContextRef.current && uploadContextRef.current.sessionId !== sessionId) setDirectorySyncOpen(false);
+    uploadContextRef.current = { cacheKey, sessionId };
     if (connectionContextVersionRef.current !== connectionContextVersion) {
       connectionContextVersionRef.current = connectionContextVersion;
       directoryCacheRef.current.clear();
@@ -213,7 +216,8 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
     // 缓存页的位置只用于展示，等首屏刷新后才能继续翻页
     const cached = directoryCacheRef.current.get(cacheKey);
     setDirectoryView(cached ? { requestKey, status: "cached", listing: cached } : null);
-  }, [cacheKey, connectionContextVersion, onClipboardChange, onHostKeyRequired, onSelectEntries, requestKey]);
+  }, [cacheKey, connectionContextVersion, onClipboardChange, onHostKeyRequired, onSelectEntries, requestKey, sessionId]);
+  useLayoutEffect(() => () => { uploadContextRef.current = null; }, []);
   const view = directoryView?.requestKey === requestKey ? directoryView : null;
   const directory = view?.status === "ready" ? view.listing : null;
   const visibleDirectory = view?.status === "cached" ? view.listing : directory;
@@ -595,7 +599,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
   };
 
   const uploadLocalFiles = async (files: Array<{ path: string; name: string }>) => {
-    if (!currentPath || files.length === 0) return;
+    if (!currentPath || files.length === 0 || uploadContextRef.current?.cacheKey !== cacheKey) return;
     if (new Set(files.map((file) => file.name)).size !== files.length) {
       setOperationMessage(t("所选文件包含同名文件，无法上传到同一目录"));
       return;
@@ -615,7 +619,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
       const more = conflicts.length > 4 ? "\n…" : "";
       const message = t("覆盖冲突确认").replace("{count}", String(conflicts.length)).replace("{location}", t("远程"));
       const approved = await confirm({ title: t("确认覆盖"), message: `${message}\n${names}${more}`, kind: "warning" });
-      if (!approved) return;
+      if (!approved || uploadContextRef.current?.cacheKey !== cacheKey) return;
     }
     for (const { file, existing } of plans) {
       onUpload({
@@ -652,6 +656,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
     setOperationMessage("");
     try {
       const items = await invoke<LocalDirectoryEntry[]>("inspect_local_paths", { paths });
+      if (uploadContextRef.current?.cacheKey !== cacheKey) return;
       if (items.some((item) => item.kind !== "file" && item.kind !== "directory")) {
         setOperationMessage(t("符号链接或特殊文件不支持上传"));
         return;

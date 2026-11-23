@@ -982,7 +982,17 @@ function App() {
     overwrite: boolean;
   }) => {
     if (!isTauri()) return;
-    const host = session.host;
+    const current = terminalSessionsRef.current.find((item) => item.clientKey === session.clientKey);
+    if (!current) return;
+    if (current.status !== "connected" || current.sessionId !== session.sessionId) {
+      notifyToast({
+        kind: "error",
+        title: t("文件传输失败"),
+        message: t("终端会话已变化，请重新选择要传输的文件。"),
+      });
+      return;
+    }
+    const host = current.host;
     const id = crypto.randomUUID();
     const request: FileTransferRequest = {
       transferId: id,
@@ -1011,7 +1021,7 @@ function App() {
     recordFileTransferResult(item, "started");
     setActivePaneBySession((current) => ({ ...current, [session.clientKey]: "传输" }));
     runFileTransferQueueRef.current();
-  }, [recordFileTransferResult, updateFileTransfers]);
+  }, [notifyToast, recordFileTransferResult, t, updateFileTransfers]);
 
   const cancelFileTransfer = useCallback((id: string) => {
     const task = fileTransfersRef.current.find((item) => item.id === id);

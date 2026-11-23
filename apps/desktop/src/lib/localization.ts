@@ -1037,6 +1037,7 @@ const dynamicPrefixes: Record<string, string> = {
   "一个文件已传输完成": "One file was transferred successfully.",
   "{count} 个文件已传输完成": "{count} files were transferred successfully.",
   "文件传输失败": "File transfer failed",
+  "终端会话已变化，请重新选择要传输的文件。": "The terminal session changed. Select the files again to transfer them.",
   "部分文件传输失败": "Some file transfers failed",
   "失败文件：{name}。详情请查看传输队列。": "Failed file: {name}. See the transfer queue for details.",
   "{count} 个文件传输失败，详情请查看传输队列。": "{count} files failed to transfer. See the transfer queue for details.",
