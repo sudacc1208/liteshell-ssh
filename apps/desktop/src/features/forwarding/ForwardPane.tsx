@@ -41,7 +41,7 @@ export function ForwardPane({
   const [remoteListenPort, setRemoteListenPort] = useState(0);
   const [localTargetHost, setLocalTargetHost] = useState("127.0.0.1");
   const [localTargetPort, setLocalTargetPort] = useState(8080);
-  const [savedRuleFeedback, setSavedRuleFeedback] = useState("");
+  const [savedRuleFeedback, setSavedRuleFeedback] = useState<{ kind: "error" | "success"; message: string } | null>(null);
 
   const buildCurrentDraft = (): PortForwardDraft | null => {
     if (!host) return null;
@@ -63,18 +63,18 @@ export function ForwardPane({
     if (!canSave || !host || !request) return;
     try {
       onSaveRule(request, host.name);
-      setSavedRuleFeedback("常用转发规则已保存");
+      setSavedRuleFeedback({ kind: "success", message: "常用转发规则已保存" });
     } catch {
-      setSavedRuleFeedback("保存转发规则失败");
+      setSavedRuleFeedback({ kind: "error", message: "保存转发规则失败" });
     }
   };
 
   const removeSavedRule = (ruleId: string) => {
     try {
       onRemoveRule(ruleId);
-      setSavedRuleFeedback("常用转发规则已删除");
+      setSavedRuleFeedback({ kind: "success", message: "常用转发规则已删除" });
     } catch {
-      setSavedRuleFeedback("删除转发规则失败");
+      setSavedRuleFeedback({ kind: "error", message: "删除转发规则失败" });
     }
   };
   const title = t(mode === "local" ? "本地端口转发" : mode === "dynamic_socks" ? "动态 SOCKS5 转发" : "远程端口转发");
@@ -171,7 +171,7 @@ export function ForwardPane({
         {!isTauri && <p className="forwarding-error" role="status">{t("请在 LiteShell 桌面应用中启动 SSH 端口转发。")}</p>}
         {error && <p className="forwarding-error" role="alert">{t(error)}</p>}
         {message && <p className="forwarding-success" role="status">{t(message)}</p>}
-        {savedRuleFeedback && <p className="forwarding-success" role="status">{t(savedRuleFeedback)}</p>}
+        {savedRuleFeedback && <p className={`forwarding-${savedRuleFeedback.kind}`} role={savedRuleFeedback.kind === "error" ? "alert" : "status"}>{t(savedRuleFeedback.message)}</p>}
       </section>
 
       {visibleSavedRules.length > 0 && <section className="forwarding-list-section" aria-label={t("常用转发规则")}>
@@ -186,7 +186,7 @@ export function ForwardPane({
                   <div className="forwarding-route"><code>{source}</code><ArrowRight size={14} /><code>{target}</code></div>
                 </div>
                 <span className="forwarding-mode-label">{t(rule.request.mode === "dynamic_socks" ? "动态 SOCKS5" : rule.request.mode === "remote" ? "远程端口" : "本地端口")}</span>
-                <button className="secondary-button forwarding-saved-start-button" type="button" disabled={!isTauri || starting} onClick={() => { setSavedRuleFeedback(""); onStart(rule.request); }}><Play size={13} />{t("启动")}</button>
+                <button className="secondary-button forwarding-saved-start-button" type="button" disabled={!isTauri || starting} onClick={() => { setSavedRuleFeedback(null); onStart(rule.request); }}><Play size={13} />{t("启动")}</button>
                 <button className="icon-button forwarding-stop-button" type="button" aria-label={`${t("删除规则")} ${rule.connectionName}`} data-tooltip={t("删除规则")} onClick={() => removeSavedRule(rule.id)}><Trash2 size={15} /></button>
               </article>
             );

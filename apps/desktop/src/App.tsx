@@ -32,6 +32,7 @@ const terminalCopySuffixPattern = /(?:（副本(?:\s+(\d+))?）|\s+\(copy(?:\s+(
 const workspaceSidebarWidthStorageKey = "termarc.workspace-sidebar-width.v1";
 const minWorkspaceSidebarWidth = 220;
 const maxWorkspaceSidebarWidth = 420;
+const compactWorkspaceQuery = "(width < 1160px)";
 
 function defaultWorkspaceSidebarWidth(viewportWidth: number) {
   if (viewportWidth <= 520) return 58;
@@ -355,6 +356,9 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [workspaceSidebarWidth, setWorkspaceSidebarWidth] = useState<number | null>(readWorkspaceSidebarWidth);
   const [compactSidebarViewport, setCompactSidebarViewport] = useState(() => window.matchMedia("(max-width: 520px)").matches);
+  const [compactWorkspace, setCompactWorkspace] = useState(() => window.matchMedia(compactWorkspaceQuery).matches);
+  const [compactMonitorOpen, setCompactMonitorOpen] = useState(false);
+  const monitorToggleRef = useRef<HTMLButtonElement>(null);
   const [resizingWorkspaceSidebar, setResizingWorkspaceSidebar] = useState(false);
   const [appWindowMaximized, setAppWindowMaximized] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"preferences" | "application-info" | "mcp">("preferences");
@@ -610,7 +614,12 @@ function App() {
   const selectedHostConnected = Boolean(selectedHostConnectionKey);
   const hasActiveServer = !showSessionPicker && Boolean(activeTerminal && selectedHost);
   const workspaceToolsVisible = hasActiveServer && !terminalExpanded && !settingsOpen;
-  const showMonitor = monitorOpen && hasActiveServer;
+  const showMonitor = hasActiveServer && !settingsOpen && (compactWorkspace ? compactMonitorOpen : monitorOpen);
+  const monitorToggleLabel = t(showMonitor ? "隐藏服务器状态" : "显示服务器状态");
+  const setMonitorDetailsOpen = (open: boolean) => {
+    if (compactWorkspace) setCompactMonitorOpen(open);
+    else setMonitorOpen(open);
+  };
   const showConnectionPicker = showSessionPicker || !selectedHost || !activeTerminal;
   const showWorkspaceSidebar = settingsOpen || showConnectionPicker || showMonitor;
   const maxResizableSidebarWidth = Math.max(minWorkspaceSidebarWidth, Math.min(maxWorkspaceSidebarWidth, window.innerWidth - 300));
@@ -965,10 +974,19 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    const compactViewport = window.matchMedia("(max-width: 520px)");
-    const syncCompactViewport = () => setCompactSidebarViewport(compactViewport.matches);
-    compactViewport.addEventListener("change", syncCompactViewport);
-    return () => compactViewport.removeEventListener("change", syncCompactViewport);
+    const compactSidebar = window.matchMedia("(max-width: 520px)");
+    const compactWorkbench = window.matchMedia(compactWorkspaceQuery);
+    const syncCompactSidebar = () => setCompactSidebarViewport(compactSidebar.matches);
+    const syncCompactWorkspace = () => {
+      setCompactWorkspace(compactWorkbench.matches);
+      if (!compactWorkbench.matches) setCompactMonitorOpen(false);
+    };
+    compactSidebar.addEventListener("change", syncCompactSidebar);
+    compactWorkbench.addEventListener("change", syncCompactWorkspace);
+    return () => {
+      compactSidebar.removeEventListener("change", syncCompactSidebar);
+      compactWorkbench.removeEventListener("change", syncCompactWorkspace);
+    };
   }, []);
   useEffect(() => {
     runFileTransferQueueRef.current = runFileTransferQueue;
@@ -1276,6 +1294,7 @@ function App() {
   const restoreDefaultWorkspaceLayout = () => {
     setWorkspaceLayoutEdits({ ...defaultWorkspaceLayoutPreferences });
     setStoredWorkspaceLayout((current) => current ?? defaultWorkspaceLayoutPreferences);
+    setCompactMonitorOpen(false);
     setActivePaneBySession({});
     setVisitedFilePaneBySession({});
   };
@@ -2262,7 +2281,7 @@ function App() {
           <button type="button" className="toolbar-button app-toolbar-action--connect" onClick={() => openConnectionDialog()}><Plus size={16} aria-hidden="true" />{t("新建连接")}</button>
           {isTauri() && <button type="button" className="toolbar-button app-toolbar-action--import" onClick={() => setSshConfigImportOpen(true)}><FileInput size={16} aria-hidden="true" />{t("导入配置")}</button>}
           <button type="button" className="toolbar-button app-toolbar-action--group" onClick={() => { setEditingGroup(null); setGroupDialogOpen(true); }}><FolderPlus size={16} aria-hidden="true" />{t("新建分组")}</button>
-          <button ref={settingsButtonRef} type="button" className={`toolbar-button app-toolbar-action--settings${settingsOpen ? " active" : ""}`} aria-label={t("设置")} aria-pressed={settingsOpen} onClick={() => showSettings()}><Settings2 size={16} aria-hidden="true" />{t("设置")}</button>
+          <button ref={settingsButtonRef} type="button" className={`toolbar-button app-toolbar-action--settings${settingsOpen ? " active" : ""}`} aria-label={t("设置")} aria-pressed={settingsOpen} onClick={() => settingsOpen ? closeSettings() : showSettings()}><Settings2 size={16} aria-hidden="true" />{t("设置")}</button>
         </nav>
         <div className="app-toolbar-spacer" data-tauri-drag-region="" />
         <button type="button" className="icon-button" aria-label={t(applicationPreferences.theme === "dark" ? "切换到浅色主题" : "切换到深色主题")} data-tooltip={t(applicationPreferences.theme === "dark" ? "切换到浅色主题" : "切换到深色主题")} onClick={() => transitionApplicationTheme(applicationPreferences.theme === "dark" ? "light" : "dark")}>{applicationPreferences.theme === "dark" ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}</button>
@@ -2299,7 +2318,16 @@ function App() {
           onDeleteConnection={(host) => void removeConnection(host)}
           onClearSearch={() => setSearch("")}
         />}
-        {hasActiveServer && selectedHost && activeTerminal && <section className="monitor-details" aria-label={t("服务器状态")} style={{ display: showMonitor && !settingsOpen ? undefined : "none" }}><div className="monitor-close"><span>{t("服务器状态")}</span><button className="icon-button" aria-label={t("关闭服务器状态")} onClick={() => setMonitorOpen(false)}><X size={16} /></button></div><Monitor host={selectedHost} sessionStatus={activeTerminal.status} samplingEnabled={sampleSelectedHostMetrics} cacheKey={selectedHostMonitorCacheKey} cachedSample={selectedHostMonitorSample} reloadKey={monitorReloadCount + reloadCount} preferences={monitorPreferences} onMetricsCollected={saveMonitorSample} onSampleInvalidated={invalidateMonitorSample} onHostKeyRequired={onMonitorHostKeyRequired} /></section>}
+        {hasActiveServer && selectedHost && activeTerminal && <section id="monitor-details" className="monitor-details" aria-label={t("服务器状态")} hidden={!showMonitor}>
+          <div className="monitor-close">
+            <span>{t("服务器状态")}</span>
+            <button className="icon-button" type="button" aria-label={t("关闭服务器状态")} onClick={() => {
+              setMonitorDetailsOpen(false);
+              monitorToggleRef.current?.focus();
+            }}><X size={16} aria-hidden="true" /></button>
+          </div>
+          <Monitor host={selectedHost} sessionStatus={activeTerminal.status} samplingEnabled={sampleSelectedHostMetrics} cacheKey={selectedHostMonitorCacheKey} cachedSample={selectedHostMonitorSample} reloadKey={monitorReloadCount + reloadCount} preferences={monitorPreferences} onMetricsCollected={saveMonitorSample} onSampleInvalidated={invalidateMonitorSample} onHostKeyRequired={onMonitorHostKeyRequired} />
+        </section>}
         </aside>
         {showWorkspaceSidebar && !compactSidebarViewport && <div
           className="workspace-sidebar-resizer"
@@ -2342,7 +2370,7 @@ function App() {
                       cancelTerminalRename();
                     }
                   }} />
-                  : <button id={`session-${session.clientKey}`} role="tab" className="session-tab-select" aria-selected={!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey} aria-controls="session-panel" tabIndex={!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey ? 0 : -1} onClick={(event) => selectTerminalSession(session.clientKey, event.detail > 0)} onDoubleClick={() => beginTerminalRename(session)} onKeyDown={handleSessionTabKeyDown}><ConnectionState status={session.status} /><span className="session-tab-label">{getTerminalLabel(session)}</span></button>}
+                  : <button id={`session-${session.clientKey}`} role="tab" className="session-tab-select" aria-selected={!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey} aria-controls="session-panel" tabIndex={!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey ? 0 : -1} onClick={(event) => selectTerminalSession(session.clientKey, event.detail > 0)} onDoubleClick={() => beginTerminalRename(session)} onKeyDown={handleSessionTabKeyDown}><ConnectionState status={session.status} /><span className="session-tab-label" title={getTerminalLabel(session)}>{getTerminalLabel(session)}</span></button>}
                 <button className="session-tab-close" aria-label={`${t("关闭")} ${getTerminalLabel(session)} ${t("终端会话")}`} onClick={() => void closeTerminal(session.clientKey)}><X size={13} /></button>
               </div>)}
               {settingsOpen && <div className="session-tab session-tab-settings active">
@@ -2353,7 +2381,7 @@ function App() {
             </div>
             {!settingsOpen && <div className="session-bar-spacer" />}
             {!settingsOpen && activeTerminal && !sessionPickerOpen && <button className="icon-button terminal-search-trigger" aria-label={t("查找终端输出")} data-tooltip={!terminalSearchOpenByClient[activeTerminal.clientKey] ? t("查找终端输出（Ctrl+F）") : undefined} onClick={() => requestTerminalSearch(activeTerminal.clientKey)}><Search size={16} aria-hidden="true" /></button>}
-            {!settingsOpen && hasActiveServer && !monitorOpen && <button className="icon-button" aria-label={t("显示服务器状态")} data-tooltip={t("显示服务器状态")} onClick={() => setMonitorOpen(true)}><Activity size={16} aria-hidden="true" /></button>}
+            {!settingsOpen && hasActiveServer && <button ref={monitorToggleRef} className="icon-button session-monitor-toggle" type="button" aria-label={monitorToggleLabel} data-tooltip={monitorToggleLabel} aria-expanded={showMonitor} aria-controls="monitor-details" onClick={() => setMonitorDetailsOpen(!showMonitor)}><Activity size={16} aria-hidden="true" /></button>}
             {activeTerminal && <div className="terminal-history-anchor" hidden={settingsOpen || sessionPickerOpen || activeTerminal.status !== "connected"}>
               {!settingsOpen && !sessionPickerOpen && activeTerminal.status === "connected" && <button type="button" className="icon-button terminal-history-trigger" aria-label={t("历史命令")} aria-expanded={commandHistoryDialogOpen} aria-controls={commandHistoryDialogOpen ? "command-history-popover" : undefined} data-tooltip={!commandHistoryDialogOpen ? t("历史命令") : undefined} onClick={() => {
                 setCommandHistoryDialogOpen((open) => !open);
@@ -2514,17 +2542,6 @@ function App() {
               </div>
             </section>;
           })}
-        </section>
-      </div>
-
-      {sessionContextMenu && contextMenuSession && <div ref={sessionContextMenuRef} className="session-context-menu" role="menu" aria-label={`${getTerminalLabel(contextMenuSession)} ${t("标签操作")}`} style={{ left: sessionContextMenu.x, top: sessionContextMenu.y }} onContextMenu={(event) => event.preventDefault()}>
-        <button type="button" role="menuitem" onClick={() => {
-          setSessionContextMenu(null);
-          duplicateTerminal(contextMenuSession);
-        }}><Copy size={15} aria-hidden="true" />{t("复制标签")}</button>
-      </div>}
-
-      {mcpApprovalError && mcpApprovalRequests.length === 0 && <div className="mcp-approval-error-banner" role="alert">{t(mcpApprovalError)}</div>}
       {settingsOpen && <section id="settings-panel" className={`settings-page settings-page-${settingsTab}`} role="tabpanel" aria-labelledby="settings-tab" aria-label={t("设置")}>
         <div className="settings-tabs"><button aria-pressed={settingsTab === "preferences"} className={settingsTab === "preferences" ? "active" : ""} onClick={() => selectSettingsTab("preferences")}>{t("工作区偏好")}</button><button aria-pressed={settingsTab === "application-info"} className={settingsTab === "application-info" ? "active" : ""} onClick={() => selectSettingsTab("application-info")}>{t("应用信息")}</button><button aria-pressed={settingsTab === "mcp"} className={settingsTab === "mcp" ? "active" : ""} onClick={() => selectSettingsTab("mcp")}>{t("MCP 访问")}</button></div>
         {settingsTab === "preferences" ? <div className="settings-content settings-preferences-content">
@@ -2543,7 +2560,7 @@ function App() {
           <label className="setting-row"><span>{t("终端字体")}</span><select aria-label={t("终端字体")} value={terminalPreferences.fontFamily} disabled={!terminalPreferencesLoaded} onChange={(event) => { setTerminalPreferencesDirty(true); setTerminalPreferencesError(""); setTerminalPreferences((current) => ({ ...current, fontFamily: event.target.value as TerminalPreferences["fontFamily"] })); }}>{Object.entries(terminalFontFamilies).map(([value, family]) => <option key={value} value={value}>{family.label}</option>)}</select></label>
           <label className="setting-row"><span>{t("终端配色")}</span><select aria-label={t("终端配色")} value={terminalPreferences.theme} disabled={!terminalPreferencesLoaded} onChange={(event) => { setTerminalPreferencesDirty(true); setTerminalPreferencesError(""); setTerminalPreferences((current) => ({ ...current, theme: event.target.value as TerminalPreferences["theme"] })); }}><option value="light">{t("浅色")}</option><option value="dark">{t("深色")}</option></select></label>
           <label className="setting-row"><span>{t("终端光标")}</span><select aria-label={t("终端光标")} value={terminalPreferences.cursorStyle} disabled={!terminalPreferencesLoaded} onChange={(event) => { setTerminalPreferencesDirty(true); setTerminalPreferencesError(""); setTerminalPreferences((current) => ({ ...current, cursorStyle: event.target.value as TerminalPreferences["cursorStyle"] })); }}><option value="block">{t("方块")}</option><option value="bar">{t("细竖线")}</option><option value="underline">{t("下划线")}</option></select></label>
-          <label className="setting-row"><span>{t("光标闪烁")}</span><input type="checkbox" checked={terminalPreferences.cursorBlink} disabled={!terminalPreferencesLoaded} onChange={(event) => { setTerminalPreferencesDirty(true); setTerminalPreferencesError(""); setTerminalPreferences((current) => ({ ...current, cursorBlink: event.target.checked })); }} /></label>
+          <label className="setting-row settings-toggle-row"><span>{t("光标闪烁")}</span><span className="settings-switch-control"><input className="settings-switch-input" type="checkbox" checked={terminalPreferences.cursorBlink} disabled={!terminalPreferencesLoaded} onChange={(event) => { setTerminalPreferencesDirty(true); setTerminalPreferencesError(""); setTerminalPreferences((current) => ({ ...current, cursorBlink: event.target.checked })); }} /><span className="settings-switch" aria-hidden="true"><span /></span></span></label>
           <label className="setting-row"><span>{t("滚动缓冲")}</span><select aria-label={t("终端滚动缓冲")} value={terminalScrollbackLines} disabled={!terminalPreferencesLoaded} onChange={(event) => { setTerminalPreferencesDirty(true); setTerminalPreferencesError(""); setTerminalPreferences((current) => ({ ...current, scrollbackLines: Number(event.target.value) })); }}>{terminalScrollbackOptions.map((lines) => <option key={lines} value={lines}>{lines.toLocaleString(applicationPreferences.locale === "en_us" ? "en-US" : "zh-CN")} {t("行")}</option>)}</select></label>
           {!terminalPreferencesLoaded && !terminalPreferencesError && <p className="dialog-note">{t("正在读取终端设置…")}</p>}
           {terminalPreferencesError && <p className="settings-error" role="alert">{t(terminalPreferencesError)}</p>}
@@ -2688,6 +2705,17 @@ function App() {
           </>}
         </form>}
       </section>}
+        </section>
+      </div>
+
+      {sessionContextMenu && contextMenuSession && <div ref={sessionContextMenuRef} className="session-context-menu" role="menu" aria-label={`${getTerminalLabel(contextMenuSession)} ${t("标签操作")}`} style={{ left: sessionContextMenu.x, top: sessionContextMenu.y }} onContextMenu={(event) => event.preventDefault()}>
+        <button type="button" role="menuitem" onClick={() => {
+          setSessionContextMenu(null);
+          duplicateTerminal(contextMenuSession);
+        }}><Copy size={15} aria-hidden="true" />{t("复制标签")}</button>
+      </div>}
+
+      {mcpApprovalError && mcpApprovalRequests.length === 0 && <div className="mcp-approval-error-banner" role="alert">{t(mcpApprovalError)}</div>}
 
       <dialog ref={mcpApprovalDialogRef} className="connection-dialog mcp-approval-dialog" aria-labelledby="mcp-approval-title" onCancel={(event) => { event.preventDefault(); void resolveMcpApproval(false); }}>
         {mcpApprovalRequests[0] && <>
@@ -3158,22 +3186,22 @@ function HomeDashboard({ hosts, sessions, loading, error, onConnect }: {
   const recentHosts = hosts.filter((host) => host.lastConnectedAt).sort((left, right) => (right.lastConnectedAt ?? "").localeCompare(left.lastConnectedAt ?? ""));
   const quickHosts = (recentHosts.length > 0 ? recentHosts : hosts).slice(0, 5);
   const connectedSessions = sessions.filter((session) => session.status === "connected").length;
-  return <div className="home-dashboard">
-    <div className="home-dashboard-stats">
-      <article><span>{t("已保存服务器")}</span><strong>{hosts.length}</strong></article>
-      <article><span>{t("打开的终端")}</span><strong>{sessions.length}</strong></article>
-      <article><span>{t("已连接")}</span><strong>{connectedSessions}</strong></article>
-    </div>
-    <div className="home-dashboard-grid">
-      <section className="home-dashboard-card home-dashboard-recent">
-        <header><div><h2>{t(recentHosts.length > 0 ? "最近连接" : "快速连接")}</h2></div></header>
+  return <section className="home-dashboard" aria-labelledby="home-dashboard-title">
+    <header className="home-dashboard-header">
+      <h2 id="home-dashboard-title">{t(recentHosts.length > 0 ? "最近连接" : "快速连接")}</h2>
+      <dl className="home-dashboard-stats">
+        <div><dt>{t("已保存服务器")}</dt><dd>{hosts.length}</dd></div>
+        <div><dt>{t("打开的终端")}</dt><dd>{sessions.length}</dd></div>
+        <div><dt>{t("已连接")}</dt><dd>{connectedSessions}</dd></div>
+      </dl>
+    </header>
+    <div className="home-dashboard-list">
         {loading && <p className="home-dashboard-message" role="status">{t("正在读取已保存的服务器…")}</p>}
         {!loading && error && <p className="home-dashboard-message home-dashboard-error" role="alert">{t("连接列表读取失败：" + error)}</p>}
         {!loading && !error && quickHosts.length === 0 && <div className="home-dashboard-empty"><Server size={21} aria-hidden="true" /><strong>{t("暂无服务器")}</strong></div>}
         {!loading && !error && quickHosts.map((host) => <button key={host.id} type="button" className="home-dashboard-host" onClick={() => onConnect(host)}><span className="home-dashboard-host-icon"><Server size={16} aria-hidden="true" /></span><span><strong><span title={host.name}>{host.name}</span>{host.favorite && <Star size={12} fill="currentColor" aria-label={t("已收藏")} />}</strong><small title={`${host.hostname}:${host.port}`}>{host.hostname}:{host.port}</small></span><span className="home-dashboard-host-action"><SquareTerminal size={14} aria-hidden="true" />{t("连接")}</span></button>)}
-      </section>
     </div>
-  </div>;
+  </section>;
 }
 
 function MoveGroupDialog({ connection, groups, onClose, onMove }: {

@@ -1,5 +1,7 @@
 import type { Terminal } from "@xterm/xterm";
 
+export const terminalNormalScreenSequence = "\u001b[?47l";
+
 export type TerminalStartScheduler = (callback: () => void) => void;
 
 export function deferTerminalStart(
@@ -26,7 +28,7 @@ export function resetTerminalDisplayForReconnect(
     if (!isCurrent()) return;
     const { active, normal } = terminal.buffer;
     const alternate = active.type === "alternate";
-    const normalScreen = alternate ? "\u001b[?47l" : "";
+    const normalScreen = alternate ? terminalNormalScreenSequence : "";
     const restorePosition = alternate ? `\u001b[${normal.cursorY + 1};${normal.cursorX + 1}H` : "";
     const lineBreak = normal.cursorX > 0 ? "\r\n" : "";
     terminal.write(`${normalScreen}\u001b[!p${restorePosition}${lineBreak}`, () => {

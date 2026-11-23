@@ -207,6 +207,7 @@ const englishText: Record<string, string> = {
   "系统监控": "System monitoring",
   "服务器状态": "Server status",
   "显示服务器状态": "Show server status",
+  "隐藏服务器状态": "Hide server status",
   "关闭服务器状态": "Close server status",
   "地址": "Address",
   "复制服务器地址": "Copy server address",

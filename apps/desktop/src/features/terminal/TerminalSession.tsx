@@ -5,7 +5,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
 import { MAX_AUTO_RECONNECT_ATTEMPTS, ReconnectScheduler } from "./reconnectPolicy";
-import { deferTerminalStart, resetTerminalDisplayForReconnect } from "./terminalStartLifecycle";
+import { deferTerminalStart, resetTerminalDisplayForReconnect, terminalNormalScreenSequence } from "./terminalStartLifecycle";
 import { consumeTerminalCommandHistoryInput } from "./terminalCommandHistory";
 import { isRecognizedShellPrompt, refreshTerminalCursor, terminalInputLine, TerminalOutput } from "./terminalOutput";
 import { fitTerminalToPty, TerminalResizeQueue } from "./terminalResize";
@@ -192,6 +192,8 @@ export function TerminalSession({
     terminal.loadAddon(fitAddon);
     terminal.loadAddon(searchAddon);
     terminal.open(container);
+    // 在远端输出到达前初始化原生光标，服务器后续仍可控制显隐
+    terminal.write(terminalNormalScreenSequence);
     terminalRef.current = terminal;
     fitAddonRef.current = fitAddon;
     searchAddonRef.current = searchAddon;
