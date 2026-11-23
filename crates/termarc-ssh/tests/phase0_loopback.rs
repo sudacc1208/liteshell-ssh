@@ -145,10 +145,10 @@ impl server::Handler for TestSession {
     async fn auth_publickey(
         &mut self,
         user: &str,
-        public_key: &PublicKey,
+        key: server::VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
         Ok(
-            if user == "phase0" && self.authorized_key.as_ref() == Some(public_key) {
+            if user == "phase0" && self.authorized_key.as_ref() == Some(key.public_key) {
                 Auth::Accept
             } else {
                 Auth::reject()
