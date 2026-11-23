@@ -493,6 +493,7 @@ const englishText: Record<string, string> = {
   "项": "items",
   "等待中": "Queued",
   "传输中": "Transferring",
+  "正在取消…": "Cancelling…",
   "已完成": "Completed",
   "已取消": "Cancelled",
   "失败": "Failed",

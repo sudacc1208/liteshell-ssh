@@ -1014,13 +1014,13 @@ button { -webkit-tap-highlight-color: transparent; }
 .transfer-queue-copy span { overflow: hidden; color: var(--app-text-muted); font-size: 13px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .transfer-queue-status { display: inline-flex; min-height: 20px; flex-shrink: 0; align-items: center; gap: 6px; padding: 0; color: var(--app-text-secondary); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; }
 .transfer-queue-status.queued svg { color: var(--amber); }
-.transfer-queue-status.running svg { color: var(--blue-strong); }
+.transfer-queue-status.running svg, .transfer-queue-status.cancelling svg { color: var(--blue-strong); }
 .transfer-queue-status.completed svg { color: var(--success); }
 .transfer-queue-status.failed svg { color: var(--danger); }
 .transfer-queue-status.cancelled svg { color: var(--app-text-muted); }
 .transfer-queue-status.queued { color: var(--amber); }
 .transfer-queue-status.queued::before { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: currentColor; content: ""; }
-.transfer-queue-status.running { color: var(--blue-strong); }
+.transfer-queue-status.running, .transfer-queue-status.cancelling { color: var(--blue-strong); }
 .transfer-queue-status.completed { color: var(--success); }
 .transfer-queue-status.failed { color: var(--danger); }
 .transfer-queue-status.cancelled { color: var(--app-text-muted); }

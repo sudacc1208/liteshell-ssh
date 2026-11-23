@@ -12,7 +12,7 @@ import type { OpenSshConfigHost } from "./features/connections/openSshConfig";
 import { RemoteDirectoryPane, type RemoteDirectoryEntry, type RemoteFileClipboard, type SftpHostKeyEvent } from "./features/sftp/RemoteDirectoryPane";
 import { sftpSessionKeysForHostKeyConfirmation } from "./features/sftp/sftpHostKeyRefresh";
 import { TransferQueuePane } from "./features/sftp/TransferQueuePane";
-import { canRetryFileTransfer, isFinishedFileTransfer, pendingTransfersForSession, type FileTransferQueueItem, type FileTransferRequest, type FileTransferResult, type FileTransferStreamMessage, type QueuedFileTransfer } from "./features/sftp/transferTypes";
+import { canCancelFileTransfer, canRetryFileTransfer, isFinishedFileTransfer, pendingTransfersForSession, type FileTransferQueueItem, type FileTransferRequest, type FileTransferResult, type FileTransferStreamMessage, type QueuedFileTransfer } from "./features/sftp/transferTypes";
 import { ForwardPane, type PortForwardDraft, type PortForwardInfo } from "./features/forwarding/ForwardPane";
 import { defaultApplicationPreferences, resolveLoadedApplicationPreferences, type ApplicationPreferences } from "./lib/applicationPreferences";
 import { LocaleContext, translateText, useLocaleText, type AppLocale } from "./lib/localization";
@@ -515,6 +515,7 @@ function App() {
   const cancelTerminalRenameRef = useRef(false);
   const fileTransferQueueRef = useRef<QueuedFileTransfer[]>([]);
   const fileTransferQueueRunningRef = useRef(false);
+  const activeFileTransferRef = useRef<{ id: string } | null>(null);
   const fileTransferQueuePausedRef = useRef(false);
   const fileTransferPausedForRef = useRef<string | null>(null);
   const retryingFileTransfersRef = useRef(new Set<string>());
@@ -776,6 +777,8 @@ function App() {
       while (fileTransferQueueRef.current.length > 0 && !fileTransferQueuePausedRef.current) {
         const task = fileTransferQueueRef.current.shift();
         if (!task) continue;
+        const attempt = { id: task.id };
+        activeFileTransferRef.current = attempt;
         const markTransferFailed = (error: string, retryable?: boolean) => {
           failedTransferNames.push(task.fileName);
           recordFileTransferResult(task, "failure");
@@ -791,7 +794,7 @@ function App() {
         try {
           const progressChannel = new Channel<FileTransferStreamMessage>();
           progressChannel.onmessage = (message) => {
-            if (message.type === "progress") {
+            if (message.type === "progress" && activeFileTransferRef.current === attempt) {
               const previous = fileTransferSpeedSamplesRef.current.get(task.id);
               if (!previous) return;
               const now = performance.now();
@@ -819,6 +822,7 @@ function App() {
             request: task.request,
             progressChannel,
           });
+          activeFileTransferRef.current = null;
           switch (result.status) {
             case "completed":
               completedTransferCount += 1;
@@ -828,7 +832,7 @@ function App() {
               break;
             case "cancelled":
               recordFileTransferResult(task, "cancelled");
-              updateFileTransfer(task.id, { status: "cancelled" });
+              updateFileTransfer(task.id, { status: "cancelled", error: "" });
               break;
             case "authentication_rejected":
               markTransferFailed("SSH 服务器拒绝了此认证方式或凭据");
@@ -876,6 +880,7 @@ function App() {
         } catch (error) {
           markTransferFailed(String(error));
         } finally {
+          activeFileTransferRef.current = null;
           fileTransferSpeedSamplesRef.current.delete(task.id);
           if (!waitingForHostKey) updateFileTransfer(task.id, { speedBytesPerSecond: null });
           if (!waitingForHostKey) retryingFileTransfersRef.current.delete(task.id);
@@ -996,8 +1001,8 @@ function App() {
   }, [recordFileTransferResult, updateFileTransfers]);
 
   const cancelFileTransfer = useCallback((id: string) => {
-    const task = fileTransfers.find((item) => item.id === id);
-    if (!task) return;
+    const task = fileTransfersRef.current.find((item) => item.id === id);
+    if (!task || !canCancelFileTransfer(task.status)) return;
     if (task.status === "queued") {
       if (fileTransferPausedForRef.current === id) {
         continuePausedFileTransferQueue(id, { status: "cancelled", error: "传输已取消" });
@@ -1009,18 +1014,19 @@ function App() {
       }
       return;
     }
-    if (task.status !== "running") return;
+    const attempt = activeFileTransferRef.current;
+    if (attempt?.id !== id) return;
+    updateFileTransfer(id, { status: "cancelling", error: "" });
     const updateCancellationError = (error: string) => {
-      updateFileTransfers((items) => items.map((item) => item.id === id && item.status === "running"
-        ? { ...item, error }
-        : item));
+      if (activeFileTransferRef.current !== attempt) return;
+      updateFileTransfer(id, { status: "running", error });
     };
     void invoke<boolean>("cancel_file_transfer", { transferId: id })
       .then((accepted) => {
         if (!accepted) updateCancellationError("传输已进入文件保存阶段或已经结束，当前无法取消");
       })
       .catch((error: unknown) => updateCancellationError(`取消传输失败：${String(error)}`));
-  }, [continuePausedFileTransferQueue, fileTransfers, recordFileTransferResult, updateFileTransfer, updateFileTransfers]);
+  }, [continuePausedFileTransferQueue, recordFileTransferResult, updateFileTransfer]);
 
   const retryFileTransfer = useCallback((id: string) => {
     const task = fileTransfers.find((item) => item.id === id);

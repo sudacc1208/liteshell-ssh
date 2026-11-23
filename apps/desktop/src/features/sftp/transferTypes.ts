@@ -1,5 +1,5 @@
 export type FileTransferDirection = "upload" | "download" | "remote_copy";
-export type FileTransferStatus = "queued" | "running" | "completed" | "cancelled" | "failed";
+export type FileTransferStatus = "queued" | "running" | "cancelling" | "completed" | "cancelled" | "failed";
 
 export type FileTransferRequest = {
   transferId: string;
@@ -46,6 +46,10 @@ export type QueuedFileTransfer = FileTransferQueueItem & {
 
 export function canRetryFileTransfer(status: FileTransferStatus, retryable = true, retryPending = false): boolean {
   return status === "failed" && retryable && !retryPending;
+}
+
+export function canCancelFileTransfer(status: FileTransferStatus): boolean {
+  return status === "queued" || status === "running";
 }
 
 export function isFinishedFileTransfer(status: FileTransferStatus): boolean {
