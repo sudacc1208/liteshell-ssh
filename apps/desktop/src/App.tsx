@@ -10,7 +10,7 @@ import { CommandHistoryDialog } from "./features/terminal/CommandHistoryDialog";
 import { SshConfigImportDialog } from "./features/connections/SshConfigImportDialog";
 import { WorkspaceSwitcher, type SwitcherTarget } from "./features/connections/WorkspaceSwitcher";
 import type { OpenSshConfigHost } from "./features/connections/openSshConfig";
-import { RemoteDirectoryPane, type RemoteDirectoryEntry, type RemoteFileClipboard, type SftpHostKeyEvent } from "./features/sftp/RemoteDirectoryPane";
+import { RemoteDirectoryPane, type RemoteFileClipboard, type SftpHostKeyEvent } from "./features/sftp/RemoteDirectoryPane";
 import { sftpSessionKeysForHostKeyConfirmation } from "./features/sftp/sftpHostKeyRefresh";
 import { TransferQueuePane } from "./features/sftp/TransferQueuePane";
 import { canCancelFileTransfer, canRetryFileTransfer, isFinishedFileTransfer, pendingTransfersForSession, type FileTransferQueueItem, type FileTransferRequest, type FileTransferResult, type FileTransferStreamMessage, type QueuedFileTransfer } from "./features/sftp/transferTypes";
@@ -34,6 +34,7 @@ const workspaceSidebarWidthStorageKey = "termarc.workspace-sidebar-width.v1";
 const minWorkspaceSidebarWidth = 220;
 const maxWorkspaceSidebarWidth = 420;
 const compactWorkspaceQuery = "(width < 1160px)";
+const emptySelectedRemotePaths: string[] = [];
 
 function defaultWorkspaceSidebarWidth(viewportWidth: number) {
   if (viewportWidth <= 520) return 58;
@@ -425,7 +426,7 @@ function App() {
   const [sessionContextMenu, setSessionContextMenu] = useState<{ clientKey: string; x: number; y: number } | null>(null);
   const [sftpReloadCountsBySession, setSftpReloadCountsBySession] = useState<Record<string, number>>({});
   const [sftpConnectionContextVersionsByHost, setSftpConnectionContextVersionsByHost] = useState<Record<string, number>>({});
-  const [selectedRemoteFilesBySession, setSelectedRemoteFilesBySession] = useState<Record<string, RemoteDirectoryEntry[]>>({});
+  const [selectedRemotePathsBySession, setSelectedRemotePathsBySession] = useState<Record<string, string[]>>({});
   const [remoteFileClipboardsBySession, setRemoteFileClipboardsBySession] = useState<Record<string, RemoteFileClipboard | null>>({});
   const [fileTransfers, setFileTransfers] = useState<QueuedFileTransfer[]>([]);
   const [portForwards, setPortForwards] = useState<PortForwardInfo[]>([]);
@@ -918,7 +919,7 @@ function App() {
           for (const sessionKey of remoteDirectoriesChanged) next[sessionKey] = (next[sessionKey] ?? 0) + 1;
           return next;
         });
-        setSelectedRemoteFilesBySession((current) => {
+        setSelectedRemotePathsBySession((current) => {
           const next = { ...current };
           for (const sessionKey of remoteDirectoriesChanged) delete next[sessionKey];
           return next;
@@ -2298,7 +2299,7 @@ function App() {
       delete next[clientKey];
       return next;
     });
-    setSelectedRemoteFilesBySession((current) => {
+    setSelectedRemotePathsBySession((current) => {
       const next = { ...current };
       delete next[clientKey];
       return next;
@@ -2563,7 +2564,7 @@ function App() {
             const sessionIsActive = workspaceToolsVisible && activeTerminalKey === session.clientKey;
             const sessionConnectionKey = session.status === "connected" ? session.clientKey : null;
             const sessionSshSessionId = session.status === "connected" ? session.sessionId : null;
-            const sessionSelectedEntries = selectedRemoteFilesBySession[session.clientKey] ?? [];
+            const sessionSelectedPaths = selectedRemotePathsBySession[session.clientKey] ?? emptySelectedRemotePaths;
             const sessionClipboard = remoteFileClipboardsBySession[session.clientKey] ?? null;
             const sessionTransfers = fileTransfers.filter((item) => item.sessionKey === session.clientKey);
             const sessionForwardFeedback = localForwardFeedbackBySession[session.clientKey] ?? { error: "", message: "" };
@@ -2589,12 +2590,16 @@ function App() {
               </div></div>
               <div id={`utility-content-${session.clientKey}`} className="utility-content" role="tabpanel" aria-labelledby={`workspace-tab-${session.clientKey}-${panes.indexOf(sessionPane)}`}>
                 <div className="file-manager-split" hidden={sessionPane !== "文件"}>
-                  {shouldMountFilePane && <RemoteDirectoryPane key={`tab:${session.clientKey}:host:${sessionHost.id}`} host={sessionHost} sessionClientKey={session.clientKey} appTheme={applicationPreferences.theme} connectionKey={sessionConnectionKey} sessionId={sessionSshSessionId} connectionContextVersion={sftpConnectionContextVersionsByHost[sessionHost.id] ?? 0} reloadKey={sftpReloadCountsBySession[session.clientKey] ?? 0} selectedPaths={sessionSelectedEntries.map((entry) => entry.path)} clipboard={sessionClipboard} onSelectEntries={(entries) => setSelectedRemoteFilesBySession((current) => {
-                    const next = { ...current };
-                    if (entries.length > 0) next[session.clientKey] = entries;
-                    else delete next[session.clientKey];
-                    return next;
-                  })} onClipboardChange={(clipboard) => setRemoteFileClipboardsBySession((current) => ({ ...current, [session.clientKey]: clipboard }))} onUpload={(request) => enqueueFileTransfer(session, "upload", request)} onDownload={(request) => enqueueFileTransfer(session, "download", request)} onRemoteCopy={(request) => enqueueFileTransfer(session, "remote_copy", request)} onOperation={appendHostOperationLog} onHostKeyRequired={(result) => onSftpHostKeyRequired(session.clientKey, result)} />}
+                  {shouldMountFilePane && <RemoteDirectoryPane key={`tab:${session.clientKey}:host:${sessionHost.id}`} host={sessionHost} sessionClientKey={session.clientKey} appTheme={applicationPreferences.theme} connectionKey={sessionConnectionKey} sessionId={sessionSshSessionId} connectionContextVersion={sftpConnectionContextVersionsByHost[sessionHost.id] ?? 0} reloadKey={sftpReloadCountsBySession[session.clientKey] ?? 0} selectedPaths={sessionSelectedPaths} clipboard={sessionClipboard} onSelectEntries={(entries) => {
+                    const paths = entries.map((entry) => entry.path);
+                    setSelectedRemotePathsBySession((current) => {
+                      if (paths.length > 0) return { ...current, [session.clientKey]: paths };
+                      if (!current[session.clientKey]) return current;
+                      const next = { ...current };
+                      delete next[session.clientKey];
+                      return next;
+                    });
+                  }} onClipboardChange={(clipboard) => setRemoteFileClipboardsBySession((current) => ({ ...current, [session.clientKey]: clipboard }))} onUpload={(request) => enqueueFileTransfer(session, "upload", request)} onDownload={(request) => enqueueFileTransfer(session, "download", request)} onRemoteCopy={(request) => enqueueFileTransfer(session, "remote_copy", request)} onOperation={appendHostOperationLog} onHostKeyRequired={(result) => onSftpHostKeyRequired(session.clientKey, result)} />}
                 </div>
                 <div className="transfer-panel-wrapper" hidden={sessionPane !== "传输"}><TransferQueuePane items={sessionTransfers} onCancel={cancelFileTransfer} onRetry={retryFileTransfer} onClearFinished={() => clearFinishedFileTransfers(session.clientKey)} /></div>
                 <div hidden={sessionPane !== "转发"}>

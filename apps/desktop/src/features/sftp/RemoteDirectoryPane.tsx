@@ -304,10 +304,11 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
           : compareOptionalNumber(left[sortColumn], right[sortColumn]);
       return comparison * direction || left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
     }), [entries, searchQuery, sortColumn, sortDirection]);
-  const selectedPathSet = new Set(selectedPaths);
-  const selectedEntries = directory && selectedPathSet.size > 0
+  const selectedPathSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
+  const selectedEntries = useMemo(() => directory && selectedPathSet.size > 0
     ? visibleEntries.filter((entry) => selectedPathSet.has(entry.path))
-    : emptyRemoteDirectoryEntries;
+    : emptyRemoteDirectoryEntries, [directory, selectedPathSet, visibleEntries]);
+  const hasSelectedFiles = useMemo(() => selectedEntries.some((entry) => entry.kind === "file"), [selectedEntries]);
   const selectedEntry = selectedEntries.length === 1 ? selectedEntries[0] : null;
   const virtualizeRows = visibleEntries.length > remoteDirectoryVirtualizationThreshold;
   const firstVisibleRow = virtualizeRows
@@ -1221,7 +1222,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
           <label className="remote-directory-search"><Search size={15} aria-hidden="true" /><input ref={searchInputRef} aria-label={t("筛选已加载文件")} aria-keyshortcuts="Control+F" placeholder={t("筛选已加载文件")} value={search} onChange={(event) => changeSearch(event.target.value)} /></label>
           <div className="remote-directory-actions" role="group" aria-label={t("文件操作")}>
             <button type="button" className="remote-directory-button remote-create-button" data-tooltip={t("新建文件夹")} aria-label={t("新建远程文件夹")} disabled={fileActionsDisabled} onClick={createDirectory}><FolderPlus size={15} /></button>
-            <button type="button" className="remote-directory-button remote-download-button" aria-label={t("下载")} data-tooltip={t("下载")} disabled={fileActionsDisabled || selectedEntries.every((entry) => entry.kind !== "file")} onClick={() => void downloadSelectedRemoteFiles()}><Download size={15} /><span>{t("下载")}</span></button>
+            <button type="button" className="remote-directory-button remote-download-button" aria-label={t("下载")} data-tooltip={t("下载")} disabled={fileActionsDisabled || !hasSelectedFiles} onClick={() => void downloadSelectedRemoteFiles()}><Download size={15} /><span>{t("下载")}</span></button>
             <button type="button" className="remote-directory-button directory-sync-start-button" aria-label={t("比较")} data-tooltip={t("比较")} disabled={fileActionsDisabled} onClick={() => { setDirectorySyncInitialItems(null); setDirectorySyncInitialRoot(null); setDirectorySyncDirectionOnly(null); setDirectorySyncRemotePath(currentPath); setDirectorySyncOpen(true); }}><ArrowLeftRight size={15} /><span>{t("比较")}</span></button>
             {remoteClipboard && <button type="button" className="remote-directory-button" aria-label={t("粘贴到当前目录")} data-tooltip={t("粘贴到当前目录")} disabled={fileActionsDisabled} onClick={() => void pasteRemoteClipboard(currentPath)}><ClipboardPaste size={15} /><span>{t("粘贴")}{remoteClipboard.files.length > 1 ? ` (${remoteClipboard.files.length})` : ""}</span></button>}
             <button type="button" className="remote-directory-button remote-upload-button transfer-start-button" disabled={fileActionsDisabled} onClick={() => void uploadSelectedLocalFiles()}><Upload size={15} /><span>{t("上传")}</span></button>
@@ -1401,7 +1402,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
         {fileContextMenu.kind === "entry" && fileContextMenu.entry.kind === "directory" && remoteClipboard && <button type="button" role="menuitem" disabled={operationLoading} onClick={() => { setFileContextMenu(null); void pasteRemoteClipboard(fileContextMenu.entry.path); }}><ClipboardPaste size={15} aria-hidden="true" />{t("粘贴到此文件夹")}{remoteClipboard.files.length > 1 ? ` (${remoteClipboard.files.length})` : ""}</button>}
         {fileContextMenu.kind === "entry" && <button type="button" role="menuitem" onClick={() => void copyRemotePath(fileContextMenu.entry)}><Copy size={15} aria-hidden="true" />{t("复制路径")}</button>}
         {fileContextMenu.kind === "entry" && fileContextMenu.entry.kind === "file" && <button type="button" className="remote-file-preview-action" role="menuitem" disabled={operationLoading} onClick={() => void openTextFile(fileContextMenu.entry)}><Eye size={15} aria-hidden="true" />{t("预览/编辑")}</button>}
-        {fileContextMenu.kind === "entry" && fileContextMenu.entry.kind === "file" && <button type="button" role="menuitem" disabled={operationLoading || selectedEntries.every((entry) => entry.kind !== "file")} onClick={() => { setFileContextMenu(null); void downloadSelectedRemoteFiles(); }}><Download size={15} aria-hidden="true" />{t("下载")}</button>}
+        {fileContextMenu.kind === "entry" && fileContextMenu.entry.kind === "file" && <button type="button" role="menuitem" disabled={operationLoading || !hasSelectedFiles} onClick={() => { setFileContextMenu(null); void downloadSelectedRemoteFiles(); }}><Download size={15} aria-hidden="true" />{t("下载")}</button>}
         {fileContextMenu.kind === "entry" && fileContextMenu.entry.kind === "file" && <button type="button" role="menuitem" aria-keyshortcuts="Control+C" disabled={operationLoading || !hostId} onClick={() => { const entry = fileContextMenu.entry; setFileContextMenu(null); setRemoteClipboardFromSelection("copy", entry); requestAnimationFrame(() => tableRegionRef.current?.focus()); }}><Copy size={15} aria-hidden="true" />{t("复制")}</button>}
         {fileContextMenu.kind === "entry" && fileContextMenu.entry.kind === "file" && <button type="button" role="menuitem" aria-keyshortcuts="Control+X" disabled={operationLoading || !hostId} onClick={() => { const entry = fileContextMenu.entry; setFileContextMenu(null); setRemoteClipboardFromSelection("cut", entry); requestAnimationFrame(() => tableRegionRef.current?.focus()); }}><Scissors size={15} aria-hidden="true" />{t("剪切")}</button>}
         {fileContextMenu.kind === "entry" && fileContextMenu.entry.kind !== "other" && <button type="button" role="menuitem" aria-keyshortcuts="F2" disabled={operationLoading || !selectedEntry || selectedEntry.kind === "other"} onClick={() => { setFileContextMenu(null); void renameSelectedEntry(); }}><Pencil size={15} aria-hidden="true" />{t("重命名")}</button>}
