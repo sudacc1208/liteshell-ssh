@@ -462,6 +462,7 @@ function App() {
   const [groupDialogOpen, setGroupDialogOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<ConnectionGroup | null>(null);
   const [search, setSearch] = useState("");
+  const [collapsedConnectionGroupIds, setCollapsedConnectionGroupIds] = useState<Set<string>>(() => new Set());
   const [reloadCount, setReloadCount] = useState(0);
   const [loadingConnections, setLoadingConnections] = useState(() => isTauri());
   const [connectionError, setConnectionError] = useState("");
@@ -1118,6 +1119,15 @@ function App() {
         if (cancelled) return;
         setHosts(connections);
         setGroups(nextGroups);
+        setCollapsedConnectionGroupIds((current) => {
+          if (current.size === 0) return current;
+          const availableIds = new Set([
+            ...nextGroups.map((group) => group.id),
+            ...connections.map((host) => host.groupId),
+          ]);
+          const remainingIds = [...current].filter((id) => availableIds.has(id));
+          return remainingIds.length === current.size ? current : new Set(remainingIds);
+        });
         setConnectionError("");
       }).catch((error: unknown) => {
         if (!cancelled) setConnectionError(String(error));
@@ -1740,6 +1750,15 @@ function App() {
     setReloadCount((value) => value + 1);
   };
 
+  const toggleConnectionGroup = (groupId: string) => {
+    setCollapsedConnectionGroupIds((current) => {
+      const next = new Set(current);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  };
+
   const beginMcpAccessSettingsLoad = () => {
     setLoadingMcpAccessSettings(true);
     setMcpAccessSettingsError("");
@@ -2357,6 +2376,7 @@ function App() {
         {(showConnectionPicker || settingsOpen) && <ConnectionPicker
           hosts={hosts}
           groups={groups}
+          collapsedGroupIds={collapsedConnectionGroupIds}
           filteredHosts={filteredHosts}
           sessions={terminalSessions}
           loading={loadingConnections}
@@ -2372,6 +2392,7 @@ function App() {
           onSshConfigImportOpenChange={setSshConfigImportOpen}
           onUseImportedSshHost={startImportedSshConnection}
           onManageGroup={(group) => { setEditingGroup(group); setGroupDialogOpen(true); }}
+          onToggleGroup={toggleConnectionGroup}
           onToggleFavorite={(host) => void toggleFavorite(host)}
           onEditConnection={(host) => openConnectionDialog(host)}
           onMoveConnection={(host) => setMovingConnection(host)}
@@ -3111,6 +3132,7 @@ function formatMetricRate(bytesPerSecond: number | null, t: (text: string) => st
 function ConnectionPicker({
   hosts,
   groups,
+  collapsedGroupIds,
   filteredHosts,
   loading,
   error,
@@ -3126,6 +3148,7 @@ function ConnectionPicker({
   onSshConfigImportOpenChange,
   onUseImportedSshHost,
   onManageGroup,
+  onToggleGroup,
   onToggleFavorite,
   onEditConnection,
   onMoveConnection,
@@ -3134,6 +3157,7 @@ function ConnectionPicker({
 }: {
   hosts: Connection[];
   groups: ConnectionGroup[];
+  collapsedGroupIds: ReadonlySet<string>;
   filteredHosts: Connection[];
   sessions: TerminalSessionEntry[];
   loading: boolean;
@@ -3149,6 +3173,7 @@ function ConnectionPicker({
   onSshConfigImportOpenChange: (open: boolean) => void;
   onUseImportedSshHost: (host: OpenSshConfigHost) => void;
   onManageGroup: (group: ConnectionGroup) => void;
+  onToggleGroup: (groupId: string) => void;
   onToggleFavorite: (host: Connection) => void;
   onEditConnection: (host: Connection) => void;
   onMoveConnection: (host: Connection) => void;
@@ -3158,7 +3183,6 @@ function ConnectionPicker({
   const t = useLocaleText();
   const visibleHosts = filteredHosts;
   const searching = search.trim().length > 0;
-  const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<string>>(() => new Set());
   const knownGroupIds = new Set(groups.map((group) => group.id));
   const orphanGroupIds = [...new Set(visibleHosts.map((host) => host.groupId).filter((id): id is string => id !== null && id !== "" && !knownGroupIds.has(id)))];
   const unassignedHosts = visibleHosts.filter((host) => !host.groupId);
@@ -3169,14 +3193,6 @@ function ConnectionPicker({
   const closeConnectionMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
     const menu = event.currentTarget.closest("details");
     if (menu instanceof HTMLDetailsElement) menu.open = false;
-  };
-  const toggleGroup = (groupId: string) => {
-    setCollapsedGroupIds((current) => {
-      const next = new Set(current);
-      if (next.has(groupId)) next.delete(groupId);
-      else next.add(groupId);
-      return next;
-    });
   };
   const renderHost = (host: Connection) => <div className="quick-connect-item" key={host.id}>
     <button type="button" className="quick-connect-entry" aria-label={t("连接到 {name}").replace("{name}", host.name)} onClick={() => onConnect(host)}>
@@ -3214,12 +3230,15 @@ function ConnectionPicker({
           const groupHosts = visibleHosts.filter((host) => host.groupId === id);
           if (searching && groupHosts.length === 0) return null;
           const collapsed = !searching && collapsedGroupIds.has(id);
+          const groupTitle = <>
+            {collapsed ? <Folder size={16} aria-hidden="true" /> : <FolderOpen size={16} aria-hidden="true" />}
+            <strong>{name}</strong><span>{groupHosts.length}</span>
+          </>;
           return <section className="quick-connect-section" key={id}>
             <header className="quick-connect-section-heading">
-              <button type="button" className="quick-connect-section-title quick-connect-group-toggle" aria-label={t(collapsed ? "展开分组 {name}" : "收起分组 {name}").replace("{name}", name)} aria-expanded={!collapsed} onClick={() => toggleGroup(id)}>
-                {collapsed ? <Folder size={16} aria-hidden="true" /> : <FolderOpen size={16} aria-hidden="true" />}
-                <strong>{name}</strong><span>{groupHosts.length}</span>
-              </button>
+              {searching
+                ? <div className="quick-connect-section-title">{groupTitle}</div>
+                : <button type="button" className="quick-connect-section-title quick-connect-group-toggle" aria-label={t(collapsed ? "展开分组 {name}" : "收起分组 {name}").replace("{name}", name)} aria-expanded={!collapsed} onClick={() => onToggleGroup(id)}>{groupTitle}</button>}
               {group && <button type="button" className="quick-connect-group-manage" aria-label={t("管理分组 {name}").replace("{name}", name)} data-tooltip={t("管理分组")} onClick={() => onManageGroup(group)}><MoreHorizontal size={17} /></button>}
             </header>
             {!collapsed && <div className="quick-connect-section-hosts">
