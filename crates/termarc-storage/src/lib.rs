@@ -1227,6 +1227,14 @@ impl Store {
         Ok(result.rows_affected() > 0)
     }
 
+    /// 检查连接的活动记录是否存在
+    pub async fn has_connection_activity(&self, id: &str) -> sqlx::Result<bool> {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM host_activity WHERE host_id = ?)")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+    }
+
     /// 记录一次成功建立的 SSH 会话
     pub async fn record_connection_success(&self, id: &str) -> sqlx::Result<bool> {
         let result = sqlx::query(

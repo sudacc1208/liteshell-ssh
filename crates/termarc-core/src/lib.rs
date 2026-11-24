@@ -2369,6 +2369,7 @@ impl AppCore {
                 session.binding.matches(&connection, &pins) && !session.control.is_closed()
             })
             .map(|session| session.control.clone());
+        let reused_terminal = terminal_control.is_some();
         let snapshot = if let Some(control) = terminal_control {
             control.read_linux_metrics(timeout_duration).await?
         } else {
@@ -2408,12 +2409,28 @@ impl AppCore {
                 Err(termarc_ssh::LinuxMetricsError::Failed(error)) => bail!("{error}"),
             }
         };
+        self.complete_server_metrics_sample(id, snapshot, reused_terminal)
+            .await
+    }
+
+    async fn complete_server_metrics_sample(
+        &self,
+        id: &str,
+        snapshot: termarc_ssh::LinuxMetricsSnapshot,
+        reused_terminal: bool,
+    ) -> Result<ServerMetricsResult> {
         let sampled_at_unix_ms = unix_time_milliseconds()
             .inspect_err(
                 |error| tracing::warn!(host_id = id, %error, "监控采样时间无效，跳过持久化"),
             )
             .ok();
-        if !self.store.record_connection_success(id).await? {
+        let _session_lifecycle = self.session_lifecycle.lock().await;
+        let connection_exists = if reused_terminal {
+            self.store.has_connection_activity(id).await?
+        } else {
+            self.store.record_connection_success(id).await?
+        };
+        if !connection_exists {
             bail!("连接配置已被删除，系统指标采集结果已丢弃");
         }
 
@@ -7343,6 +7360,119 @@ mod tests {
         assert_eq!(result.swap_used_bytes, Some(0));
         assert_eq!(result.swap_usage_percent, None);
         assert_eq!(result.network_interfaces[0].receive_bytes_per_second, None);
+    }
+
+    async fn monitor_test_core(database: &TestDatabase, host_id: &str) -> AppCore {
+        let store = Store::open_writable(&database.path)
+            .await
+            .expect("open the monitor test database");
+        store
+            .migrate()
+            .await
+            .expect("migrate the monitor test database");
+        let credential_ref = format!("monitor-test-{}", Uuid::new_v4());
+        store
+            .create_connection(&ConnectionStorageInput {
+                id: host_id,
+                group_id: None,
+                name: "Monitor activity test host",
+                hostname: "127.0.0.1",
+                port: 22,
+                username: "test",
+                auth_kind: "password",
+                connect_timeout_secs: 1,
+                auto_reconnect: false,
+                jump_host_id: None,
+                credential_ref: &credential_ref,
+                host_key_pin: None,
+            })
+            .await
+            .expect("create the monitor test connection");
+        AppCore::new(store)
+    }
+
+    #[tokio::test]
+    async fn monitor_reuse_preserves_connection_recency_and_persists_history() {
+        let database = TestDatabase::new();
+        let host_id = "monitor-activity-host";
+        let core = monitor_test_core(&database, host_id).await;
+        let snapshot = termarc_ssh::LinuxMetricsSnapshot {
+            memory_total_bytes: 4096,
+            memory_available_bytes: 1024,
+            ..Default::default()
+        };
+
+        let result = core
+            .complete_server_metrics_sample(host_id, snapshot, true)
+            .await
+            .expect("complete the reused session sample");
+        let ServerMetricsResult::Collected {
+            sampled_at_unix_ms: Some(sampled_at_unix_ms),
+            ..
+        } = result
+        else {
+            panic!("expected a collected sample with its timestamp");
+        };
+        let connection = core
+            .store
+            .get_connection(host_id)
+            .await
+            .expect("read the connection after the reused session sample")
+            .expect("the monitor test connection exists");
+        assert_eq!(connection.last_connected_at, None);
+
+        let history = core
+            .get_monitor_history(host_id, 1)
+            .await
+            .expect("read the persisted monitor sample");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].sampled_at_unix_ms, sampled_at_unix_ms);
+        assert_eq!(history[0].memory_usage_percent, Some(75.0));
+
+        core.complete_server_metrics_sample(host_id, Default::default(), false)
+            .await
+            .expect("complete the newly established connection sample");
+        let connection = core
+            .store
+            .get_connection(host_id)
+            .await
+            .expect("read the connection after the newly established session")
+            .expect("the monitor test connection exists");
+        assert!(connection.last_connected_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn monitor_sample_queued_after_connection_deletion_is_discarded() {
+        let database = TestDatabase::new();
+        let host_id = "monitor-deleted-host";
+        let core = monitor_test_core(&database, host_id).await;
+        core.complete_server_metrics_sample(host_id, Default::default(), false)
+            .await
+            .expect("seed monitor history and the sample cache");
+
+        let session_guard = core.session_lifecycle.lock().await;
+        let mut deletion = std::pin::pin!(core.delete_connection(host_id));
+        let mut sampling =
+            std::pin::pin!(core.complete_server_metrics_sample(host_id, Default::default(), true));
+        // 删除先进入生命周期锁的等待队列，随后才完成在途采样
+        std::future::poll_fn(|context| {
+            assert!(deletion.as_mut().poll(context).is_pending());
+            assert!(sampling.as_mut().poll(context).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(session_guard);
+
+        deletion.await.expect("delete the monitored connection");
+        let error = sampling.await.expect_err("discard the late monitor sample");
+        assert!(error.to_string().contains("连接配置已被删除"));
+        assert!(!core.metrics_samples.lock().unwrap().contains_key(host_id));
+        assert!(
+            core.get_monitor_history(host_id, 1)
+                .await
+                .expect("read monitor history after deletion")
+                .is_empty()
+        );
     }
 
     #[test]
