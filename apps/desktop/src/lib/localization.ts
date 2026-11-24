@@ -1021,6 +1021,8 @@ const dynamicPrefixes: Record<string, string> = {
   "重命名失败：": "Rename failed: ",
   "读取连接列表失败：": "Failed to load connections: ",
   "连接列表读取失败：": "Failed to load connections: ",
+  "更新收藏失败：": "Failed to update favorite status: ",
+  "删除连接失败：": "Failed to delete connection: ",
   "移动失败：": "Move failed: ",
   "MCP Server 检查失败：": "MCP Server check failed: ",
   "MCP Server 检查任务失败：": "MCP Server check task failed: ",

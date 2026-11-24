@@ -782,6 +782,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .quick-connect-group-manage, .quick-connect-menu summary { width: 28px; height: 28px; flex-basis: 28px; }
 .quick-connect-empty-group { padding: 9px 8px; font-size: 13px; }
 .quick-connect-item { flex-wrap: nowrap; margin: 1px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; transition: background-color 160ms var(--motion-ease); }
+.quick-connect-item:has(> .quick-connect-error) { flex-wrap: wrap; }
 .quick-connect-item:hover { background: var(--app-surface-hover); }
 .quick-connect-entry { width: auto; min-height: 64px; gap: 11px; padding: 8px 6px; border-radius: 4px; background: transparent; }
 .quick-connect-entry:hover, .quick-connect-entry:focus-visible { background: var(--app-surface-hover); }

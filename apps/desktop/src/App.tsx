@@ -513,7 +513,7 @@ function App() {
       if (removalTimer !== undefined) window.clearTimeout(removalTimer);
     };
   }, [applicationPreferences.locale, applicationPreferences.theme, applicationPreferencesLoaded, applicationPreferencesError, loadingConnections]);
-  const [connectionActionMessage, setConnectionActionMessage] = useState<{ hostId: string; message: string } | null>(null);
+  const [connectionActionMessage, setConnectionActionMessage] = useState<{ hostId: string; message: string; operation?: "favorite" | "delete" } | null>(null);
   const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyPrompt | null>(null);
   const [confirmingHostKey, setConfirmingHostKey] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -1730,9 +1730,10 @@ function App() {
   const toggleFavorite = async (connection: Connection) => {
     try {
       await invoke("set_favorite", { id: connection.id, favorite: !connection.favorite });
+      setConnectionActionMessage((current) => current?.hostId === connection.id && current.operation === "favorite" ? null : current);
       setReloadCount((value) => value + 1);
     } catch (error) {
-      setConnectionError(String(error));
+      setConnectionActionMessage({ hostId: connection.id, operation: "favorite", message: `更新收藏失败：${String(error)}` });
     }
   };
 
@@ -1740,9 +1741,10 @@ function App() {
     if (!(await confirm({ title: t("删除连接"), message: t("连接删除确认").replace("{name}", connection.name), kind: "warning" }))) return;
     try {
       await invoke("delete_connection", { id: connection.id });
+      setConnectionActionMessage((current) => current?.hostId === connection.id ? null : current);
       setReloadCount((value) => value + 1);
     } catch (error) {
-      setConnectionError(String(error));
+      setConnectionActionMessage({ hostId: connection.id, operation: "delete", message: `删除连接失败：${String(error)}` });
     }
   };
 
