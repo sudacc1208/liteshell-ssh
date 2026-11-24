@@ -2870,7 +2870,7 @@ type ServerMetrics = {
   disks: { mountPoint: string; totalBytes: number; usedBytes: number; usagePercent: number | null }[];
 };
 type ServerMetricsResult =
-  | { status: "collected"; metrics: ServerMetrics }
+  | { status: "collected"; metrics: ServerMetrics; sampledAtUnixMs?: number }
   | { status: "authentication_rejected" }
   | SftpHostKeyEvent;
 
@@ -2913,7 +2913,7 @@ function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample,
         if (cancelled) return;
         switch (result.status) {
           case "collected":
-            onMetricsCollected(cacheKey, { metrics: result.metrics, updatedAt: Date.now() });
+            onMetricsCollected(cacheKey, { metrics: result.metrics, updatedAt: result.sampledAtUnixMs ?? Date.now() });
             setMonitorError(null);
             break;
           case "authentication_rejected":

@@ -1,16 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-
-type MonitorHistoryPoint = {
-  sampledAtUnixMs: number;
-  cpuUsagePercent: number | null;
-  memoryUsagePercent: number | null;
-  networkReceiveBytesPerSecond: number | null;
-  networkTransmitBytesPerSecond: number | null;
-};
+import { chartHeight, chartWidth, getMonitorHistoryWindow, monitorSeriesPath, type MonitorHistoryPoint } from "./monitorHistory";
 
 type MonitorTrendSample = {
-  metrics: Pick<MonitorHistoryPoint, "cpuUsagePercent" | "memoryUsagePercent" | "networkReceiveBytesPerSecond" | "networkTransmitBytesPerSecond">;
+  metrics: Omit<MonitorHistoryPoint, "sampledAtUnixMs">;
   updatedAt: number;
 };
 
@@ -31,10 +24,6 @@ const monitorTrendRanges = [
   { hours: 168, label: "7 天", startLabel: "7 天前" },
   { hours: 720, label: "30 天", startLabel: "30 天前" },
 ] as const;
-
-const chartWidth = 240;
-const chartHeight = 56;
-const chartPadding = { left: 2, right: 2, top: 4, bottom: 4 };
 
 type NetworkSample = {
   updatedAt: number;
@@ -63,16 +52,19 @@ export function MonitorNetworkTrend({ samples, interfaceName, t, formatRate }: {
       networkTransmitBytesPerSecond: interfaceName ? network?.transmitBytesPerSecond ?? null : sample.metrics.networkTransmitBytesPerSecond,
     };
   });
-  const maximum = Math.max(1, ...points.flatMap((point) => [point.networkReceiveBytesPerSecond ?? 0, point.networkTransmitBytesPerSecond ?? 0]));
-  const hasTrend = points.filter((point) => point.networkReceiveBytesPerSecond !== null || point.networkTransmitBytesPerSecond !== null).length > 1;
+  const maximum = getNetworkScale(points);
+  const receivePath = monitorSeriesPath(points, "networkReceiveBytesPerSecond", maximum, rangeStart, now);
+  const sendPath = monitorSeriesPath(points, "networkTransmitBytesPerSecond", maximum, rangeStart, now);
+  const hasTrend = Boolean(receivePath || sendPath);
+  const emptyTrendLabel = t("趋势数据积累中");
   return <div className="monitor-live-network">
     <div className="monitor-history-legend network"><span className="receive"><i />{t("接收")}</span><span className="send"><i />{t("发送")}</span><small>{formatRate(maximum)}</small></div>
-    <svg className="monitor-history-chart network" viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label={t("最近一分钟网络趋势")}>
+    <svg className="monitor-history-chart network" viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label={hasTrend ? t("最近一分钟网络趋势") : emptyTrendLabel}>
       <path className="monitor-history-grid" d={`M0 5H${chartWidth} M0 ${chartHeight / 2}H${chartWidth} M0 ${chartHeight - 5}H${chartWidth}`} />
       {hasTrend ? <>
-        <path className="receive" d={linePath(points, (point) => point.networkReceiveBytesPerSecond, maximum, rangeStart, now)} />
-        <path className="send" d={linePath(points, (point) => point.networkTransmitBytesPerSecond, maximum, rangeStart, now)} />
-      </> : <text className="monitor-history-empty" x={chartWidth / 2} y={chartHeight / 2 + 4} textAnchor="middle">{t("趋势数据积累中")}</text>}
+        {receivePath && <path className="receive" d={receivePath} />}
+        {sendPath && <path className="send" d={sendPath} />}
+      </> : <text className="monitor-history-empty" x={chartWidth / 2} y={chartHeight / 2 + 4} textAnchor="middle">{emptyTrendLabel}</text>}
     </svg>
     <div className="monitor-history-time-axis"><span>{t("60 秒前")}</span><span>{t("现在")}</span></div>
   </div>;
@@ -100,32 +92,25 @@ export function MonitorTrend({ hostId, retentionDays, currentSample, t }: Monito
     return () => { cancelled = true; };
   }, [hostId, selectedRangeHours, historyKey, refreshMinute]);
 
-  const now = currentSample.updatedAt;
-  const rangeStart = now - selectedRangeHours * 60 * 60 * 1000;
-  const historyError = historyResult?.key === historyKey ? historyResult.error ?? "" : "";
-  const points = useMemo(() => {
-    const historyPoints = historyResult?.key === historyKey ? historyResult.points ?? [] : [];
-    const currentMinute = Math.floor(currentSample.updatedAt / 60_000) * 60_000;
-    const stored = historyPoints.filter((point) => point.sampledAtUnixMs !== currentMinute);
-    return [...stored, {
-      sampledAtUnixMs: currentSample.updatedAt,
-      ...currentSample.metrics,
-    }]
-      .filter((point) => point.sampledAtUnixMs >= rangeStart && point.sampledAtUnixMs <= now)
-      .sort((left, right) => left.sampledAtUnixMs - right.sampledAtUnixMs);
-  }, [currentSample, historyKey, historyResult, now, rangeStart]);
+  const history = historyResult?.key === historyKey ? historyResult : null;
+  const historyPending = isTauri() && history === null;
+  const historyError = history?.error ?? "";
+  const { points, rangeStart, rangeEnd } = useMemo(() => getMonitorHistoryWindow(
+    history?.points ?? [],
+    { ...currentSample.metrics, sampledAtUnixMs: currentSample.updatedAt },
+    selectedRangeHours * 3_600_000,
+  ), [history, currentSample, selectedRangeHours]);
 
-  const hasResourceTrend = points.filter((point) => point.cpuUsagePercent !== null).length > 1
-    || points.filter((point) => point.memoryUsagePercent !== null).length > 1;
-  const hasNetworkTrend = points.filter((point) => point.networkReceiveBytesPerSecond !== null).length > 1
-    || points.filter((point) => point.networkTransmitBytesPerSecond !== null).length > 1;
-  const emptyTrendLabel = historyError ? t("历史趋势暂不可用") : t("趋势数据积累中");
-  const networkScale = Math.max(1, ...points.flatMap((point) => [
-    point.networkReceiveBytesPerSecond ?? 0,
-    point.networkTransmitBytesPerSecond ?? 0,
-  ]));
+  const networkScale = getNetworkScale(points);
+  const cpuPath = monitorSeriesPath(points, "cpuUsagePercent", 100, rangeStart, rangeEnd);
+  const memoryPath = monitorSeriesPath(points, "memoryUsagePercent", 100, rangeStart, rangeEnd);
+  const receivePath = monitorSeriesPath(points, "networkReceiveBytesPerSecond", networkScale, rangeStart, rangeEnd);
+  const sendPath = monitorSeriesPath(points, "networkTransmitBytesPerSecond", networkScale, rangeStart, rangeEnd);
+  const hasResourceTrend = Boolean(cpuPath || memoryPath);
+  const hasNetworkTrend = Boolean(receivePath || sendPath);
+  const emptyTrendLabel = t(historyError ? "历史趋势暂不可用" : historyPending ? "正在读取…" : "趋势数据积累中");
 
-  return <section className="monitor-history" aria-label={t("监控趋势")}>
+  return <section className="monitor-history" aria-label={t("监控趋势")} aria-busy={historyPending}>
     <div className="monitor-history-heading">
       <strong>{t("趋势")}</strong>
       <div className="monitor-history-ranges" role="group" aria-label={t("监控趋势范围")}>
@@ -146,8 +131,8 @@ export function MonitorTrend({ hostId, retentionDays, currentSample, t }: Monito
       {hasResourceTrend
         ? <>
             <path className="monitor-history-grid" d={`M0 5H${chartWidth} M0 ${chartHeight / 2}H${chartWidth} M0 ${chartHeight - 5}H${chartWidth}`} />
-            <path className="cpu" d={linePath(points, (point) => point.cpuUsagePercent, 100, rangeStart, now)} />
-            <path className="memory" d={linePath(points, (point) => point.memoryUsagePercent, 100, rangeStart, now)} />
+            {cpuPath && <path className="cpu" d={cpuPath} />}
+            {memoryPath && <path className="memory" d={memoryPath} />}
           </>
         : <text className="monitor-history-empty" x={chartWidth / 2} y={chartHeight / 2 + 4} textAnchor="middle">{emptyTrendLabel}</text>}
     </svg>
@@ -159,8 +144,8 @@ export function MonitorTrend({ hostId, retentionDays, currentSample, t }: Monito
       {hasNetworkTrend
         ? <>
             <path className="monitor-history-grid" d={`M0 5H${chartWidth} M0 ${chartHeight / 2}H${chartWidth} M0 ${chartHeight - 5}H${chartWidth}`} />
-            <path className="receive" d={linePath(points, (point) => point.networkReceiveBytesPerSecond, networkScale, rangeStart, now)} />
-            <path className="send" d={linePath(points, (point) => point.networkTransmitBytesPerSecond, networkScale, rangeStart, now)} />
+            {receivePath && <path className="receive" d={receivePath} />}
+            {sendPath && <path className="send" d={sendPath} />}
           </>
         : <text className="monitor-history-empty" x={chartWidth / 2} y={chartHeight / 2 + 4} textAnchor="middle">{emptyTrendLabel}</text>}
     </svg>
@@ -172,28 +157,7 @@ export function MonitorTrend({ hostId, retentionDays, currentSample, t }: Monito
   </section>;
 }
 
-function linePath(
-  points: MonitorHistoryPoint[],
-  value: (point: MonitorHistoryPoint) => number | null,
-  maximum: number,
-  rangeStart: number,
-  rangeEnd: number,
-): string {
-  let connected = false;
-  const drawable = points.flatMap((point) => {
-    const metric = value(point);
-    if (metric === null || !Number.isFinite(metric)) {
-      connected = false;
-      return [];
-    }
-    const timeRange = Math.max(1, rangeEnd - rangeStart);
-    const width = chartWidth - chartPadding.left - chartPadding.right;
-    const height = chartHeight - chartPadding.top - chartPadding.bottom;
-    const x = chartPadding.left + ((point.sampledAtUnixMs - rangeStart) / timeRange) * width;
-    const y = chartHeight - chartPadding.bottom - (Math.max(0, Math.min(maximum, metric)) / maximum) * height;
-    const command = connected ? "L" : "M";
-    connected = true;
-    return [`${command}${x.toFixed(1)},${y.toFixed(1)}`];
-  });
-  return drawable.join(" ");
+function getNetworkScale(points: readonly MonitorHistoryPoint[]): number {
+  const rates = points.flatMap((point) => [point.networkReceiveBytesPerSecond, point.networkTransmitBytesPerSecond]);
+  return Math.max(1, ...rates.filter((rate): rate is number => rate !== null && Number.isFinite(rate)));
 }

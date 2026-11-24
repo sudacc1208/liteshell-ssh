@@ -900,7 +900,7 @@ pub mod domain {
     impl From<ServerMetricsResult> for ServerSystemInfoResult {
         fn from(result: ServerMetricsResult) -> Self {
             match result {
-                ServerMetricsResult::Collected { metrics } => Self::Collected {
+                ServerMetricsResult::Collected { metrics, .. } => Self::Collected {
                     system_info: ServerSystemInfo {
                         hostname: metrics.hostname,
                         os_name: metrics.os_name,
@@ -941,6 +941,8 @@ pub mod domain {
     pub enum ServerMetricsResult {
         Collected {
             metrics: Box<ServerMetrics>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            sampled_at_unix_ms: Option<i64>,
         },
         AuthenticationRejected,
         HostKeyConfirmationRequired {
@@ -2406,30 +2408,37 @@ impl AppCore {
                 Err(termarc_ssh::LinuxMetricsError::Failed(error)) => bail!("{error}"),
             }
         };
+        let sampled_at_unix_ms = unix_time_milliseconds()
+            .inspect_err(
+                |error| tracing::warn!(host_id = id, %error, "监控采样时间无效，跳过持久化"),
+            )
+            .ok();
         if !self.store.record_connection_success(id).await? {
             bail!("连接配置已被删除，系统指标采集结果已丢弃");
         }
 
         let metrics = self.server_metrics_from_snapshot(id, snapshot)?;
-        self.record_monitor_history_sample(id, &metrics).await;
+        if let Some(timestamp) = sampled_at_unix_ms {
+            self.record_monitor_history_sample(id, &metrics, timestamp)
+                .await;
+        }
         Ok(ServerMetricsResult::Collected {
             metrics: Box::new(metrics),
+            sampled_at_unix_ms,
         })
     }
 
-    async fn record_monitor_history_sample(&self, host_id: &str, metrics: &ServerMetrics) {
+    async fn record_monitor_history_sample(
+        &self,
+        host_id: &str,
+        metrics: &ServerMetrics,
+        sampled_at_unix_ms: i64,
+    ) {
         let retention_days = match self.get_monitor_preferences().await {
             Ok(preferences) => preferences.history_retention_days,
             Err(error) => {
                 tracing::warn!(host_id, %error, "读取监控历史保留设置失败，暂按 7 天保留");
                 DEFAULT_MONITOR_HISTORY_RETENTION_DAYS
-            }
-        };
-        let sampled_at_unix_ms = match unix_time_milliseconds() {
-            Ok(value) => value,
-            Err(error) => {
-                tracing::warn!(host_id, %error, "监控历史采样时间无效，跳过持久化");
-                return;
             }
         };
         if let Err(error) = self
@@ -4355,6 +4364,7 @@ impl AppCore {
                     Ok(metrics) => (
                         ServerMetricsResult::Collected {
                             metrics: Box::new(metrics),
+                            sampled_at_unix_ms: None,
                         },
                         "success",
                         None,
@@ -7223,7 +7233,7 @@ mod tests {
     }
 
     #[test]
-    fn system_info_projection_keeps_only_host_identity_fields() {
+    fn metrics_results_keep_desktop_and_mcp_wire_contracts() {
         let metrics = ServerMetrics {
             hostname: Some("node-1".to_owned()),
             os_name: Some("Debian 13".to_owned()),
@@ -7252,10 +7262,24 @@ mod tests {
             }],
         };
 
-        let result = ServerSystemInfoResult::from(ServerMetricsResult::Collected {
+        let sampled_at_unix_ms = 1_800_000_059_900_i64;
+        let desktop_metrics = serde_json::to_value(ServerMetricsResult::Collected {
+            metrics: Box::new(metrics.clone()),
+            sampled_at_unix_ms: Some(sampled_at_unix_ms),
+        })
+        .expect("serialize desktop metrics");
+        assert_eq!(desktop_metrics["sampledAtUnixMs"], sampled_at_unix_ms);
+
+        let metrics_result = ServerMetricsResult::Collected {
             metrics: Box::new(metrics),
-        });
-        let serialized = serde_json::to_value(result).expect("serialize system info");
+            sampled_at_unix_ms: None,
+        };
+        let serialized_metrics =
+            serde_json::to_value(&metrics_result).expect("serialize MCP metrics");
+        assert!(serialized_metrics.get("sampledAtUnixMs").is_none());
+
+        let serialized = serde_json::to_value(ServerSystemInfoResult::from(metrics_result))
+            .expect("serialize system info");
 
         assert_eq!(serialized["status"], "collected");
         assert_eq!(serialized["systemInfo"]["hostname"], "node-1");
