@@ -497,7 +497,12 @@ export function TerminalSession({
   const warning = inputError || resizeError;
   return <div className="terminal-session-view">
     <div ref={containerRef} className="terminal-session-screen" aria-label={t("SSH 交互终端")} />
-    {searchOpen && <div className="terminal-search-bar" role="search" aria-label={t("搜索终端输出")}>
+    {searchOpen && <div className="terminal-search-bar" role="search" aria-label={t("搜索终端输出")} onKeyDown={(event) => {
+      if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeSearch();
+    }}>
       <Search size={16} aria-hidden="true" />
       <input ref={searchInputRef} type="text" autoComplete="off" spellCheck={false} value={searchQuery} aria-label={t("搜索终端输出")} placeholder={t("查找终端输出")} onChange={(event) => {
         setSearchQuery(event.target.value);
