@@ -232,24 +232,8 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
   const [tableViewportHeight, setTableViewportHeight] = useState(0);
   const canShowFileDropTarget = !fileActionsDisabled && !directorySyncOpen && isTauri();
   const isFileDropTargetActive = fileDropTarget && canShowFileDropTarget;
-  const selectedEntries = selectedPaths
-    .map((path) => directory?.entries.find((entry) => entry.path === path))
-    .filter((entry): entry is RemoteDirectoryEntry => Boolean(entry));
-  const selectedEntry = selectedPaths.length === 1 ? selectedEntries[0] ?? null : null;
   const hostSavedRemotePaths = savedRemotePaths.filter((item) => item.connectionId === hostId);
   const currentRemotePathIsSaved = hostSavedRemotePaths.some((item) => item.path === currentPath);
-  const filesForClipboard = (entry?: RemoteDirectoryEntry) => {
-    if (entry && !selectedEntries.some((selected) => selected.path === entry.path)) {
-      return entry.kind === "file" ? [entry] : [];
-    }
-    return selectedEntries.filter((selected) => selected.kind === "file");
-  };
-
-  const setRemoteClipboardFromSelection = (mode: "copy" | "cut", entry?: RemoteDirectoryEntry) => {
-    if (!hostId || !directory) return;
-    const files = filesForClipboard(entry).map((file) => ({ sourcePath: file.path, fileName: file.name }));
-    if (files.length > 0) onClipboardChange({ connectionId: hostId, files, mode });
-  };
 
   useEffect(() => {
     if (!savedRemotePathsOpen) return;
@@ -302,8 +286,9 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
     if (element) element.scrollTop = 0;
   }, [refreshVersion, requestedPath, search, sortColumn, sortDirection]);
 
+  const searchQuery = search.toLocaleLowerCase();
   const visibleEntries = useMemo(() => entries
-    .filter((entry) => entry.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()))
+    .filter((entry) => entry.name.toLocaleLowerCase().includes(searchQuery))
     .sort((left, right) => {
       const direction = sortDirection === "asc" ? 1 : -1;
       if (sortColumn === "name") {
@@ -316,7 +301,12 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
           ? left.kind.localeCompare(right.kind)
           : compareOptionalNumber(left[sortColumn], right[sortColumn]);
       return comparison * direction || left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
-    }), [entries, search, sortColumn, sortDirection]);
+    }), [entries, searchQuery, sortColumn, sortDirection]);
+  const selectedPathSet = new Set(selectedPaths);
+  const selectedEntries = directory && selectedPathSet.size > 0
+    ? visibleEntries.filter((entry) => selectedPathSet.has(entry.path))
+    : emptyRemoteDirectoryEntries;
+  const selectedEntry = selectedEntries.length === 1 ? selectedEntries[0] : null;
   const virtualizeRows = visibleEntries.length > remoteDirectoryVirtualizationThreshold;
   const firstVisibleRow = virtualizeRows
     ? Math.max(0, Math.floor(Math.max(0, tableScrollTop - remoteDirectoryRowHeight) / remoteDirectoryRowHeight) - 10)
@@ -327,6 +317,25 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
       Math.ceil((tableScrollTop + tableViewportHeight - remoteDirectoryRowHeight) / remoteDirectoryRowHeight) + 10,
     ))
     : visibleEntries.length;
+
+  const changeSearch = (value: string) => {
+    const query = value.toLocaleLowerCase();
+    const matchesSearch = (entry: RemoteDirectoryEntry) => entry.name.toLocaleLowerCase().includes(query);
+    setSearch(value);
+    setFileContextMenu(null);
+    if (selectionAnchorRef.current && !visibleEntries.some((entry) => entry.path === selectionAnchorRef.current && matchesSearch(entry))) {
+      selectionAnchorRef.current = null;
+    }
+    const nextSelection = selectedEntries.filter(matchesSearch);
+    if (nextSelection.length !== selectedPaths.length) onSelectEntries(nextSelection);
+  };
+
+  const setRemoteClipboardFromSelection = (mode: "copy" | "cut", entry?: RemoteDirectoryEntry) => {
+    if (!hostId || !directory) return;
+    const selection = entry && !selectedPathSet.has(entry.path) ? [entry] : selectedEntries;
+    const files = selection.filter((file) => file.kind === "file").map((file) => ({ sourcePath: file.path, fileName: file.name }));
+    if (files.length > 0) onClipboardChange({ connectionId: hostId, files, mode });
+  };
 
   const sortBy = (column: "name" | "kind" | "size" | "modifiedAt") => {
     if (column === sortColumn) setSortDirection((direction) => direction === "asc" ? "desc" : "asc");
@@ -522,24 +531,23 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
 
   const selectEntry = (entry: RemoteDirectoryEntry, event: MouseEvent<HTMLElement>) => {
     if (!directory) return;
-    tableRegionRef.current?.focus({ preventScroll: true });
+    if (event.detail > 0) tableRegionRef.current?.focus({ preventScroll: true });
     const isAdditive = event.ctrlKey || event.metaKey;
     const targetIndex = visibleEntries.findIndex((candidate) => candidate.path === entry.path);
     const anchorPath = selectionAnchorRef.current
-      ?? selectedPaths[selectedPaths.length - 1]
+      ?? selectedEntries.at(-1)?.path
       ?? entry.path;
     const anchorIndex = visibleEntries.findIndex((candidate) => candidate.path === anchorPath);
+    const paths = new Set(isAdditive ? selectedEntries.map((candidate) => candidate.path) : []);
     if (event.shiftKey && anchorIndex >= 0 && targetIndex >= 0) {
-      const paths = new Set(isAdditive ? selectedPaths : []);
       const first = Math.min(anchorIndex, targetIndex);
       const last = Math.max(anchorIndex, targetIndex);
       for (const candidate of visibleEntries.slice(first, last + 1)) paths.add(candidate.path);
       selectionAnchorRef.current = anchorPath;
-      onSelectEntries(entries.filter((candidate) => paths.has(candidate.path)));
+      onSelectEntries(visibleEntries.filter((candidate) => paths.has(candidate.path)));
       return;
     }
 
-    const paths = new Set(isAdditive ? selectedPaths : []);
     if (isAdditive) {
       if (paths.has(entry.path)) paths.delete(entry.path);
       else paths.add(entry.path);
@@ -547,14 +555,14 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
       paths.add(entry.path);
     }
     selectionAnchorRef.current = entry.path;
-    onSelectEntries(entries.filter((candidate) => paths.has(candidate.path)));
+    onSelectEntries(visibleEntries.filter((candidate) => paths.has(candidate.path)));
   };
 
   const openEntryContextMenu = (entry: RemoteDirectoryEntry, event: MouseEvent<HTMLTableRowElement>) => {
     event.preventDefault();
     event.stopPropagation();
     if (!directory) return;
-    if (!selectedPaths.includes(entry.path)) {
+    if (!selectedPathSet.has(entry.path)) {
       selectionAnchorRef.current = entry.path;
       onSelectEntries([entry]);
     }
@@ -1097,6 +1105,16 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
     }
   };
 
+  const openEntry = (entry: RemoteDirectoryEntry) => {
+    if (!directory) return;
+    if (entry.kind === "directory") {
+      tableRegionRef.current?.focus({ preventScroll: true });
+      openPath(entry.path);
+    } else if (entry.kind === "file") {
+      openTextFile(entry);
+    }
+  };
+
   if (!isTauri()) {
     return null;
   }
@@ -1141,7 +1159,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
           </div>
         </div>
         <div className="remote-directory-toolbar-tools">
-          <label className="remote-directory-search"><Search size={15} aria-hidden="true" /><input ref={searchInputRef} aria-label={t("筛选已加载文件")} aria-keyshortcuts="Control+F" placeholder={t("筛选已加载文件")} value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+          <label className="remote-directory-search"><Search size={15} aria-hidden="true" /><input ref={searchInputRef} aria-label={t("筛选已加载文件")} aria-keyshortcuts="Control+F" placeholder={t("筛选已加载文件")} value={search} onChange={(event) => changeSearch(event.target.value)} /></label>
           <div className="remote-directory-actions" role="group" aria-label={t("文件操作")}>
             <button type="button" className="remote-directory-button remote-create-button" data-tooltip={t("新建文件夹")} aria-label={t("新建远程文件夹")} disabled={fileActionsDisabled} onClick={createDirectory}><FolderPlus size={15} /></button>
             <button type="button" className="remote-directory-button remote-download-button" aria-label={t("下载")} data-tooltip={t("下载")} disabled={fileActionsDisabled || selectedEntries.every((entry) => entry.kind !== "file")} onClick={() => void downloadSelectedRemoteFiles()}><Download size={15} /><span>{t("下载")}</span></button>
@@ -1261,8 +1279,8 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
                     {visibleEntries.slice(firstVisibleRow, lastVisibleRow).map((entry) => (
                       <tr
                         key={entry.path}
-                        className={selectedPaths.includes(entry.path) ? "selected" : ""}
-                        aria-selected={selectedPaths.includes(entry.path)}
+                        className={selectedPathSet.has(entry.path) ? "selected" : ""}
+                        aria-selected={selectedPathSet.has(entry.path)}
                         onClick={(event) => {
                           if (event.target instanceof Element && event.target.closest("button")) return;
                           selectEntry(entry, event);
@@ -1271,7 +1289,22 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
                       >
                         <td>
                           <div className="remote-directory-name-cell">
-                            <button type="button" className="remote-directory-entry-name" title={entry.name} disabled={!directory} aria-pressed={selectedPaths.includes(entry.path)} onClick={(event) => selectEntry(entry, event)} onDoubleClick={() => { if (entry.kind === "directory") openPath(entry.path); else if (entry.kind === "file") void openTextFile(entry); }}>
+                            <button
+                              type="button"
+                              className="remote-directory-entry-name"
+                              title={entry.name}
+                              disabled={!directory}
+                              aria-pressed={selectedPathSet.has(entry.path)}
+                              aria-keyshortcuts={entry.kind === "directory" || entry.kind === "file" ? "Enter" : undefined}
+                              onClick={(event) => selectEntry(entry, event)}
+                              onDoubleClick={() => openEntry(entry)}
+                              onKeyDown={(event) => {
+                                if (event.key !== "Enter" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                                if (entry.kind !== "directory" && entry.kind !== "file") return;
+                                event.preventDefault();
+                                if (!event.repeat) openEntry(entry);
+                              }}
+                            >
                               <FileEntryIcon name={entry.name} kind={entry.kind} /><span>{entry.name}</span>
                             </button>
                           </div>
