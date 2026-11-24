@@ -2172,6 +2172,7 @@ impl AppCore {
                 .map(|session| session.control.clone()),
             None => None,
         };
+        let reused_terminal = terminal_control.is_some();
         let request = termarc_ssh::SftpDirectoryRequest {
             hostname: &connection.hostname,
             port: connection.port,
@@ -2202,7 +2203,7 @@ impl AppCore {
 
         match result {
             Ok(listing) => {
-                if !self.store.record_connection_success(id).await? {
+                if !self.check_connection_after_ssh(id, reused_terminal).await? {
                     bail!("连接配置已被删除，远程目录读取结果已丢弃");
                 }
                 let entry_count = listing.entries.len() as u64;
@@ -2278,7 +2279,7 @@ impl AppCore {
         let sftp = terminal_control.open_sftp_session(timeout_duration).await?;
         let contents =
             termarc_ssh::read_remote_text_file_on_session(&sftp, path, timeout_duration).await?;
-        if !self.store.record_connection_success(id).await? {
+        if !self.store.has_connection_activity(id).await? {
             bail!("连接配置已被删除，远程文件读取结果已丢弃");
         }
         Ok(contents)
@@ -2310,7 +2311,7 @@ impl AppCore {
             timeout_duration,
         )
         .await?;
-        if !self.store.record_connection_success(id).await? {
+        if !self.store.has_connection_activity(id).await? {
             bail!("连接配置已被删除，远程文件读取结果已丢弃");
         }
 
@@ -2350,7 +2351,7 @@ impl AppCore {
             timeout_duration,
         )
         .await?;
-        if !self.store.record_connection_success(id).await? {
+        if !self.store.has_connection_activity(id).await? {
             bail!("连接配置已被删除，远程文件保存结果已丢弃");
         }
         Ok(())
@@ -2425,12 +2426,7 @@ impl AppCore {
             )
             .ok();
         let _session_lifecycle = self.session_lifecycle.lock().await;
-        let connection_exists = if reused_terminal {
-            self.store.has_connection_activity(id).await?
-        } else {
-            self.store.record_connection_success(id).await?
-        };
-        if !connection_exists {
+        if !self.check_connection_after_ssh(id, reused_terminal).await? {
             bail!("连接配置已被删除，系统指标采集结果已丢弃");
         }
 
@@ -2443,6 +2439,16 @@ impl AppCore {
             metrics: Box::new(metrics),
             sampled_at_unix_ms,
         })
+    }
+
+    /// 新建 SSH 连接时登记活动，复用终端时只检查活动记录仍存在
+    async fn check_connection_after_ssh(&self, id: &str, reused_terminal: bool) -> Result<bool> {
+        let activity_exists = if reused_terminal {
+            self.store.has_connection_activity(id).await
+        } else {
+            self.store.record_connection_success(id).await
+        };
+        activity_exists.map_err(Into::into)
     }
 
     async fn record_monitor_history_sample(
@@ -5525,6 +5531,7 @@ impl AppCore {
                 .map(|session| session.control.clone()),
             None => None,
         };
+        let reused_terminal = terminal_control.is_some();
         let result = if let Some(control) = terminal_control {
             match control.open_sftp_session(timeout_duration).await {
                 Ok(sftp) => {
@@ -5547,7 +5554,10 @@ impl AppCore {
         };
         match result {
             Ok(outcome) => {
-                if !self.store.record_connection_success(&connection_id).await? {
+                if !self
+                    .check_connection_after_ssh(&connection_id, reused_terminal)
+                    .await?
+                {
                     bail!("连接配置已被删除，远程文件操作结果已丢弃");
                 }
                 match outcome {
