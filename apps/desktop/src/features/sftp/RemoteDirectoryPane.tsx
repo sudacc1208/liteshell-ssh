@@ -92,6 +92,7 @@ const remoteDirectoryReadErrors: Record<RemoteDirectoryFailure["status"], string
 const remoteDirectoryScanPageSize = 500;
 const remoteDirectoryRowHeight = 32;
 const remoteDirectoryVirtualizationThreshold = 250;
+const remoteDirectoryNavigationKeys = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"];
 const remoteDirectoryColumns = [
   { key: "name", label: "文件名" },
   { key: "size", label: "大小", width: 80 },
@@ -151,6 +152,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
   const tableScrollRef = useRef<HTMLDivElement>(null);
   const tableScrollFrameRef = useRef(0);
   const tableRegionRef = useRef<HTMLDivElement>(null);
+  const pendingRowFocusRef = useRef<{ index: number; path: string } | null>(null);
   const selectionAnchorRef = useRef<string | null>(null);
   const nameColumnHeaderRef = useRef<HTMLTableCellElement>(null);
   const nameColumnResizeRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
@@ -317,6 +319,63 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
       Math.ceil((tableScrollTop + tableViewportHeight - remoteDirectoryRowHeight) / remoteDirectoryRowHeight) + 10,
     ))
     : visibleEntries.length;
+
+  useLayoutEffect(() => {
+    const pending = pendingRowFocusRef.current;
+    if (!pending) return;
+    pendingRowFocusRef.current = null;
+    if (!directory || visibleEntries[pending.index]?.path !== pending.path) return;
+    const button = findRemoteDirectoryRowButton(tableScrollRef.current, pending.index);
+    (button ?? tableRegionRef.current)?.focus({ preventScroll: true });
+  }, [directory, tableScrollTop, visibleEntries]);
+
+  const navigateFileRows = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!directory || visibleEntries.length === 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+      || !remoteDirectoryNavigationKeys.includes(event.key)) return false;
+    const target = event.target;
+    const fromList = target === event.currentTarget;
+    const rowIndex = target instanceof HTMLButtonElement ? target.dataset.remoteRowIndex : undefined;
+    if (!fromList && rowIndex === undefined) return false;
+
+    const scroll = tableScrollRef.current;
+    const table = scroll?.querySelector("table");
+    const body = table?.tBodies[0];
+    if (!scroll || !body || scroll.clientHeight === 0) return false;
+    const scrollBounds = scroll.getBoundingClientRect();
+    const viewportTop = scroll.scrollTop;
+    const headerHeight = table?.tHead?.getBoundingClientRect().height ?? remoteDirectoryRowHeight;
+    const bodyTop = body.getBoundingClientRect().top - scrollBounds.top + viewportTop;
+    const firstViewportIndex = Math.max(0, Math.floor((viewportTop + headerHeight - bodyTop) / remoteDirectoryRowHeight));
+    const pageRows = Math.max(1, Math.floor((scroll.clientHeight - headerHeight) / remoteDirectoryRowHeight));
+    const currentIndex = fromList
+      ? visibleEntries.findIndex((entry) => entry.path === selectionAnchorRef.current)
+      : Number(rowIndex);
+    let nextIndex = currentIndex < 0 ? firstViewportIndex : currentIndex;
+    switch (event.key) {
+      case "ArrowUp": if (currentIndex >= 0) nextIndex -= 1; break;
+      case "ArrowDown": if (currentIndex >= 0) nextIndex += 1; break;
+      case "PageUp": nextIndex -= pageRows; break;
+      case "PageDown": nextIndex += pageRows; break;
+      case "Home": nextIndex = 0; break;
+      case "End": nextIndex = visibleEntries.length - 1; break;
+    }
+    nextIndex = Math.min(visibleEntries.length - 1, Math.max(0, nextIndex));
+    const entry = visibleEntries[nextIndex];
+    if (!entry) return false;
+    event.preventDefault();
+
+    const button = findRemoteDirectoryRowButton(scroll, nextIndex);
+    const rowBounds = button?.closest("tr")?.getBoundingClientRect();
+    const rowTop = rowBounds ? rowBounds.top - scrollBounds.top + viewportTop : bodyTop + nextIndex * remoteDirectoryRowHeight;
+    const rowBottom = rowTop + (rowBounds?.height ?? remoteDirectoryRowHeight);
+    // 滚到目标行后，等虚拟列表挂载对应按钮再移交焦点
+    pendingRowFocusRef.current = button ? null : { index: nextIndex, path: entry.path };
+    if (rowTop < viewportTop + headerHeight) scroll.scrollTop = rowTop - headerHeight;
+    else if (rowBottom > viewportTop + scroll.clientHeight) scroll.scrollTop = rowBottom - scroll.clientHeight;
+    setTableScrollTop(scroll.scrollTop);
+    button?.focus({ preventScroll: true });
+    return true;
+  };
 
   const changeSearch = (value: string) => {
     const query = value.toLocaleLowerCase();
@@ -1176,9 +1235,11 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
           ref={tableRegionRef}
           className={`remote-directory-table-region${isFileDropTargetActive ? " is-file-drop-target" : ""}`}
           tabIndex={0}
+          role="region"
           aria-label={t("远程文件列表")}
-          aria-keyshortcuts="F5 F2 Delete Control+A Meta+A Control+F Control+C Control+X Control+V"
+          aria-keyshortcuts={`${remoteDirectoryNavigationKeys.join(" ")} F5 F2 Delete Control+A Meta+A Control+F Control+C Control+X Control+V`}
           onKeyDown={(event) => {
+            if (event.defaultPrevented || event.nativeEvent.isComposing || navigateFileRows(event)) return;
             if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
               const key = event.key.toLowerCase();
               if (key === "a") {
@@ -1276,7 +1337,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
                   ))}</tr></thead>
                   <tbody>
                     {firstVisibleRow > 0 && <tr className="remote-directory-virtual-spacer" aria-hidden="true"><td colSpan={4} style={{ height: firstVisibleRow * remoteDirectoryRowHeight }} /></tr>}
-                    {visibleEntries.slice(firstVisibleRow, lastVisibleRow).map((entry) => (
+                    {visibleEntries.slice(firstVisibleRow, lastVisibleRow).map((entry, index) => (
                       <tr
                         key={entry.path}
                         className={selectedPathSet.has(entry.path) ? "selected" : ""}
@@ -1292,6 +1353,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
                             <button
                               type="button"
                               className="remote-directory-entry-name"
+                              data-remote-row-index={firstVisibleRow + index}
                               title={entry.name}
                               disabled={!directory}
                               aria-pressed={selectedPathSet.has(entry.path)}
@@ -1299,6 +1361,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
                               onClick={(event) => selectEntry(entry, event)}
                               onDoubleClick={() => openEntry(entry)}
                               onKeyDown={(event) => {
+                                if (event.nativeEvent.isComposing) return;
                                 if (event.key !== "Enter" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
                                 if (entry.kind !== "directory" && entry.kind !== "file") return;
                                 event.preventDefault();
@@ -1361,6 +1424,10 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
       />}
     </div>
   );
+}
+
+function findRemoteDirectoryRowButton(scroll: HTMLDivElement | null, index: number) {
+  return scroll?.querySelector<HTMLButtonElement>(`button[data-remote-row-index="${index}"]`);
 }
 
 function joinRemotePath(directory: string, name: string): string {
