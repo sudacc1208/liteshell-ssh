@@ -150,6 +150,13 @@ test("远程目录部分创建后失败时仍刷新文件区", async () => {
 test("校验 Windows 文件名中的保留名称和非法字符", () => {
   assert.equal(isWindowsCompatibleRelativePath("src/main.ts"), true);
   assert.equal(isWindowsCompatibleRelativePath("folder/NUL.txt"), false);
+  for (const prefix of ["com", "lpt"]) {
+    for (const digit of ["¹", "²", "³"]) {
+      const path = `folder/${prefix}${digit}.txt`;
+      assert.equal(isWindowsCompatibleRelativePath(path), false, path);
+    }
+  }
+  assert.equal(isWindowsCompatibleRelativePath("folder/COM⁴.txt"), true);
   assert.equal(isWindowsCompatibleRelativePath("folder/trailing."), false);
   assert.equal(isWindowsCompatibleRelativePath("folder/has:name"), false);
   assert.equal(isWindowsCompatibleRelativePath("folder/with\\slash"), false);

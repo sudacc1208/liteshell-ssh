@@ -863,6 +863,16 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
   const downloadSelectedRemoteFiles = async () => {
     const files = selectedEntries.filter((entry) => entry.kind === "file");
     if (!connected || files.length === 0 || !currentPath || !isTauri()) return;
+    const invalidFile = files.find(({ name }) => name.includes("/") || !isWindowsCompatibleRelativePath(name));
+    if (invalidFile) {
+      setOperationMessage(`${t("远程名称不能安全保存到 Windows 文件夹")} ${JSON.stringify(invalidFile.name)}`);
+      return;
+    }
+    if (new Set(files.map(({ name }) => name.toLowerCase())).size !== files.length) {
+      setOperationMessage(t("所选文件在 Windows 上存在同名冲突，请分批下载到不同文件夹"));
+      return;
+    }
+
     setOperationLoading(true);
     setOperationMessage("");
     try {
@@ -871,7 +881,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
       const localDirectory = await invoke<LocalDirectoryResult>("list_local_directory", { path: selection });
       const plans = files.map((file) => ({
         file,
-        existing: localDirectory.entries.find((entry) => entry.name.toLocaleLowerCase() === file.name.toLocaleLowerCase()),
+        existing: localDirectory.entries.find((entry) => entry.name.toLowerCase() === file.name.toLowerCase()),
       }));
       const blocked = plans.find((plan) => plan.existing && plan.existing.kind !== "file");
       if (blocked?.existing) {

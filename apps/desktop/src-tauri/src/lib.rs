@@ -1047,9 +1047,24 @@ fn is_safe_windows_component(component: &str) -> bool {
     !matches!(device_name.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         && !["COM", "LPT"].iter().any(|prefix| {
             device_name.strip_prefix(prefix).is_some_and(|suffix| {
-                suffix.len() == 1 && matches!(suffix.as_bytes()[0], b'1'..=b'9')
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
             })
         })
+}
+
+#[cfg(test)]
+#[test]
+fn rejects_windows_superscript_device_names() {
+    for prefix in ["com", "lpt"] {
+        for digit in ['¹', '²', '³'] {
+            let name = format!("{prefix}{digit}.txt");
+            assert!(!is_safe_windows_component(&name), "{name}");
+        }
+    }
+    assert!(is_safe_windows_component("COM⁴.txt"));
 }
 
 fn read_local_directory(path: PathBuf) -> Result<LocalDirectoryResult, String> {

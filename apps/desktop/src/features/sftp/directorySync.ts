@@ -131,7 +131,7 @@ export function isWindowsCompatibleRelativePath(relativePath: string): boolean {
     if (!component || component.endsWith(" ") || component.endsWith(".")
       || [...component].some((character) => character.charCodeAt(0) < 32 || forbiddenCharacters.has(character))) return false;
     const deviceName = component.split(".")[0]?.toUpperCase() ?? component.toUpperCase();
-    return !/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(deviceName);
+    return !/^(CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³])$/.test(deviceName);
   });
 }
 

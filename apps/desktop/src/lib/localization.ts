@@ -764,6 +764,7 @@ const englishText: Record<string, string> = {
   "服务器主机密钥已变化，目录读取已阻止": "The server host key changed. Directory access was blocked.",
   "选择要上传的文件": "Select files to upload",
   "选择下载到本机的文件夹": "Select a folder to download to",
+  "所选文件在 Windows 上存在同名冲突，请分批下载到不同文件夹": "The selected files have the same name on Windows. Download them to separate folders.",
   "选择下载文件夹": "Choose where to download this folder",
   "下载文件夹": "Download folder",
   "下载文件夹失败：": "Failed to download folder: ",
