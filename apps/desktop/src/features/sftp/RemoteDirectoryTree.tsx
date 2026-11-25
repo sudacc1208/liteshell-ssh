@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useLocaleText } from "../../lib/localization";
@@ -46,16 +46,17 @@ function DirectoryBranch({ hostId, sessionId, path, name, currentPath, connectio
   const [collapsedForPath, setCollapsedForPath] = useState<string | null>(null);
   const followsCurrentPath = isRemoteDirectoryBranchOnPath(path, currentPath);
   const [entries, setEntries] = useState<RemoteDirectoryEntry[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loadingReloadKey, setLoadingReloadKey] = useState<number | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [hasAttempted, setHasAttempted] = useState(false);
+  const [attemptedReloadKey, setAttemptedReloadKey] = useState<number | null>(null);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [loadMoreError, setLoadMoreError] = useState("");
+  const loading = loadingReloadKey === reloadKey;
+  const hasAttempted = attemptedReloadKey === reloadKey;
   const hasNoSubdirectories = hasAttempted && !loading && !error && entries.length === 0 && nextOffset === null;
   const isExpanded = !hasNoSubdirectories && (expanded || (followsCurrentPath && collapsedForPath !== currentPath));
   const requestIdRef = useRef(0);
-  const previousReloadKeyRef = useRef(reloadKey);
 
   const loadDirectory = useCallback(async (offset = 0, append = false) => {
     const requestId = ++requestIdRef.current;
@@ -63,7 +64,7 @@ function DirectoryBranch({ hostId, sessionId, path, name, currentPath, connectio
       setLoadingMore(true);
       setLoadMoreError("");
     } else {
-      setLoading(true);
+      setLoadingReloadKey(reloadKey);
       setLoadingMore(false);
       setLoadMoreError("");
       setError("");
@@ -145,28 +146,21 @@ function DirectoryBranch({ hostId, sessionId, path, name, currentPath, connectio
       if (requestId === requestIdRef.current) {
         if (append) setLoadingMore(false);
         else {
-          setLoading(false);
-          setHasAttempted(true);
+          setLoadingReloadKey(null);
+          setAttemptedReloadKey(reloadKey);
         }
       }
     }
-  }, [hostId, onHostKeyRequired, path, sessionId]);
+  }, [hostId, onHostKeyRequired, path, reloadKey, sessionId]);
 
-  useEffect(() => () => { requestIdRef.current += 1; }, []);
+  // 刷新版本变化或分支卸载后，忽略未结束的旧请求
+  useLayoutEffect(() => () => { requestIdRef.current += 1; }, [reloadKey]);
 
   useEffect(() => {
     if (!isExpanded || hasAttempted || loading) return;
     const timeoutId = window.setTimeout(() => { void loadDirectory(); }, 0);
     return () => window.clearTimeout(timeoutId);
   }, [hasAttempted, isExpanded, loadDirectory, loading]);
-
-  useEffect(() => {
-    if (previousReloadKeyRef.current === reloadKey) return;
-    previousReloadKeyRef.current = reloadKey;
-    if (!isExpanded || !hasAttempted) return;
-    const timeoutId = window.setTimeout(() => { void loadDirectory(); }, 0);
-    return () => window.clearTimeout(timeoutId);
-  }, [hasAttempted, isExpanded, loadDirectory, reloadKey]);
 
   const toggleExpanded = () => {
     const nextExpanded = !isExpanded;
@@ -202,13 +196,13 @@ function DirectoryBranch({ hostId, sessionId, path, name, currentPath, connectio
       {isExpanded && (
         <div className="remote-directory-tree-children">
           {loading && <div className="remote-directory-tree-note" role="status">{t("正在读取…")}</div>}
-          {!loading && error && (
+          {!loading && hasAttempted && error && (
             <div className="remote-directory-tree-error" role="alert">
               <span>{t(error)}</span>
               <button type="button" onClick={() => void loadDirectory()}>{t("重试")}</button>
             </div>
           )}
-          {!loading && !error && entries.map((entry) => (
+          {!error && entries.map((entry) => (
             <DirectoryBranch
               key={entry.path}
               hostId={hostId}
@@ -222,11 +216,11 @@ function DirectoryBranch({ hostId, sessionId, path, name, currentPath, connectio
               onHostKeyRequired={onHostKeyRequired}
             />
           ))}
-          {!loading && !error && loadMoreError && <div className="remote-directory-tree-error" role="alert">
+          {!loading && hasAttempted && !error && loadMoreError && <div className="remote-directory-tree-error" role="alert">
             <span>{t(loadMoreError)}</span>
             <button type="button" onClick={() => nextOffset !== null && void loadDirectory(nextOffset, true)}>{t("重试")}</button>
           </div>}
-          {!loading && !error && nextOffset !== null && <button
+          {!loading && hasAttempted && !error && nextOffset !== null && <button
             type="button"
             className="remote-directory-tree-load-more"
             disabled={loadingMore}
