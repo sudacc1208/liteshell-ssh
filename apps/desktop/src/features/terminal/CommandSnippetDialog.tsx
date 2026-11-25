@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, Copy, Pencil, Plus, Save, Trash2, X, Zap } from "lucide-react";
 import { useLocaleText } from "../../lib/localization";
 import { useMessageDialogs } from "../../components/messageDialogContext";
@@ -40,8 +40,9 @@ export function CommandSnippetDialog({ closeRequest, onClose, onInsert }: Props)
     dialogRef.current?.focus();
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (editorOpen) nameInputRef.current?.focus();
+    else if (document.activeElement === document.body) dialogRef.current?.focus();
   }, [editorOpen]);
 
   useEffect(() => () => {

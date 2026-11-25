@@ -46,11 +46,19 @@ export function CommandHistoryDialog({ commands, onClose, onInsert }: Props) {
     onClose();
   }, [onClose, onInsert]);
 
+  const dismiss = () => {
+    const dialog = dialogRef.current;
+    if (dialog?.contains(document.activeElement)) {
+      dialog.closest(".terminal-history-anchor")?.querySelector<HTMLButtonElement>(".terminal-history-trigger")?.focus();
+    }
+    onClose();
+  };
+
   return <section ref={dialogRef} id="command-history-popover" className="command-history-popover" role="dialog" aria-labelledby="command-history-title" tabIndex={-1} onKeyDown={(event) => {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      dismiss();
     }
   }}>
     <header className="command-snippet-popover-header command-history-popover-header">
@@ -58,7 +66,7 @@ export function CommandHistoryDialog({ commands, onClose, onInsert }: Props) {
         <Clock3 size={16} aria-hidden="true" />
         <h2 id="command-history-title">{t("历史命令")}</h2>
       </div>
-      <button type="button" className="icon-button" aria-label={t("关闭")} onClick={onClose}><X size={16} aria-hidden="true" /></button>
+      <button type="button" className="icon-button" aria-label={t("关闭")} onClick={dismiss}><X size={16} aria-hidden="true" /></button>
     </header>
     <label className="command-history-search">
       <Search size={15} aria-hidden="true" />
