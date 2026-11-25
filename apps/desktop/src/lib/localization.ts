@@ -749,6 +749,7 @@ const englishText: Record<string, string> = {
   "请先填写用户名": "Enter a username first.",
   "请先填写密码或选择私钥文件": "Enter a password or select a private key file first.",
   "SSH 连接和身份验证成功": "SSH connection and authentication succeeded.",
+  "连接参数已修改，请重新测试": "Connection settings changed. Test the connection again.",
   "服务器拒绝了此认证方式或凭据，请检查用户名、密码或私钥": "The server rejected this authentication method or credential. Check the username, password, or private key.",
   "首次连接。请先通过可信渠道核对指纹；确认前不会发送登录凭据": "First connection. Verify the fingerprint through a trusted channel. Login credentials will not be sent until you confirm it.",
   "本次测试观察到的主机密钥与刚才确认的不同，登录凭据尚未发送": "The host key seen during this test differs from the one just confirmed. Login credentials have not been sent.",

@@ -3508,6 +3508,7 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
   const [saveAttempted, setSaveAttempted] = useState(false);
   const [error, setError] = useState('');
   const [testId] = useState(() => crypto.randomUUID());
+  const testDraftRevisionRef = useRef(0);
   const [testingConnection, setTestingConnection] = useState(false);
   const [connectionTestMessage, setConnectionTestMessage] = useState<{ kind: 'success' | 'error' | 'warning'; text: string } | null>(null);
   const [pendingTestHostKey, setPendingTestHostKey] = useState<{
@@ -3640,6 +3641,14 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
               ? '请先填写密码或选择私钥文件'
               : '';
 
+  const invalidateDraftTest = () => {
+    testDraftRevisionRef.current += 1;
+    setPendingTestHostKey(null);
+    setConnectionTestMessage((current) => current ? { kind: 'warning', text: '连接参数已修改，请重新测试' } : null);
+  };
+
+  const isCurrentDraftTest = (revision: number) => testDraftRevisionRef.current === revision && dialogRef.current?.open === true;
+
   const showDraftTestResult = (result: ConnectionTestResult) => {
     switch (result.status) {
       case 'authenticated':
@@ -3661,35 +3670,40 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
     }
   };
 
-  const performDraftTest = async () => {
+  const performDraftTest = async (revision: number) => {
     const result = await invoke<ConnectionTestResult>('test_connection_draft', { testId, draft: buildDraft() });
-    showDraftTestResult(result);
+    if (isCurrentDraftTest(revision)) showDraftTestResult(result);
   };
 
   const testDraftConnection = async () => {
+    if (testingConnection || saving) return;
     if (testBlockReason) {
       setConnectionTestMessage({ kind: 'error', text: testBlockReason });
       return;
     }
+    const revision = testDraftRevisionRef.current;
     setTestingConnection(true);
     setPendingTestHostKey(null);
     setConnectionTestMessage({ kind: 'warning', text: '正在测试 SSH 连接…' });
     try {
-      await performDraftTest();
+      await performDraftTest(revision);
     } catch (testError) {
-      setConnectionTestMessage({ kind: 'error', text: `SSH 连接测试失败：${String(testError)}` });
+      if (isCurrentDraftTest(revision)) {
+        setConnectionTestMessage({ kind: 'error', text: `SSH 连接测试失败：${String(testError)}` });
+      }
     } finally {
       setTestingConnection(false);
     }
   };
 
   const confirmTestHostKey = async () => {
-    if (!pendingTestHostKey) return;
+    if (!pendingTestHostKey || testingConnection || saving) return;
     if (pendingTestHostKey.hostname !== hostname.trim() || pendingTestHostKey.port !== Number(port)) {
       setPendingTestHostKey(null);
       setConnectionTestMessage({ kind: 'error', text: '主机地址或端口已变化，请重新测试并核对指纹' });
       return;
     }
+    const revision = testDraftRevisionRef.current;
     setTestingConnection(true);
     try {
       await invoke('confirm_connection_test_host_key', {
@@ -3699,11 +3713,14 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
         algorithm: pendingTestHostKey.algorithm,
         fingerprint: pendingTestHostKey.fingerprint,
       });
+      if (!isCurrentDraftTest(revision)) return;
       setPendingTestHostKey(null);
       setConnectionTestMessage({ kind: 'warning', text: '正在使用已确认的主机密钥重新测试…' });
-      await performDraftTest();
+      await performDraftTest(revision);
     } catch (confirmationError) {
-      setConnectionTestMessage({ kind: 'error', text: `主机密钥确认失败：${String(confirmationError)}` });
+      if (isCurrentDraftTest(revision)) {
+        setConnectionTestMessage({ kind: 'error', text: `主机密钥确认失败：${String(confirmationError)}` });
+      }
     } finally {
       setTestingConnection(false);
     }
@@ -3712,10 +3729,13 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
   const choosePrivateKey = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    invalidateDraftTest();
     try {
       authSecretEditedRef.current = true;
       setAuthSecretEdited(true);
-      setAuthSecret(await file.text());
+      const contents = await file.text();
+      invalidateDraftTest();
+      setAuthSecret(contents);
       setError('');
     } catch (readError) {
       setError('无法读取私钥文件：' + String(readError));
@@ -3728,17 +3748,17 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
       <div className="form-grid connection-form-grid">
         <label className="form-field"><span>{t("连接名称")}</span><input required maxLength={64} value={name} onChange={(event) => setName(event.target.value)} /></label>
         <label className="form-field"><span>{t("分组")}</span><select value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">{t("未分组")}</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
-        <label className="form-field connection-host-field"><span>{t("主机地址")}</span><input required maxLength={253} value={hostname} onChange={(event) => { setHostname(event.target.value); setPendingTestHostKey(null); setConnectionTestMessage(null); }} autoCapitalize="none" /></label>
-        <label className="form-field connection-port-field"><span>{t("端口")}</span><input required type="text" inputMode="numeric" maxLength={5} value={port} onChange={(event) => { setPort(event.target.value); setPendingTestHostKey(null); setConnectionTestMessage(null); }} /></label>
-        <label className="form-field"><span>{t("用户名")}</span><input required maxLength={255} value={username} onChange={(event) => setUsername(event.target.value)} autoCapitalize="none" /></label>
-        <label className="form-field"><span>{t("认证方式")}</span><select value={authKind} onChange={(event) => { const nextAuthKind = event.target.value as AuthKind; authSecretEditedRef.current = false; setAuthSecretEdited(false); setSavedPasswordStatus(nextAuthKind === "password" && connectionAuthKind === "password" && isTauri() ? "loading" : "not-applicable"); setError(""); setAuthKind(nextAuthKind); setAuthSecret(''); setPassphrase(''); setShowSecret(false); }}><option value="password">{t("密码")}</option><option value="private_key">{t("SSH 私钥")}</option></select></label>
+        <label className="form-field connection-host-field"><span>{t("主机地址")}</span><input required maxLength={253} value={hostname} onChange={(event) => { setHostname(event.target.value); invalidateDraftTest(); }} autoCapitalize="none" /></label>
+        <label className="form-field connection-port-field"><span>{t("端口")}</span><input required type="text" inputMode="numeric" maxLength={5} value={port} onChange={(event) => { setPort(event.target.value); invalidateDraftTest(); }} /></label>
+        <label className="form-field"><span>{t("用户名")}</span><input required maxLength={255} value={username} onChange={(event) => { setUsername(event.target.value); invalidateDraftTest(); }} autoCapitalize="none" /></label>
+        <label className="form-field"><span>{t("认证方式")}</span><select value={authKind} onChange={(event) => { const nextAuthKind = event.target.value as AuthKind; invalidateDraftTest(); authSecretEditedRef.current = false; setAuthSecretEdited(false); setSavedPasswordStatus(nextAuthKind === "password" && connectionAuthKind === "password" && isTauri() ? "loading" : "not-applicable"); setError(""); setAuthKind(nextAuthKind); setAuthSecret(''); setPassphrase(''); setShowSecret(false); }}><option value="password">{t("密码")}</option><option value="private_key">{t("SSH 私钥")}</option></select></label>
       </div>
-      {authKind === 'password' ? <div className="form-field"><label className="form-field-label" htmlFor={authSecretInputId}>{t("密码")}{connection ? t("（留空表示不更改）") : ''}</label><div className="secret-input-control"><input id={authSecretInputId} type={showSecret ? "text" : "password"} autoComplete="new-password" value={authSecret} onChange={(event) => { authSecretEditedRef.current = true; setAuthSecretEdited(true); setAuthSecret(event.target.value); setError(""); }} required={!connection || needsSecret} />{secretVisibilityButton}</div></div> : <>
+      {authKind === 'password' ? <div className="form-field"><label className="form-field-label" htmlFor={authSecretInputId}>{t("密码")}{connection ? t("（留空表示不更改）") : ''}</label><div className="secret-input-control"><input id={authSecretInputId} type={showSecret ? "text" : "password"} autoComplete="new-password" value={authSecret} onChange={(event) => { invalidateDraftTest(); authSecretEditedRef.current = true; setAuthSecretEdited(true); setAuthSecret(event.target.value); setError(""); }} required={!connection || needsSecret} />{secretVisibilityButton}</div></div> : <>
         <label className="form-field"><span>{t("OpenSSH 私钥文件")}{connection ? t("（留空表示不更改）") : ''}</span><input key={authKind} ref={fileInputRef} type="file" accept=".pem,.key,id_rsa,id_ed25519,id_ecdsa" onChange={(event) => void choosePrivateKey(event)} required={!connection || needsSecret} /><small className="field-status">{authSecret ? t("已读取私钥文件，保存后内容只写入 Windows 凭据管理器") : connection ? t("不读取或显示已保存的私钥") : t("支持常见 OpenSSH 私钥格式")}</small></label>
-        <div className="form-field"><label className="form-field-label" htmlFor={passphraseInputId}>{t("私钥口令")}</label><div className="secret-input-control"><input id={passphraseInputId} type={showSecret ? "text" : "password"} autoComplete="new-password" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} />{secretVisibilityButton}</div></div>
+        <div className="form-field"><label className="form-field-label" htmlFor={passphraseInputId}>{t("私钥口令")}</label><div className="secret-input-control"><input id={passphraseInputId} type={showSecret ? "text" : "password"} autoComplete="new-password" value={passphrase} onChange={(event) => { setPassphrase(event.target.value); invalidateDraftTest(); }} />{secretVisibilityButton}</div></div>
       </>}
       <div className="form-grid connection-advanced">
-        <label className="form-field"><span>{t("连接超时（秒）")}</span><input required type="number" min="1" max="120" value={connectTimeoutSecs} onChange={(event) => setConnectTimeoutSecs(event.target.value)} /></label>
+        <label className="form-field"><span>{t("连接超时（秒）")}</span><input required type="number" min="1" max="120" value={connectTimeoutSecs} onChange={(event) => { setConnectTimeoutSecs(event.target.value); invalidateDraftTest(); }} /></label>
         <label className="setting-row form-checkbox"><span>{t("断线后自动重连")}</span><input type="checkbox" checked={autoReconnect} onChange={(event) => setAutoReconnect(event.target.checked)} /></label>
       </div>
       {error && <p className="form-error" role="alert">{t(error)}</p>}
