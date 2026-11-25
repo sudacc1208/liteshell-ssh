@@ -80,7 +80,7 @@ type Props = {
   onHostKeyRequired: (result: SftpHostKeyEvent) => void;
 };
 type RemoteFileContextMenu =
-  | { kind: "entry"; entry: RemoteDirectoryEntry; x: number; y: number }
+  | { kind: "entry"; entry: RemoteDirectoryEntry; anchor: HTMLButtonElement | null; x: number; y: number }
   | { kind: "directory"; x: number; y: number };
 const emptyRemoteDirectoryEntries: RemoteDirectoryEntry[] = [];
 const remoteDirectoryReadErrors: Record<RemoteDirectoryFailure["status"], string> = {
@@ -299,19 +299,36 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
     };
   }, [connected, savedRemotePathsOpen]);
 
-  useEffect(() => {
-    if (!fileContextMenu) return;
-    requestAnimationFrame(() => fileContextMenuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus());
-    const closeOnOutsideClick = (event: PointerEvent) => {
-      if (!fileContextMenuRef.current?.contains(event.target as Node)) setFileContextMenu(null);
+  useLayoutEffect(() => {
+    const menu = fileContextMenuRef.current;
+    if (!fileContextMenu || !menu) return;
+
+    const isInsideMenu = (target: EventTarget | null) => target instanceof Node && menu.contains(target);
+    const closeOnOutsideInteraction = (event: Event) => {
+      if (!isInsideMenu(event.target)) setFileContextMenu(null);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setFileContextMenu(null);
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !isInsideMenu(event.target)) return;
+      event.preventDefault();
+      setFileContextMenu(null);
+      const anchor = fileContextMenu.kind === "entry" ? fileContextMenu.anchor : null;
+      const target = anchor?.isConnected && !anchor.disabled && anchor.getClientRects().length > 0
+        ? anchor
+        : tableRegionRef.current;
+      target?.focus({ preventScroll: true });
     };
-    document.addEventListener("pointerdown", closeOnOutsideClick);
+    const resizeObserver = new ResizeObserver(() => {
+      if (menu.getClientRects().length === 0) setFileContextMenu(null);
+    });
+    (menu.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? menu).focus({ preventScroll: true });
+    resizeObserver.observe(menu);
+    document.addEventListener("pointerdown", closeOnOutsideInteraction);
+    document.addEventListener("focusin", closeOnOutsideInteraction);
     document.addEventListener("keydown", closeOnEscape);
     return () => {
-      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      resizeObserver.disconnect();
+      document.removeEventListener("pointerdown", closeOnOutsideInteraction);
+      document.removeEventListener("focusin", closeOnOutsideInteraction);
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [fileContextMenu]);
@@ -689,6 +706,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
     setFileContextMenu({
       kind: "entry",
       entry,
+      anchor: event.currentTarget.querySelector<HTMLButtonElement>(".remote-directory-entry-name"),
       x: Math.min(event.clientX, Math.max(8, window.innerWidth - menuWidth - 8)),
       y: Math.min(event.clientY, Math.max(8, window.innerHeight - menuHeight - 8)),
     });
@@ -1361,7 +1379,10 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
             {reading && <div className="remote-directory-message remote-directory-reading" role="status">{visibleDirectory ? t("正在刷新目录…") : `${t("正在读取")} ${requestedPath} …`}</div>}
             {error && <div className="remote-directory-error">
               <span role="alert">{t(error)}</span>
-              <button type="button" className="remote-directory-button" disabled={operationLoading} onClick={() => setRefreshVersion((version) => version + 1)}>{t("重试")}</button>
+              <button type="button" className="remote-directory-button" disabled={operationLoading} onClick={(event) => {
+                if (document.activeElement === event.currentTarget) tableRegionRef.current?.focus({ preventScroll: true });
+                setRefreshVersion((version) => version + 1);
+              }}>{t("重试")}</button>
             </div>}
             {directory && nextOffset === null && entries.length === 0 && <div className="remote-directory-empty-state remote-directory-table-empty" role="status"><FolderOpen size={28} aria-hidden="true" /><strong>{t("此目录为空")}</strong></div>}
             {entries.length > 0 && visibleEntries.length === 0 && <div className="remote-directory-message" role="status">{t("已加载项中没有匹配的文件")}</div>}
@@ -1451,7 +1472,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
           </div>
         </div>
       </div>
-      {fileContextMenu && directory && <div ref={fileContextMenuRef} className="remote-file-context-menu" role="menu" aria-label={fileContextMenu.kind === "entry" ? `${fileContextMenu.entry.name} ${t("文件操作")}` : t("远程目录操作")} style={{ left: fileContextMenu.x, top: fileContextMenu.y }} onContextMenu={(event) => event.preventDefault()}>
+      {fileContextMenu && directory && <div ref={fileContextMenuRef} className="remote-file-context-menu" role="menu" tabIndex={-1} aria-label={fileContextMenu.kind === "entry" ? `${fileContextMenu.entry.name} ${t("文件操作")}` : t("远程目录操作")} style={{ left: fileContextMenu.x, top: fileContextMenu.y }} onContextMenu={(event) => event.preventDefault()}>
         {fileContextMenu.kind === "directory" && remoteClipboard && <button type="button" role="menuitem" disabled={operationLoading} onClick={() => { setFileContextMenu(null); void pasteRemoteClipboard(currentPath); }}><ClipboardPaste size={15} aria-hidden="true" />{t("粘贴到当前目录")}{remoteClipboard.files.length > 1 ? ` (${remoteClipboard.files.length})` : ""}</button>}
         {fileContextMenu.kind === "entry" && fileContextMenu.entry.kind === "directory" && <button type="button" role="menuitem" onClick={() => { setFileContextMenu(null); openPath(fileContextMenu.entry.path); }}><FolderOpen size={15} aria-hidden="true" />{t("打开文件夹")}</button>}
         {fileContextMenu.kind === "entry" && fileContextMenu.entry.kind === "directory" && <button type="button" role="menuitem" disabled={operationLoading} onClick={() => { const entry = fileContextMenu.entry; setFileContextMenu(null); void downloadRemoteDirectory(entry); }}><Download size={15} aria-hidden="true" />{t("下载文件夹")}</button>}
