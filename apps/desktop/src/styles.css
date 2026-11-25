@@ -883,10 +883,10 @@ button { -webkit-tap-highlight-color: transparent; }
 .remote-directory-button:hover:not(:disabled) { transform: translateY(-1px); border-color: var(--blue-border); background: var(--blue-soft); box-shadow: 0 2px 5px rgb(23 33 43 / 8%); }
 .remote-directory-button:disabled svg { color: var(--app-disabled); }
 .remote-directory-navigation .remote-directory-button svg, .remote-directory-path-form .remote-directory-button svg { color: var(--blue-strong); }
-.remote-directory-saved-paths { position: relative; flex: 0 0 auto; }
+.remote-directory-saved-paths { flex: 0 0 auto; }
 .remote-directory-saved-paths-trigger svg { color: var(--app-text-secondary); }
 .remote-directory-saved-paths-trigger.is-saved svg { color: var(--amber); }
-.remote-directory-saved-paths-menu { position: absolute; z-index: 80; top: calc(100% + 6px); right: 0; display: flex; width: min(360px, calc(100vw - 32px)); max-height: min(48vh, 360px); flex-direction: column; gap: 7px; overflow: hidden; padding: 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-menu); background: var(--app-surface); box-shadow: var(--app-popover-shadow); color: var(--app-text-primary); animation: popup-enter var(--motion-panel) var(--motion-ease) both; }
+.remote-directory-saved-paths-menu { position: fixed; z-index: 1110; display: flex; width: min(360px, calc(100vw - 32px)); max-height: min(48vh, 360px, var(--saved-paths-available-height, 100dvh)); flex-direction: column; gap: 7px; overflow: hidden; padding: 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-menu); background: var(--app-surface); box-shadow: var(--app-popover-shadow); color: var(--app-text-primary); animation: popup-enter var(--motion-panel) var(--motion-ease) both; }
 .remote-directory-saved-paths-heading { display: flex; min-height: 25px; align-items: center; justify-content: space-between; gap: 8px; color: var(--app-text-primary); font-size: 14px; }
 .remote-directory-saved-paths-heading span { color: var(--app-text-secondary); font-size: 12px; }
 .remote-directory-saved-path-current { display: flex; min-height: 32px; align-items: center; gap: 7px; padding: 0 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--app-surface); color: var(--app-text-primary); font-size: 13px; text-align: left; }
