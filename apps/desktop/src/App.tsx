@@ -3497,6 +3497,8 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
   const [authSecret, setAuthSecret] = useState('');
   const [authSecretEdited, setAuthSecretEdited] = useState(false);
   const authSecretEditedRef = useRef(false);
+  const [privateKeyReadStatus, setPrivateKeyReadStatus] = useState<"idle" | "reading" | "failed">("idle");
+  const privateKeyReadRevisionRef = useRef(0);
   const [savedPasswordStatus, setSavedPasswordStatus] = useState<"not-applicable" | "loading" | "available" | "missing" | "error">(
     () => connection?.authKind === "password" && isTauri() ? "loading" : "not-applicable",
   );
@@ -3616,9 +3618,9 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (saving || testingConnection || privateKeyReadStatus !== "idle") return;
     setSaveAttempted(true);
     setError('');
-    if (saving || testingConnection) return;
     if (saveValidationReason) return;
     if (!isTauri()) {
       setError('请在 LiteShell 桌面应用中保存连接');
@@ -3655,7 +3657,7 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
           ? '端口需在 1 到 65535 之间'
           : !(Number.isInteger(Number(connectTimeoutSecs)) && Number(connectTimeoutSecs) >= 1 && Number(connectTimeoutSecs) <= 120)
             ? '连接超时需在 1 到 120 秒之间'
-            : (!connection && !authSecret)
+            : (privateKeyReadStatus !== "idle" || (!connection && !authSecret))
               ? '请先填写密码或选择私钥文件'
               : '';
 
@@ -3751,18 +3753,62 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
     }
   };
 
-  const choosePrivateKey = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+  const changeAuthKind = (nextAuthKind: AuthKind) => {
     invalidateDraftTest();
+    privateKeyReadRevisionRef.current += 1;
+    setPrivateKeyReadStatus("idle");
+    authSecretEditedRef.current = false;
+    setAuthSecretEdited(false);
+    setSavedPasswordStatus(nextAuthKind === "password" && connectionAuthKind === "password" && isTauri() ? "loading" : "not-applicable");
+    setError("");
+    setAuthKind(nextAuthKind);
+    setAuthSecret('');
+    setPassphrase('');
+    setShowSecret(false);
+  };
+
+  const keepSavedPrivateKey = () => {
+    privateKeyReadRevisionRef.current += 1;
+    setPrivateKeyReadStatus("idle");
+    setError('');
+    setAuthSecret('');
+    setPassphrase('');
+    authSecretEditedRef.current = false;
+    setAuthSecretEdited(false);
+    const input = fileInputRef.current;
+    if (input) {
+      input.value = '';
+      input.focus({ preventScroll: true });
+    }
+  };
+
+  const choosePrivateKey = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    const revision = ++privateKeyReadRevisionRef.current;
+    const isCurrentRead = () => privateKeyReadRevisionRef.current === revision && dialogRef.current?.open === true;
+    invalidateDraftTest();
+    authSecretEditedRef.current = true;
+    setAuthSecretEdited(true);
+    setPrivateKeyReadStatus("reading");
+    setAuthSecret('');
+    setError('');
     try {
-      authSecretEditedRef.current = true;
-      setAuthSecretEdited(true);
       const contents = await file.text();
-      invalidateDraftTest();
+      if (!isCurrentRead()) return;
+      if (!contents.trim()) {
+        input.value = '';
+        setPrivateKeyReadStatus("failed");
+        setError('私钥文件为空，请重新选择');
+        return;
+      }
       setAuthSecret(contents);
-      setError('');
+      setPrivateKeyReadStatus("idle");
     } catch (readError) {
+      if (!isCurrentRead()) return;
+      input.value = '';
+      setPrivateKeyReadStatus("failed");
       setError('无法读取私钥文件：' + String(readError));
     }
   };
@@ -3776,10 +3822,14 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
         <label className="form-field connection-host-field"><span>{t("主机地址")}</span><input required maxLength={253} value={hostname} onChange={(event) => { setHostname(event.target.value); invalidateDraftTest(); }} autoCapitalize="none" /></label>
         <label className="form-field connection-port-field"><span>{t("端口")}</span><input required type="text" inputMode="numeric" maxLength={5} value={port} onChange={(event) => { setPort(event.target.value); invalidateDraftTest(); }} /></label>
         <label className="form-field"><span>{t("用户名")}</span><input required maxLength={255} value={username} onChange={(event) => { setUsername(event.target.value); invalidateDraftTest(); }} autoCapitalize="none" /></label>
-        <label className="form-field"><span>{t("认证方式")}</span><select value={authKind} onChange={(event) => { const nextAuthKind = event.target.value as AuthKind; invalidateDraftTest(); authSecretEditedRef.current = false; setAuthSecretEdited(false); setSavedPasswordStatus(nextAuthKind === "password" && connectionAuthKind === "password" && isTauri() ? "loading" : "not-applicable"); setError(""); setAuthKind(nextAuthKind); setAuthSecret(''); setPassphrase(''); setShowSecret(false); }}><option value="password">{t("密码")}</option><option value="private_key">{t("SSH 私钥")}</option></select></label>
+        <label className="form-field"><span>{t("认证方式")}</span><select value={authKind} onChange={(event) => changeAuthKind(event.target.value as AuthKind)}><option value="password">{t("密码")}</option><option value="private_key">{t("SSH 私钥")}</option></select></label>
       </div>
       {authKind === 'password' ? <div className="form-field"><label className="form-field-label" htmlFor={authSecretInputId}>{t("密码")}{connection ? t("（留空表示不更改）") : ''}</label><div className="secret-input-control"><input id={authSecretInputId} type={showSecret ? "text" : "password"} autoComplete="new-password" value={authSecret} onChange={(event) => { invalidateDraftTest(); authSecretEditedRef.current = true; setAuthSecretEdited(true); setAuthSecret(event.target.value); setError(""); }} required={!connection || needsSecret} />{secretVisibilityButton}</div></div> : <>
-        <label className="form-field"><span>{t("OpenSSH 私钥文件")}{connection ? t("（留空表示不更改）") : ''}</span><input key={authKind} ref={fileInputRef} type="file" accept=".pem,.key,id_rsa,id_ed25519,id_ecdsa" onChange={(event) => void choosePrivateKey(event)} required={!connection || needsSecret} /><small className="field-status">{authSecret ? t("已读取私钥文件，保存后内容只写入 Windows 凭据管理器") : connection ? t("不读取或显示已保存的私钥") : t("支持常见 OpenSSH 私钥格式")}</small></label>
+        <label className="form-field"><span>{t("OpenSSH 私钥文件")}{connection ? t("（留空表示不更改）") : ''}</span><input key={authKind} ref={fileInputRef} type="file" accept=".pem,.key,id_rsa,id_ed25519,id_ecdsa" onChange={(event) => void choosePrivateKey(event)} required={!connection || needsSecret} />
+          {privateKeyReadStatus === "reading" ? <small className="field-status" role="status">{t("正在读取私钥文件…")}</small>
+            : privateKeyReadStatus === "idle" && <small className="field-status">{authSecret ? t("已读取私钥文件，保存后内容只写入 Windows 凭据管理器") : connectionAuthKind === "private_key" ? t("不读取或显示已保存的私钥") : t("支持常见 OpenSSH 私钥格式")}</small>}
+        </label>
+        {connectionAuthKind === "private_key" && privateKeyReadStatus !== "idle" && <button type="button" className="secondary-button" onClick={keepSavedPrivateKey}>{t("保留已保存的私钥")}</button>}
         <div className="form-field"><label className="form-field-label" htmlFor={passphraseInputId}>{t("私钥口令")}</label><div className="secret-input-control"><input id={passphraseInputId} type={showSecret ? "text" : "password"} autoComplete="new-password" value={passphrase} onChange={(event) => { setPassphrase(event.target.value); invalidateDraftTest(); }} />{secretVisibilityButton}</div></div>
       </>}
       <div className="form-grid connection-advanced">
@@ -3803,7 +3853,7 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
         {!connection && <button ref={testButtonRef} type="button" className="secondary-button connection-test-button" disabled={Boolean(testBlockReason) || saving} aria-disabled={testingConnection || undefined} onKeyDown={preventRepeatedTestActivation} onClick={() => void testDraftConnection()}>{testingConnection ? t("正在测试…") : t("测试连接")}</button>}
         <span className="statusbar-spacer" />
         <button type="button" className="secondary-button" onClick={onClose}>{t("取消")}</button>
-        <button type="submit" className="primary-button" disabled={!isTauri() || saving || testingConnection || (savedPasswordStatus === "loading" && !authSecretEdited)}>{saving ? t("正在保存…") : connection ? t("保存更改") : t("保存连接")}</button>
+        <button type="submit" className="primary-button" disabled={!isTauri() || saving || testingConnection || privateKeyReadStatus !== "idle" || (savedPasswordStatus === "loading" && !authSecretEdited)}>{saving ? t("正在保存…") : connection ? t("保存更改") : t("保存连接")}</button>
       </div>
     </form>
   </dialog>;
