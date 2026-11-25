@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { flushSync } from "react-dom";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
@@ -3502,6 +3503,9 @@ function MoveGroupDialog({ connection, groups, onClose, onMove }: {
   </dialog>;
 }
 
+const connectionSaveFields = ["name", "hostname", "port", "username", "authSecret", "connectTimeoutSecs"] as const;
+type ConnectionSaveField = typeof connectionSaveFields[number];
+
 function ConnectionDialog({ connection, initialValues, groups, defaultConnectTimeoutSecs, defaultAutoReconnect, onClose, onSaved }: {
   connection: Connection | null;
   initialValues: ConnectionDialogInitialValues | null;
@@ -3514,7 +3518,9 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
   const t = useLocaleText();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const authSecretInputId = useId();
+  const saveFieldIdPrefix = useId();
+  const saveValidationId = `${saveFieldIdPrefix}-error`;
+  const authSecretInputId = `${saveFieldIdPrefix}-authSecret`;
   const passphraseInputId = useId();
   const [name, setName] = useState(connection?.name ?? initialValues?.name ?? '');
   const [hostname, setHostname] = useState(connection?.hostname ?? initialValues?.hostname ?? '');
@@ -3535,7 +3541,7 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
   const [connectTimeoutSecs, setConnectTimeoutSecs] = useState(String(connection?.connectTimeoutSecs ?? defaultConnectTimeoutSecs));
   const [autoReconnect, setAutoReconnect] = useState(connection?.autoReconnect ?? defaultAutoReconnect);
   const [saving, setSaving] = useState(false);
-  const [saveAttempted, setSaveAttempted] = useState(false);
+  const [saveErrorField, setSaveErrorField] = useState<ConnectionSaveField | null>(null);
   const [error, setError] = useState('');
   const [testId] = useState(() => crypto.randomUUID());
   const testDraftRevisionRef = useRef(0);
@@ -3576,19 +3582,30 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
   const needsSecret = !connection
     || authKind !== connection.authKind
     || (connectionAuthKind === "password" && authKind === "password" && savedPasswordStatus !== "available");
-  const saveValidationReason = !name.trim()
-    ? '请填写连接名称'
-    : !hostname.trim()
-      ? '请填写主机地址'
-      : !username.trim()
-        ? '请填写用户名'
-        : !(Number.isInteger(Number(port)) && Number(port) > 0 && Number(port) <= 65535)
-          ? '端口需在 1 到 65535 之间'
-          : !(Number.isInteger(Number(connectTimeoutSecs)) && Number(connectTimeoutSecs) >= 1 && Number(connectTimeoutSecs) <= 120)
-            ? '连接超时需在 1 到 120 秒之间'
-            : (needsSecret && !authSecret)
-              ? '请填写密码或选择私钥文件'
-              : '';
+  const portNumber = Number(port);
+  const timeoutSeconds = Number(connectTimeoutSecs);
+  const fieldErrors: Record<ConnectionSaveField, string> = {
+    name: name.trim() ? "" : "请填写连接名称",
+    hostname: hostname.trim() ? "" : "请填写主机地址",
+    port: Number.isInteger(portNumber) && portNumber > 0 && portNumber <= 65535 ? "" : "端口需在 1 到 65535 之间",
+    username: username.trim() ? "" : "请填写用户名",
+    authSecret: needsSecret && !authSecret && privateKeyReadStatus === "idle"
+      ? authKind === "password" ? "请填写密码" : "请选择私钥文件"
+      : "",
+    connectTimeoutSecs: Number.isInteger(timeoutSeconds) && timeoutSeconds >= 1 && timeoutSeconds <= 120
+      ? ""
+      : "连接超时需在 1 到 120 秒之间",
+  };
+  const invalidSaveField = saveErrorField && fieldErrors[saveErrorField] ? saveErrorField : null;
+  const saveFieldAttributes = (field: ConnectionSaveField) => ({
+    id: `${saveFieldIdPrefix}-${field}`,
+    name: field,
+    "aria-invalid": invalidSaveField === field || undefined,
+    "aria-describedby": invalidSaveField === field ? saveValidationId : undefined,
+  });
+  const saveFieldHint = (field: ConnectionSaveField) => invalidSaveField === field
+    ? <small id={saveValidationId} className="connection-save-hint" role="alert">{t(fieldErrors[field])}</small>
+    : null;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -3631,7 +3648,7 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
   const buildDraft = () => ({
     name,
     hostname,
-    port: Number(port),
+    port: portNumber,
     username,
     groupId: groupId || null,
     jumpHostId: connection?.jumpHostId ?? null,
@@ -3640,21 +3657,31 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
       ? null
       : authSecret || null,
     passphrase: passphrase || null,
-    connectTimeoutSecs: Number(connectTimeoutSecs),
+    connectTimeoutSecs: timeoutSeconds,
     autoReconnect,
   });
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (saving || testingConnection || privateKeyReadStatus !== "idle") return;
-    setSaveAttempted(true);
-    setError('');
-    if (saveValidationReason) return;
+    if (saving || testingConnection || privateKeyReadStatus !== "idle"
+      || (savedPasswordStatus === "loading" && !authSecretEdited)) return;
+    const firstInvalidField = connectionSaveFields.find((field) => fieldErrors[field]);
+    if (firstInvalidField) {
+      const field = event.currentTarget.elements.namedItem(firstInvalidField);
+      flushSync(() => setSaveErrorField(firstInvalidField));
+      if (field instanceof HTMLInputElement) {
+        field.focus({ preventScroll: true });
+        const fieldRegion = field.closest(firstInvalidField === "port" ? ".connection-address-fields" : ".form-field");
+        fieldRegion?.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+      return;
+    }
     if (!isTauri()) {
       setError('请在 LiteShell 桌面应用中保存连接');
       return;
     }
-    setSaveAttempted(false);
+    setError('');
+    setSaveErrorField(null);
     setSaving(true);
     const draft = buildDraft();
     try {
@@ -3677,17 +3704,12 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
 
   const testBlockReason = !isTauri()
     ? '请在 LiteShell 桌面应用中测试连接'
-    : !hostname.trim()
+    : fieldErrors.hostname
       ? '请先填写主机地址'
-      : !username.trim()
+      : fieldErrors.username
         ? '请先填写用户名'
-        : !(Number.isInteger(Number(port)) && Number(port) > 0 && Number(port) <= 65535)
-          ? '端口需在 1 到 65535 之间'
-          : !(Number.isInteger(Number(connectTimeoutSecs)) && Number(connectTimeoutSecs) >= 1 && Number(connectTimeoutSecs) <= 120)
-            ? '连接超时需在 1 到 120 秒之间'
-            : (privateKeyReadStatus !== "idle" || (!connection && !authSecret))
-              ? '请先填写密码或选择私钥文件'
-              : '';
+        : fieldErrors.port || fieldErrors.connectTimeoutSecs
+          || (privateKeyReadStatus !== "idle" || (!connection && !authSecret) ? '请先填写密码或选择私钥文件' : '');
 
   const invalidateDraftTest = () => {
     testDraftRevisionRef.current += 1;
@@ -3845,23 +3867,52 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
     <form noValidate onSubmit={handleSubmit}>
       <div className="dialog-heading"><h2 id="connection-dialog-title">{connection ? t("编辑连接") : t("新建连接")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={onClose}><X size={17} /></button></div>
       <div className="form-grid connection-form-grid">
-        <label className="form-field"><span>{t("连接名称")}</span><input required maxLength={64} value={name} onChange={(event) => setName(event.target.value)} /></label>
+        <div className="form-field">
+          <label className="form-field-label" htmlFor={`${saveFieldIdPrefix}-name`}>{t("连接名称")}</label>
+          <input {...saveFieldAttributes("name")} required maxLength={64} value={name} onChange={(event) => setName(event.target.value)} />
+          {saveFieldHint("name")}
+        </div>
         <label className="form-field"><span>{t("分组")}</span><select value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">{t("未分组")}</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
-        <label className="form-field connection-host-field"><span>{t("主机地址")}</span><input required maxLength={253} value={hostname} onChange={(event) => { setHostname(event.target.value); invalidateDraftTest(); }} autoCapitalize="none" /></label>
-        <label className="form-field connection-port-field"><span>{t("端口")}</span><input required type="text" inputMode="numeric" maxLength={5} value={port} onChange={(event) => { setPort(event.target.value); invalidateDraftTest(); }} /></label>
-        <label className="form-field"><span>{t("用户名")}</span><input required maxLength={255} value={username} onChange={(event) => { setUsername(event.target.value); invalidateDraftTest(); }} autoCapitalize="none" /></label>
+        <div className="connection-address-fields">
+          <div className="form-field">
+            <label className="form-field-label" htmlFor={`${saveFieldIdPrefix}-hostname`}>{t("主机地址")}</label>
+            <input {...saveFieldAttributes("hostname")} required maxLength={253} value={hostname} onChange={(event) => { setHostname(event.target.value); invalidateDraftTest(); }} autoCapitalize="none" />
+            {saveFieldHint("hostname")}
+          </div>
+          <div className="form-field">
+            <label className="form-field-label" htmlFor={`${saveFieldIdPrefix}-port`}>{t("端口")}</label>
+            <input {...saveFieldAttributes("port")} required type="text" inputMode="numeric" maxLength={5} value={port} onChange={(event) => { setPort(event.target.value); invalidateDraftTest(); }} />
+          </div>
+          {saveFieldHint("port")}
+        </div>
+        <div className="form-field">
+          <label className="form-field-label" htmlFor={`${saveFieldIdPrefix}-username`}>{t("用户名")}</label>
+          <input {...saveFieldAttributes("username")} required maxLength={255} value={username} onChange={(event) => { setUsername(event.target.value); invalidateDraftTest(); }} autoCapitalize="none" />
+          {saveFieldHint("username")}
+        </div>
         <label className="form-field"><span>{t("认证方式")}</span><select value={authKind} onChange={(event) => changeAuthKind(event.target.value as AuthKind)}><option value="password">{t("密码")}</option><option value="private_key">{t("SSH 私钥")}</option></select></label>
       </div>
-      {authKind === 'password' ? <div className="form-field"><label className="form-field-label" htmlFor={authSecretInputId}>{t("密码")}{connection ? t("（留空表示不更改）") : ''}</label><div className="secret-input-control"><input id={authSecretInputId} type={showSecret ? "text" : "password"} autoComplete="new-password" value={authSecret} onChange={(event) => { invalidateDraftTest(); authSecretEditedRef.current = true; setAuthSecretEdited(true); setAuthSecret(event.target.value); setError(""); }} required={!connection || needsSecret} />{secretVisibilityButton}</div></div> : <>
-        <label className="form-field"><span>{t("OpenSSH 私钥文件")}{connection ? t("（留空表示不更改）") : ''}</span><input key={authKind} ref={fileInputRef} type="file" accept=".pem,.key,id_rsa,id_ed25519,id_ecdsa" onChange={(event) => void choosePrivateKey(event)} required={!connection || needsSecret} />
+      {authKind === 'password' ? <div className="form-field">
+        <label className="form-field-label" htmlFor={authSecretInputId}>{t("密码")}{!needsSecret && t("（留空表示不更改）")}</label>
+        <div className="secret-input-control"><input {...saveFieldAttributes("authSecret")} type={showSecret ? "text" : "password"} autoComplete="new-password" value={authSecret} onChange={(event) => { invalidateDraftTest(); authSecretEditedRef.current = true; setAuthSecretEdited(true); setAuthSecret(event.target.value); setError(""); }} required={needsSecret} />{secretVisibilityButton}</div>
+        {saveFieldHint("authSecret")}
+      </div> : <>
+        <div className="form-field">
+          <label className="form-field-label" htmlFor={authSecretInputId}>{t("OpenSSH 私钥文件")}{!needsSecret && t("（留空表示不更改）")}</label>
+          <input {...saveFieldAttributes("authSecret")} key={authKind} ref={fileInputRef} type="file" accept=".pem,.key,id_rsa,id_ed25519,id_ecdsa" onChange={(event) => void choosePrivateKey(event)} required={needsSecret} />
+          {saveFieldHint("authSecret")}
           {privateKeyReadStatus === "reading" ? <small className="field-status" role="status">{t("正在读取私钥文件…")}</small>
             : privateKeyReadStatus === "idle" && <small className="field-status">{authSecret ? t("已读取私钥文件，保存后内容只写入 Windows 凭据管理器") : connectionAuthKind === "private_key" ? t("不读取或显示已保存的私钥") : t("支持常见 OpenSSH 私钥格式")}</small>}
-        </label>
+        </div>
         {connectionAuthKind === "private_key" && privateKeyReadStatus !== "idle" && <button type="button" className="secondary-button" onClick={keepSavedPrivateKey}>{t("保留已保存的私钥")}</button>}
         <div className="form-field"><label className="form-field-label" htmlFor={passphraseInputId}>{t("私钥口令")}</label><div className="secret-input-control"><input id={passphraseInputId} type={showSecret ? "text" : "password"} autoComplete="new-password" value={passphrase} onChange={(event) => { setPassphrase(event.target.value); invalidateDraftTest(); }} />{secretVisibilityButton}</div></div>
       </>}
       <div className="form-grid connection-advanced">
-        <label className="form-field"><span>{t("连接超时（秒）")}</span><input required type="number" min="1" max="120" value={connectTimeoutSecs} onChange={(event) => { setConnectTimeoutSecs(event.target.value); invalidateDraftTest(); }} /></label>
+        <div className="form-field">
+          <label className="form-field-label" htmlFor={`${saveFieldIdPrefix}-connectTimeoutSecs`}>{t("连接超时（秒）")}</label>
+          <input {...saveFieldAttributes("connectTimeoutSecs")} required type="number" min="1" max="120" value={connectTimeoutSecs} onChange={(event) => { setConnectTimeoutSecs(event.target.value); invalidateDraftTest(); }} />
+          {saveFieldHint("connectTimeoutSecs")}
+        </div>
         <label className="setting-row form-checkbox"><span>{t("断线后自动重连")}</span><input type="checkbox" checked={autoReconnect} onChange={(event) => setAutoReconnect(event.target.checked)} /></label>
       </div>
       {error && <p className="form-error" role="alert">{t(error)}</p>}
@@ -3876,7 +3927,6 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
         </>}
       </div>}
       {!isTauri() && <p className="dialog-note">{t("连接配置只能在 LiteShell 桌面应用中保存。")}</p>}
-      {saveAttempted && saveValidationReason && <p className="connection-save-hint" role="alert">{t(saveValidationReason)}</p>}
       <div ref={connectionActionsRef} className="dialog-actions">
         {!connection && <button ref={testButtonRef} type="button" className="secondary-button connection-test-button" disabled={Boolean(testBlockReason) || saving} aria-disabled={testingConnection || undefined} onKeyDown={preventRepeatedTestActivation} onClick={() => void testDraftConnection()}>{testingConnection ? t("正在测试…") : t("测试连接")}</button>}
         <span className="statusbar-spacer" />

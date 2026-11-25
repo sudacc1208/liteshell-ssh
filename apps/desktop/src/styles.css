@@ -1330,16 +1330,17 @@ button { -webkit-tap-highlight-color: transparent; }
 .form-field input::placeholder { color: var(--app-text-muted); }
 .form-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 13px; }
 .form-grid .form-field { min-width: 0; }
-.connection-form-grid { grid-template-columns: repeat(12, minmax(0, 1fr)); }
-.connection-form-grid > .form-field { grid-column: span 6; }
-.connection-form-grid > .connection-host-field { grid-column: span 9; }
-.connection-form-grid > .connection-port-field { grid-column: span 3; }
-.connection-advanced { align-items: end; }
-.setting-row.form-checkbox { justify-content: flex-start; gap: 9px; min-height: 34px; margin-bottom: 17px; }
+.connection-address-fields { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 3fr) minmax(88px, 1fr); gap: 8px 13px; margin-bottom: 17px; }
+.connection-address-fields > .form-field { margin-bottom: 0; }
+.connection-address-fields > .connection-save-hint { grid-column: 1 / -1; justify-self: end; }
+.connection-advanced { align-items: start; }
+.setting-row.form-checkbox { min-height: var(--control-height); margin-top: 29px; margin-bottom: 17px; }
 .form-checkbox input { width: 16px; height: 16px; accent-color: var(--blue); }
 .field-status { color: var(--app-text-primary); font-size: 13px; line-height: 1.5; }
 .form-error { margin: 6px 0; padding: 8px 10px; border: 1px solid var(--app-danger-border); border-radius: var(--radius-control); background: var(--app-danger-surface); color: var(--app-text-primary); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
-.connection-save-hint { margin: 5px 0 0; color: var(--app-text-muted); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.connection-form-dialog .form-field > span { color: var(--app-text-primary); }
+.connection-save-hint { color: var(--danger); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.connection-form-dialog .form-field input[aria-invalid="true"] { border-color: var(--danger); }
 .connection-test-status { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line); background: var(--app-surface-subtle); color: var(--app-text-primary); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
 .connection-test-status p { margin: 0 0 8px; color: var(--app-text-primary); }
 .connection-test-status.success { border-color: var(--app-success-border); background: var(--app-success-surface); }
@@ -1586,10 +1587,7 @@ button { -webkit-tap-highlight-color: transparent; }
   .app-message-dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 20px); padding: 17px; }
   .settings-page-preferences .setting-row { grid-template-columns: minmax(0, 1fr) max-content; gap: 10px; }
   .settings-page-preferences .setting-row > :last-child { justify-self: end; }
-  .connection-form-grid { grid-template-columns: minmax(0, 1fr) 88px; }
   .connection-form-grid > .form-field { grid-column: 1 / -1; }
-  .connection-form-grid > .connection-host-field { grid-column: 1; }
-  .connection-form-grid > .connection-port-field { grid-column: 2; }
   .mcp-settings-tabs button { min-height: 40px; font-size: 14px; }
   .mcp-runtime-card { padding: 11px; }
   .mcp-runtime-heading { align-items: flex-start; flex-direction: column; }
