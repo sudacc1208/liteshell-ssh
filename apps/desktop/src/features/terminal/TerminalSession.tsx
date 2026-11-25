@@ -10,6 +10,7 @@ import { consumeTerminalCommandHistoryInput } from "./terminalCommandHistory";
 import { isRecognizedShellPrompt, refreshTerminalCursor, terminalInputLine, TerminalOutput } from "./terminalOutput";
 import { fitTerminalToPty, TerminalResizeQueue } from "./terminalResize";
 import { insertTerminalText } from "./terminalTextInsertion";
+import { isCompositionKey } from "../../lib/keyboard";
 import { useLocaleText } from "../../lib/localization";
 
 type TerminalStartResult =
@@ -264,7 +265,9 @@ export function TerminalSession({
     const invalidateClipboardRead = () => { pasteFocusRevision += 1; };
     terminalTextarea?.addEventListener("blur", invalidateClipboardRead);
     terminal.attachCustomKeyEventHandler((event) => {
-      if (isCompositionKey(event)) return true;
+      // xterm 的输入法处理识别 229，其他组词键由浏览器处理
+      if (isCompositionKey(event)) return event.keyCode === 229;
+      if (event.key === "Tab" && !sessionIdRef.current) return false;
       if (event.type === "keydown" && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a") {
         event.preventDefault();
         return true;
@@ -556,11 +559,6 @@ export function TerminalSession({
     {message && <div className="terminal-session-message" role="status"><span>{t(message)}</span></div>}
     {!message && warning && <div className="terminal-session-warning" role="alert">{t(warning)}</div>}
   </div>;
-}
-
-function isCompositionKey(event: KeyboardEvent): boolean {
-  // 浏览器也可能只用 229 标记交给输入法处理的按键
-  return event.isComposing || event.keyCode === 229;
 }
 
 function terminalSearchOptions(theme: "light" | "dark") {

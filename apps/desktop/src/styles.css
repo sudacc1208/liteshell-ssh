@@ -1375,6 +1375,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .toolbar-button.active { background: var(--blue-soft); color: var(--app-text-primary); }
 .toolbar-button.active > svg { color: var(--blue-strong); }
 .toolbar-button:hover > svg { color: var(--blue-strong); }
+.session-reconnect-button[aria-disabled="true"] { background: transparent; color: var(--app-text-muted); cursor: wait; }
+.session-reconnect-button[aria-disabled="true"] > svg { color: inherit; }
 .toolbar-button--monitor > svg { color: var(--teal); }
 .toolbar-button--monitor.active > svg { color: var(--blue-strong); }
 .app-toolbar-main .app-toolbar-action--connect > svg, .app-toolbar-main .app-toolbar-action--connect:hover:not(:disabled) > svg { color: var(--blue-strong); }
