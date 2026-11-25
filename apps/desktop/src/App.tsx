@@ -3511,6 +3511,9 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
   const testDraftRevisionRef = useRef(0);
   const [testingConnection, setTestingConnection] = useState(false);
   const [connectionTestMessage, setConnectionTestMessage] = useState<{ kind: 'success' | 'error' | 'warning'; text: string } | null>(null);
+  const testFeedbackRef = useRef<HTMLDivElement>(null);
+  const testButtonRef = useRef<HTMLButtonElement>(null);
+  const connectionActionsRef = useRef<HTMLDivElement>(null);
   const [pendingTestHostKey, setPendingTestHostKey] = useState<{
     hostname: string;
     port: number;
@@ -3524,6 +3527,21 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
   const secretVisibilityButton = <button type="button" className="icon-button secret-visibility-toggle" aria-label={secretVisibilityLabel} aria-pressed={showSecret} onClick={() => setShowSecret((visible) => !visible)}>
     {showSecret ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
   </button>;
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    const feedback = testFeedbackRef.current;
+    const actions = connectionActionsRef.current;
+    const focused = document.activeElement;
+    if (!connectionTestMessage || !dialog?.open || !feedback || !actions
+      || (focused !== testButtonRef.current && !feedback.contains(focused))) return;
+
+    const feedbackBounds = feedback.getBoundingClientRect();
+    const topOffset = feedbackBounds.top - dialog.getBoundingClientRect().top - 8;
+    const bottomOffset = feedbackBounds.bottom - actions.getBoundingClientRect().top + 8;
+    if (topOffset < 0) dialog.scrollTop += topOffset;
+    else if (bottomOffset > 0) dialog.scrollTop += Math.min(topOffset, bottomOffset);
+  }, [connectionTestMessage]);
 
   const needsSecret = !connection
     || authKind !== connection.authKind
@@ -3649,6 +3667,10 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
 
   const isCurrentDraftTest = (revision: number) => testDraftRevisionRef.current === revision && dialogRef.current?.open === true;
 
+  const preventRepeatedTestActivation = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.repeat && event.key === "Enter") event.preventDefault();
+  };
+
   const showDraftTestResult = (result: ConnectionTestResult) => {
     switch (result.status) {
       case 'authenticated':
@@ -3714,6 +3736,9 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
         fingerprint: pendingTestHostKey.fingerprint,
       });
       if (!isCurrentDraftTest(revision)) return;
+      if (testFeedbackRef.current?.contains(document.activeElement)) {
+        testButtonRef.current?.focus({ preventScroll: true });
+      }
       setPendingTestHostKey(null);
       setConnectionTestMessage({ kind: 'warning', text: '正在使用已确认的主机密钥重新测试…' });
       await performDraftTest(revision);
@@ -3762,20 +3787,20 @@ function ConnectionDialog({ connection, initialValues, groups, defaultConnectTim
         <label className="setting-row form-checkbox"><span>{t("断线后自动重连")}</span><input type="checkbox" checked={autoReconnect} onChange={(event) => setAutoReconnect(event.target.checked)} /></label>
       </div>
       {error && <p className="form-error" role="alert">{t(error)}</p>}
-      {!connection && connectionTestMessage && <div className={`connection-test-status ${connectionTestMessage.kind}`} role={connectionTestMessage.kind === 'error' ? 'alert' : 'status'}>
+      {!connection && connectionTestMessage && <div ref={testFeedbackRef} className={`connection-test-status ${connectionTestMessage.kind}`} role={connectionTestMessage.kind === 'error' ? 'alert' : 'status'}>
         <p>{t(connectionTestMessage.text)}</p>
         {pendingTestHostKey && <>
           {pendingTestHostKey.previousFingerprint && <div><strong>{t("上次确认的指纹")}</strong><code>{pendingTestHostKey.previousFingerprint}</code></div>}
           <div><strong>{pendingTestHostKey.previousFingerprint ? t("当前指纹") : t("服务器指纹")} · {pendingTestHostKey.algorithm}</strong><code>{pendingTestHostKey.fingerprint}</code></div>
-          <button type="button" className="secondary-button" disabled={testingConnection} onClick={() => void confirmTestHostKey()}>
+          <button type="button" className="secondary-button connection-test-button" aria-disabled={testingConnection || undefined} onKeyDown={preventRepeatedTestActivation} onClick={() => void confirmTestHostKey()}>
             {testingConnection ? t("正在确认…") : pendingTestHostKey.previousFingerprint ? t("核对新指纹并继续测试") : t("核对指纹并继续测试")}
           </button>
         </>}
       </div>}
       {!isTauri() && <p className="dialog-note">{t("连接配置只能在 LiteShell 桌面应用中保存。")}</p>}
       {saveAttempted && saveValidationReason && <p className="connection-save-hint" role="alert">{t(saveValidationReason)}</p>}
-      <div className="dialog-actions">
-        {!connection && <button type="button" className="secondary-button" disabled={Boolean(testBlockReason) || testingConnection || saving} onClick={() => void testDraftConnection()}>{testingConnection ? t("正在测试…") : t("测试连接")}</button>}
+      <div ref={connectionActionsRef} className="dialog-actions">
+        {!connection && <button ref={testButtonRef} type="button" className="secondary-button connection-test-button" disabled={Boolean(testBlockReason) || saving} aria-disabled={testingConnection || undefined} onKeyDown={preventRepeatedTestActivation} onClick={() => void testDraftConnection()}>{testingConnection ? t("正在测试…") : t("测试连接")}</button>}
         <span className="statusbar-spacer" />
         <button type="button" className="secondary-button" onClick={onClose}>{t("取消")}</button>
         <button type="submit" className="primary-button" disabled={!isTauri() || saving || testingConnection || (savedPasswordStatus === "loading" && !authSecretEdited)}>{saving ? t("正在保存…") : connection ? t("保存更改") : t("保存连接")}</button>
