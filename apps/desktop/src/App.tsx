@@ -629,6 +629,7 @@ function App() {
   const selectedHostConnected = Boolean(selectedHostConnectionKey);
   const hasActiveServer = !showSessionPicker && Boolean(activeTerminal && selectedHost);
   const workspaceToolsVisible = hasActiveServer && !terminalExpanded && !settingsOpen;
+  const commandSnippetsVisible = hasActiveServer && selectedHostConnected && !settingsOpen;
   const showMonitor = hasActiveServer && !settingsOpen && (compactWorkspace ? compactMonitorOpen : monitorOpen);
   const monitorToggleLabel = t(showMonitor ? "隐藏服务器状态" : "显示服务器状态");
   const setMonitorDetailsOpen = (open: boolean) => {
@@ -2545,13 +2546,14 @@ function App() {
                 }}
               />}
             </div>}
-            {activeTerminal && <div className="terminal-snippet-anchor" hidden={settingsOpen || sessionPickerOpen || activeTerminal.status !== "connected"}>
-              {!settingsOpen && !sessionPickerOpen && activeTerminal.status === "connected" && <button type="button" className="icon-button terminal-snippet-trigger" aria-label={t("快捷命令")} aria-expanded={commandSnippetDialogOpen} aria-controls={commandSnippetDialogOpen ? "command-snippet-popover" : undefined} data-tooltip={!commandSnippetDialogOpen ? t("快捷命令") : undefined} onClick={() => {
+            {activeTerminal && <div className="terminal-snippet-anchor" hidden={!commandSnippetsVisible}>
+              {commandSnippetsVisible && <button type="button" className="icon-button terminal-snippet-trigger" aria-label={t("快捷命令")} aria-expanded={commandSnippetDialogOpen} aria-controls={commandSnippetDialogOpen ? "command-snippet-popover" : undefined} data-tooltip={!commandSnippetDialogOpen ? t("快捷命令") : undefined} onClick={() => {
                 setCommandHistoryDialogOpen(false);
                 if (commandSnippetDialogOpen) setCommandSnippetCloseRequest((request) => request + 1);
                 else setCommandSnippetDialogOpen(true);
               }}><Zap size={16} aria-hidden="true" /></button>}
               {commandSnippetDialogOpen && <CommandSnippetDialog
+                visible={commandSnippetsVisible}
                 closeRequest={commandSnippetCloseRequest}
                 onClose={closeCommandSnippetDialog}
                 onInsert={(command) => {

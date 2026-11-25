@@ -6,6 +6,7 @@ import { maximumCommandLength, maximumSnippetCount, validateCommandSnippetDraft,
 import { insertSnippetAndClose } from "./commandSnippetInsertion";
 
 type Props = {
+  visible: boolean;
   closeRequest: number;
   onClose: () => void;
   onInsert: (command: string) => void;
@@ -13,7 +14,7 @@ type Props = {
 
 const storageKey = "termarc.command-snippets.v1";
 
-export function CommandSnippetDialog({ closeRequest, onClose, onInsert }: Props) {
+export function CommandSnippetDialog({ visible, closeRequest, onClose, onInsert }: Props) {
   const t = useLocaleText();
   const { confirm } = useMessageDialogs();
   const [initialSnippets] = useState(readCommandSnippets);
@@ -25,6 +26,7 @@ export function CommandSnippetDialog({ closeRequest, onClose, onInsert }: Props)
   const [copiedSnippetId, setCopiedSnippetId] = useState<string | null>(null);
   const dialogRef = useRef<HTMLElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const lastFocusedControlRef = useRef<HTMLElement | null>(null);
   const confirmOpenRef = useRef(false);
   const closeRequestRef = useRef(closeRequest);
   const copyFeedbackTimeoutRef = useRef<number | null>(null);
@@ -39,6 +41,15 @@ export function CommandSnippetDialog({ closeRequest, onClose, onInsert }: Props)
   useEffect(() => {
     dialogRef.current?.focus();
   }, []);
+
+  useLayoutEffect(() => {
+    if (!visible || document.activeElement !== document.body) return;
+    const dialog = dialogRef.current;
+    const lastFocusedControl = lastFocusedControlRef.current;
+    // 重连恢复弹层时先接续原编辑控件，再由终端判断是否需要补焦点
+    if (lastFocusedControl && dialog?.contains(lastFocusedControl)) lastFocusedControl.focus();
+    if (document.activeElement === document.body) dialog?.focus();
+  }, [visible]);
 
   useLayoutEffect(() => {
     if (editorOpen) nameInputRef.current?.focus();
@@ -183,7 +194,9 @@ export function CommandSnippetDialog({ closeRequest, onClose, onInsert }: Props)
   };
 
   return (
-    <section ref={dialogRef} id="command-snippet-popover" className="command-snippet-popover" role="dialog" aria-labelledby="command-snippet-title" tabIndex={-1} onKeyDown={(event) => {
+    <section ref={dialogRef} id="command-snippet-popover" className="command-snippet-popover" role="dialog" aria-labelledby="command-snippet-title" tabIndex={-1} onFocusCapture={(event) => {
+        lastFocusedControlRef.current = event.target;
+      }} onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
