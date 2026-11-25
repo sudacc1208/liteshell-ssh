@@ -12,6 +12,15 @@ const transferStatusLabels: Record<FileTransferStatus, string> = {
   failed: "失败",
 };
 
+const fileNameTailLength = 16;
+const fileNameSegmenter = new Intl.Segmenter();
+
+function splitFileName(fileName: string): [string, string] {
+  if (fileName.length <= fileNameTailLength) return [fileName, ""];
+  const tailStart = fileNameSegmenter.segment(fileName).containing(fileName.length - fileNameTailLength)?.index;
+  return tailStart ? [fileName.slice(0, tailStart), fileName.slice(tailStart)] : [fileName, ""];
+}
+
 export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }: {
   items: FileTransferQueueItem[];
   onCancel: (id: string) => void;
@@ -62,11 +71,18 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
             : null;
           const statusLabel = transferStatusLabels[item.status];
           const displayedTransferredBytes = item.status === "completed" ? item.totalBytes ?? item.transferredBytes : item.transferredBytes;
+          const [fileNameLead, fileNameTail] = splitFileName(item.fileName);
           return (
             <article className="transfer-queue-item" key={item.id} tabIndex={-1} aria-label={item.fileName}>
               <div className="transfer-queue-item-heading">
                 {item.direction === "upload" ? <Upload className="transfer-direction-icon upload" size={17} /> : item.direction === "download" ? <Download className="transfer-direction-icon download" size={17} /> : <Copy className="transfer-direction-icon remote-copy" size={17} />}
-                <div className="transfer-queue-copy"><strong>{item.fileName}</strong><span>{item.hostName} · {item.direction === "upload" ? t("上传到服务器") : item.direction === "download" ? t("下载到本机") : t("远程复制")}</span></div>
+                <div className="transfer-queue-copy">
+                  <strong title={item.fileName}>
+                    <span className="transfer-file-name-lead">{fileNameLead}</span>
+                    {fileNameTail && <span className="transfer-file-name-tail">{fileNameTail}</span>}
+                  </strong>
+                  <span>{item.hostName} · {item.direction === "upload" ? t("上传到服务器") : item.direction === "download" ? t("下载到本机") : t("远程复制")}</span>
+                </div>
                 <span className={`transfer-queue-status ${item.status}`}>
                   {isActive ? <LoaderCircle size={15} className="loading-icon-bounce" />
                     : item.status === "completed" ? <CircleCheck size={15} />
