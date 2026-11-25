@@ -517,6 +517,8 @@ function App() {
   const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyPrompt | null>(null);
   const [confirmingHostKey, setConfirmingHostKey] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const workspaceSwitcherButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreConnectionFocusAfterCloseRef = useRef(false);
   const workspaceSidebarRef = useRef<HTMLElement>(null);
   const workspaceSidebarResizeStartRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const hostKeyDialogRef = useRef<HTMLDialogElement>(null);
@@ -1585,6 +1587,15 @@ function App() {
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTerminalKey, settingsOpen, sessionPickerOpen, renamingTerminalKey]);
 
+  useLayoutEffect(() => {
+    if (!restoreConnectionFocusAfterCloseRef.current) return;
+    restoreConnectionFocusAfterCloseRef.current = false;
+    if (terminalSessions.length > 0 || settingsOpen || document.activeElement !== document.body || document.querySelector("dialog[open]")) return;
+    const searchInput = searchInputRef.current;
+    if (searchInput?.getClientRects().length) searchInput.focus();
+    else workspaceSwitcherButtonRef.current?.focus();
+  }, [settingsOpen, terminalSessions.length]);
+
   const beginWorkspaceSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || compactSidebarViewport) return;
     event.preventDefault();
@@ -1650,16 +1661,22 @@ function App() {
 
   useEffect(() => {
     if (!sessionContextMenu) return;
-    requestAnimationFrame(() => sessionContextMenuRef.current?.querySelector<HTMLButtonElement>("button")?.focus());
+    const focusFrame = requestAnimationFrame(() => sessionContextMenuRef.current?.querySelector<HTMLButtonElement>("button")?.focus());
     const closeOnOutsidePointer = (event: PointerEvent) => {
       if (!sessionContextMenuRef.current?.contains(event.target as Node)) setSessionContextMenu(null);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSessionContextMenu(null);
+      if (event.key !== "Escape") return;
+      if (sessionContextMenuRef.current?.contains(document.activeElement)) {
+        event.preventDefault();
+        document.getElementById(`session-${sessionContextMenu.clientKey}`)?.focus();
+      }
+      setSessionContextMenu(null);
     };
     window.addEventListener("pointerdown", closeOnOutsidePointer);
     window.addEventListener("keydown", closeOnEscape);
     return () => {
+      cancelAnimationFrame(focusFrame);
       window.removeEventListener("pointerdown", closeOnOutsidePointer);
       window.removeEventListener("keydown", closeOnEscape);
     };
@@ -2182,7 +2199,7 @@ function App() {
     setRenamingTerminalKey("");
   };
 
-  const closeTerminal = useCallback(async (clientKey: string) => {
+  const closeTerminal = useCallback(async (clientKey: string, closeButton: HTMLButtonElement) => {
     let session = terminalSessionsRef.current.find((item) => item.clientKey === clientKey);
     if (!session) return;
 
@@ -2312,12 +2329,16 @@ function App() {
       delete next[clientKey];
       return next;
     });
+    const closeButtonOwnsFocus = document.activeElement === closeButton;
+    restoreConnectionFocusAfterCloseRef.current = closeButtonOwnsFocus && remaining.length === 0;
     updateTerminalSessions((sessions) => sessions.filter((item) => item.clientKey !== clientKey));
-    if (activeTerminalKeyRef.current === clientKey) requestTerminalFocus(remaining.at(-1)?.clientKey ?? "");
+    const activeKey = activeTerminalKeyRef.current;
+    const nextFocusKey = activeKey === clientKey ? remaining.at(-1)?.clientKey : activeKey;
+    if (closeButtonOwnsFocus && !settingsOpen && !sessionPickerOpen && nextFocusKey) requestTerminalFocus(nextFocusKey);
     setActiveTerminalKey((currentKey) => currentKey === clientKey
       ? terminalSessionsRef.current.filter((item) => item.clientKey !== clientKey).at(-1)?.clientKey ?? ""
       : currentKey);
-  }, [alert, appendHostOperationLog, confirm, getTerminalLabel, requestTerminalFocus, t, updateTerminalSessions]);
+  }, [alert, appendHostOperationLog, confirm, getTerminalLabel, requestTerminalFocus, sessionPickerOpen, settingsOpen, t, updateTerminalSessions]);
 
   const mcpClientConfigText = mcpClient === "codex"
     ? mcpClientConfiguration?.codexToml
@@ -2359,7 +2380,7 @@ function App() {
     <main className={`app-shell theme-${terminalPreferences.theme}${applicationPreferences.theme === "dark" ? " app-theme-dark" : ""}${appThemeTransitioning ? " app-theme-transitioning" : ""}`} style={appShellStyle}>
       <header className="app-toolbar">
         <nav className="app-toolbar-main" aria-label={t("应用操作")}>
-          <button type="button" className="toolbar-button" aria-keyshortcuts="Control+Shift+O" aria-haspopup="dialog" aria-label={t("查找会话或服务器")} data-tooltip={t("查找会话或服务器（Ctrl+Shift+O）")} onClick={openWorkspaceSwitcher}><Search size={16} aria-hidden="true" />{t("查找会话")}</button>
+          <button ref={workspaceSwitcherButtonRef} type="button" className="toolbar-button" aria-keyshortcuts="Control+Shift+O" aria-haspopup="dialog" aria-label={t("查找会话或服务器")} data-tooltip={t("查找会话或服务器（Ctrl+Shift+O）")} onClick={openWorkspaceSwitcher}><Search size={16} aria-hidden="true" />{t("查找会话")}</button>
           <button type="button" className="toolbar-button app-toolbar-action--connect" onClick={() => openConnectionDialog()}><Plus size={16} aria-hidden="true" />{t("新建连接")}</button>
           {isTauri() && <button type="button" className="toolbar-button app-toolbar-action--import" onClick={() => setSshConfigImportOpen(true)}><FileInput size={16} aria-hidden="true" />{t("导入配置")}</button>}
           <button type="button" className="toolbar-button app-toolbar-action--group" onClick={() => { setEditingGroup(null); setGroupDialogOpen(true); }}><FolderPlus size={16} aria-hidden="true" />{t("新建分组")}</button>
@@ -2456,7 +2477,7 @@ function App() {
                       }
                     }} />
                     : <button id={`session-${session.clientKey}`} role="tab" className="session-tab-select" aria-selected={!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey} aria-controls="session-panel" tabIndex={!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey ? 0 : -1} onClick={(event) => selectTerminalSession(session.clientKey, event.detail > 0)} onDoubleClick={() => beginTerminalRename(session)} onKeyDown={handleSessionTabKeyDown}><ConnectionState status={session.status} /><span className="session-tab-label" title={getTerminalLabel(session)}>{getTerminalLabel(session)}</span></button>}
-                  <button className="session-tab-close" aria-label={`${t("关闭")} ${getTerminalLabel(session)} ${t("终端会话")}`} onClick={() => void closeTerminal(session.clientKey)}><X size={13} /></button>
+                  <button className="session-tab-close" aria-label={`${t("关闭")} ${getTerminalLabel(session)} ${t("终端会话")}`} onClick={(event) => void closeTerminal(session.clientKey, event.currentTarget)}><X size={13} /></button>
                 </div>)}
                 {settingsOpen && <div className="session-tab session-tab-settings active">
                   <button id="settings-tab" type="button" role="tab" className="session-tab-select" aria-selected="true" aria-controls="settings-panel" tabIndex={0} onClick={() => showSettings(settingsTab)} onKeyDown={handleSessionTabKeyDown}><Settings2 size={15} aria-hidden="true" /><span className="session-tab-label">{t("设置")}</span></button>
