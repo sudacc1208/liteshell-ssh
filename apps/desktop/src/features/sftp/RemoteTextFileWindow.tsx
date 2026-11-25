@@ -84,11 +84,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
           content = page.content;
         } else {
           try {
-            content = await invoke<string>("read_remote_text_file", {
-              id: request.connectionId,
-              path: entry.path,
-              sessionId: request.sessionId,
-            });
+            content = await readRemoteTextFile(request, entry);
           } catch (reason) {
             if (!String(reason).includes("文本预览最多支持 1 MiB 的文件")) throw reason;
             page = await readRemoteTextPreviewPage(request, entry, 1);
@@ -209,19 +205,13 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
     const { entry, content, originalContents } = textEditor;
     setTextEditor((current) => current ? { ...current, isSaving: true, error: "" } : current);
     try {
-      await invoke("write_remote_text_file", {
-        id: request.connectionId,
-        path: entry.path,
-        expectedContents: originalContents,
-        contents: content,
-        sessionId: request.sessionId,
-      });
+      const warning = await writeRemoteTextFile(request, entry, originalContents, content);
       setTextEditor((current) => current ? {
         ...current,
         originalContents: content,
         isEditing: current.content !== content,
         isSaving: false,
-        error: "",
+        error: warning,
       } : current);
       try {
         await emit("remote-file-preview-saved", { connectionId: request.connectionId, sessionId: request.sessionId, path: entry.path });
@@ -328,6 +318,42 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
           </section>}
     </main>
   );
+}
+
+function readRemoteTextFile(request: RemoteTextFilePreviewRequest, entry: RemoteTextFilePreviewRequest["entry"]) {
+  return invoke<string>("read_remote_text_file", {
+    id: request.connectionId,
+    path: entry.path,
+    sessionId: request.sessionId,
+  });
+}
+
+async function writeRemoteTextFile(
+  request: RemoteTextFilePreviewRequest,
+  entry: RemoteTextFilePreviewRequest["entry"],
+  expectedContents: string,
+  contents: string,
+): Promise<string> {
+  try {
+    await invoke("write_remote_text_file", {
+      id: request.connectionId,
+      path: entry.path,
+      expectedContents,
+      contents,
+      sessionId: request.sessionId,
+    });
+    return "";
+  } catch (reason) {
+    const message = String(reason);
+    const savedWithWarning = message.includes("远程新文件已保存，但旧文件暂存副本无法清理");
+    if (!savedWithWarning && !message.includes("远程文件保存超时") && !message.includes("远程文件在编辑期间已发生变化")) {
+      throw reason;
+    }
+    // 保存结果可能已落盘，回读完全一致时才更新编辑器的原文
+    const remoteContents = await readRemoteTextFile(request, entry).catch(() => null);
+    if (remoteContents !== contents) throw reason;
+    return savedWithWarning ? message : message.split("；").slice(1).join("；");
+  }
 }
 
 function readRemoteTextPreviewPage(request: RemoteTextFilePreviewRequest, entry: RemoteTextFilePreviewRequest["entry"], pageNumber: number) {
