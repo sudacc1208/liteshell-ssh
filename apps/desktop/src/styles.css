@@ -1461,6 +1461,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .settings-error { border-color: var(--app-danger-border); background: var(--app-danger-surface); }
 .settings-saved { border-color: var(--app-success-border); background: var(--app-success-surface); color: var(--success); }
 .monitor-preferences-content > .primary-button { margin-top: 4px; }
+.monitor-preferences-content > .secondary-button[aria-disabled="true"] { cursor: wait; transform: none; border-color: var(--line); background: var(--app-surface); box-shadow: none; opacity: .7; }
 .settings-content > .secondary-button { margin-top: 15px; }
 .mcp-closed { display: flex; align-items: center; gap: 10px; margin: 8px 0 14px; padding: 13px 15px; border: 1px solid var(--line); border-radius: 5px; background: var(--app-surface); color: var(--app-text-primary); }
 .mcp-closed strong { color: var(--app-text-primary); font-size: 15px; font-weight: 600; }

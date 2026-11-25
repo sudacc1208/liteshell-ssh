@@ -209,6 +209,8 @@ const englishText: Record<string, string> = {
   "重新读取应用主题": "Reload app preferences",
   "重试保存应用主题": "Retry saving app preferences",
   "重新读取终端设置": "Reload terminal settings",
+  "重新读取连接默认设置": "Reload connection defaults",
+  "重新读取监控设置": "Reload monitoring settings",
   "保存默认值": "Save defaults",
   "保存监控设置": "Save monitoring settings",
   "正在保存…": "Saving…",

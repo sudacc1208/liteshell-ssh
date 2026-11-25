@@ -134,6 +134,7 @@ type ConnectionPreferences = {
   defaultConnectTimeoutSecs: number;
   defaultAutoReconnect: boolean;
 };
+type PreferencesLoadStatus = "loading" | "ready" | "failed" | "retrying";
 type MonitorPreferences = {
   refreshIntervalSecs: number;
   cpuAlertPercent: number;
@@ -389,18 +390,24 @@ function App() {
   const [connectionPreferences, setConnectionPreferences] = useState(defaultConnectionPreferences);
   const [connectionPreferencesDraft, setConnectionPreferencesDraft] = useState(String(defaultConnectionPreferences.defaultConnectTimeoutSecs));
   const [connectionAutoReconnectDraft, setConnectionAutoReconnectDraft] = useState(defaultConnectionPreferences.defaultAutoReconnect);
-  const [loadingConnectionPreferences, setLoadingConnectionPreferences] = useState(() => isTauri());
+  const [connectionPreferencesLoadStatus, setConnectionPreferencesLoadStatus] = useState<PreferencesLoadStatus>(() => isTauri() ? "loading" : "ready");
   const [savingConnectionPreferences, setSavingConnectionPreferences] = useState(false);
   const [connectionPreferencesError, setConnectionPreferencesError] = useState("");
   const [monitorPreferences, setMonitorPreferences] = useState(defaultMonitorPreferences);
   const [monitorPreferencesDraft, setMonitorPreferencesDraft] = useState(defaultMonitorPreferences);
   const [mcpAccessSettings, setMcpAccessSettings] = useState<McpAccessSettings>({ enabled: false, hosts: [] });
   const [mcpAccessSettingsDraft, setMcpAccessSettingsDraft] = useState<McpAccessSettings>({ enabled: false, hosts: [] });
-  const [loadingMonitorPreferences, setLoadingMonitorPreferences] = useState(() => isTauri());
+  const [monitorPreferencesLoadStatus, setMonitorPreferencesLoadStatus] = useState<PreferencesLoadStatus>(() => isTauri() ? "loading" : "ready");
   const [workspaceLayoutError, setWorkspaceLayoutError] = useState("");
   const [savingMonitorPreferences, setSavingMonitorPreferences] = useState(false);
   const [monitorPreferencesError, setMonitorPreferencesError] = useState("");
   const [monitorPreferencesSaved, setMonitorPreferencesSaved] = useState(false);
+  const connectionPreferencesReady = connectionPreferencesLoadStatus === "ready";
+  const monitorPreferencesReady = monitorPreferencesLoadStatus === "ready";
+  const connectionPreferencesRetrying = connectionPreferencesLoadStatus === "retrying";
+  const monitorPreferencesRetrying = monitorPreferencesLoadStatus === "retrying";
+  const showConnectionPreferencesRetry = connectionPreferencesLoadStatus === "failed" || connectionPreferencesRetrying;
+  const showMonitorPreferencesRetry = monitorPreferencesLoadStatus === "failed" || monitorPreferencesRetrying;
   const [loadingMcpAccessSettings, setLoadingMcpAccessSettings] = useState(() => isTauri());
   const [savingMcpAccessSettings, setSavingMcpAccessSettings] = useState(false);
   const [mcpAccessSettingsError, setMcpAccessSettingsError] = useState("");
@@ -1145,23 +1152,22 @@ function App() {
   }, [reloadCount]);
 
   useEffect(() => {
-    if (!isTauri()) return;
+    if (monitorPreferencesLoadStatus !== "loading" && monitorPreferencesLoadStatus !== "retrying") return;
     let cancelled = false;
     void invoke<MonitorPreferences>("get_monitor_preferences")
       .then((preferences) => {
         if (cancelled) return;
         setMonitorPreferences(preferences);
         setMonitorPreferencesDraft(preferences);
-        setMonitorPreferencesError("");
+        setMonitorPreferencesLoadStatus("ready");
       })
       .catch((error: unknown) => {
-        if (!cancelled) setMonitorPreferencesError(`读取监控设置失败：${String(error)}`);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingMonitorPreferences(false);
+        if (cancelled) return;
+        setMonitorPreferencesError(`读取监控设置失败：${String(error)}`);
+        setMonitorPreferencesLoadStatus("failed");
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [monitorPreferencesLoadStatus]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -1211,7 +1217,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!isTauri()) return;
+    if (connectionPreferencesLoadStatus !== "loading" && connectionPreferencesLoadStatus !== "retrying") return;
     let cancelled = false;
     void invoke<ConnectionPreferences>("get_connection_preferences")
       .then((preferences) => {
@@ -1219,16 +1225,15 @@ function App() {
         setConnectionPreferences(preferences);
         setConnectionPreferencesDraft(String(preferences.defaultConnectTimeoutSecs));
         setConnectionAutoReconnectDraft(preferences.defaultAutoReconnect);
-        setConnectionPreferencesError("");
+        setConnectionPreferencesLoadStatus("ready");
       })
       .catch((error: unknown) => {
-        if (!cancelled) setConnectionPreferencesError(`读取连接默认设置失败：${String(error)}`);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingConnectionPreferences(false);
+        if (cancelled) return;
+        setConnectionPreferencesError(`读取连接默认设置失败：${String(error)}`);
+        setConnectionPreferencesLoadStatus("failed");
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [connectionPreferencesLoadStatus]);
 
   useEffect(() => {
     if (!isTauri() || !terminalPreferencesLoaded || (!terminalPreferencesDirty && !terminalPreferencesDirtyRef.current)) return;
@@ -1482,6 +1487,7 @@ function App() {
 
   const saveConnectionPreferences = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!isTauri() || !connectionPreferencesReady || savingConnectionPreferences) return;
     const defaultConnectTimeoutSecs = Number(connectionPreferencesDraft);
     if (!Number.isInteger(defaultConnectTimeoutSecs) || defaultConnectTimeoutSecs < 1 || defaultConnectTimeoutSecs > 120) {
       setConnectionPreferencesError("默认连接超时需在 1 到 120 秒之间");
@@ -1505,6 +1511,7 @@ function App() {
 
   const saveMonitorPreferences = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!isTauri() || !monitorPreferencesReady || savingMonitorPreferences) return;
     if (!isValidMonitorPreferences(monitorPreferencesDraft)) {
       setMonitorPreferencesError("刷新间隔或告警阈值无效，请检查输入");
       return;
@@ -2684,30 +2691,52 @@ function App() {
           </section>
           <form className="monitor-preferences-content settings-preferences-group" onSubmit={(event) => void saveConnectionPreferences(event)}>
             <h3>{t("新建连接")}</h3>
-            <label className="setting-row"><span>{t("默认连接超时")}</span><div className="setting-number-input"><input aria-label={t("默认连接超时")} type="number" min="1" max="120" step="1" value={connectionPreferencesDraft} disabled={loadingConnectionPreferences} onChange={(event) => { setConnectionPreferencesError(""); setConnectionPreferencesDraft(event.target.value); }} /><b>{t("秒")}</b></div></label>
-            <label className="setting-row settings-toggle-row"><span>{t("默认启用断线自动重连")}</span><span className="settings-switch-control"><input className="settings-switch-input" type="checkbox" aria-label={t("新建连接默认启用断线自动重连")} checked={connectionAutoReconnectDraft} disabled={loadingConnectionPreferences} onChange={(event) => { setConnectionPreferencesError(""); setConnectionAutoReconnectDraft(event.target.checked); }} /><span className="settings-switch" aria-hidden="true"><span /></span></span></label>
-            {loadingConnectionPreferences && <p className="dialog-note">{t("正在读取连接默认设置…")}</p>}
+            <label className="setting-row"><span>{t("默认连接超时")}</span><div className="setting-number-input"><input aria-label={t("默认连接超时")} type="number" min="1" max="120" step="1" value={connectionPreferencesDraft} disabled={!connectionPreferencesReady} onChange={(event) => { setConnectionPreferencesError(""); setConnectionPreferencesDraft(event.target.value); }} /><b>{t("秒")}</b></div></label>
+            <label className="setting-row settings-toggle-row"><span>{t("默认启用断线自动重连")}</span><span className="settings-switch-control"><input className="settings-switch-input" type="checkbox" aria-label={t("新建连接默认启用断线自动重连")} checked={connectionAutoReconnectDraft} disabled={!connectionPreferencesReady} onChange={(event) => { setConnectionPreferencesError(""); setConnectionAutoReconnectDraft(event.target.checked); }} /><span className="settings-switch" aria-hidden="true"><span /></span></span></label>
+            {(connectionPreferencesLoadStatus === "loading" || connectionPreferencesRetrying) && <p className="dialog-note" role="status">{t("正在读取连接默认设置…")}</p>}
             {connectionPreferencesError && <p className="settings-error" role="alert">{t(connectionPreferencesError)}</p>}
-            <button className="primary-button" type="submit" disabled={!isTauri() || loadingConnectionPreferences || savingConnectionPreferences || !Number.isInteger(Number(connectionPreferencesDraft)) || Number(connectionPreferencesDraft) < 1 || Number(connectionPreferencesDraft) > 120}>{savingConnectionPreferences ? t("正在保存…") : t("保存默认值")}</button>
+            <button
+              className={showConnectionPreferencesRetry ? "secondary-button" : "primary-button"}
+              type={showConnectionPreferencesRetry ? "button" : "submit"}
+              aria-disabled={connectionPreferencesRetrying || undefined}
+              disabled={!showConnectionPreferencesRetry && (!isTauri() || !connectionPreferencesReady || savingConnectionPreferences || !Number.isInteger(Number(connectionPreferencesDraft)) || Number(connectionPreferencesDraft) < 1 || Number(connectionPreferencesDraft) > 120)}
+              onClick={connectionPreferencesLoadStatus === "failed" ? () => {
+                setConnectionPreferencesError("");
+                setConnectionPreferencesLoadStatus("retrying");
+              } : undefined}
+            >
+              {t(showConnectionPreferencesRetry ? "重新读取连接默认设置" : savingConnectionPreferences ? "正在保存…" : "保存默认值")}
+            </button>
           </form>
           <form className="monitor-preferences-content settings-preferences-group" onSubmit={(event) => void saveMonitorPreferences(event)}>
             <h3>{t("服务器监控")}</h3>
-            <label className="setting-row"><span>{t("刷新间隔")}</span><select aria-label={t("监控刷新间隔")} value={monitorPreferencesDraft.refreshIntervalSecs} disabled={loadingMonitorPreferences} onChange={(event) => { setMonitorPreferencesSaved(false); setMonitorPreferencesDraft((current) => ({ ...current, refreshIntervalSecs: Number(event.target.value) })); }}>
+            <label className="setting-row"><span>{t("刷新间隔")}</span><select aria-label={t("监控刷新间隔")} value={monitorPreferencesDraft.refreshIntervalSecs} disabled={!monitorPreferencesReady} onChange={(event) => { setMonitorPreferencesSaved(false); setMonitorPreferencesDraft((current) => ({ ...current, refreshIntervalSecs: Number(event.target.value) })); }}>
               {[5, 10, 15, 30, 60].map((seconds) => <option key={seconds} value={seconds}>{seconds} {t("秒")}</option>)}
             </select></label>
-            <label className="setting-row"><span>{t("趋势保留时间")}</span><select aria-label={t("趋势保留时间")} value={monitorPreferencesDraft.historyRetentionDays} disabled={loadingMonitorPreferences} onChange={(event) => { setMonitorPreferencesSaved(false); setMonitorPreferencesDraft((current) => ({ ...current, historyRetentionDays: Number(event.target.value) })); }}>
+            <label className="setting-row"><span>{t("趋势保留时间")}</span><select aria-label={t("趋势保留时间")} value={monitorPreferencesDraft.historyRetentionDays} disabled={!monitorPreferencesReady} onChange={(event) => { setMonitorPreferencesSaved(false); setMonitorPreferencesDraft((current) => ({ ...current, historyRetentionDays: Number(event.target.value) })); }}>
               {[1, 7, 30].map((days) => <option key={days} value={days}>{days === 1 ? t("1 天") : `${days} ${t("天")}`}</option>)}
             </select></label>
             <div className="monitor-threshold-grid">
-              <label><span>{t("CPU 告警")}</span><div><input aria-label={t("CPU 告警阈值")} type="number" min="1" max="100" step="1" value={Number.isNaN(monitorPreferencesDraft.cpuAlertPercent) ? "" : monitorPreferencesDraft.cpuAlertPercent} disabled={loadingMonitorPreferences} onChange={(event) => { setMonitorPreferencesSaved(false); setMonitorPreferencesDraft((current) => ({ ...current, cpuAlertPercent: event.target.valueAsNumber })); }} /><b>%</b></div></label>
-              <label><span>{t("内存告警")}</span><div><input aria-label={t("内存告警阈值")} type="number" min="1" max="100" step="1" value={Number.isNaN(monitorPreferencesDraft.memoryAlertPercent) ? "" : monitorPreferencesDraft.memoryAlertPercent} disabled={loadingMonitorPreferences} onChange={(event) => { setMonitorPreferencesSaved(false); setMonitorPreferencesDraft((current) => ({ ...current, memoryAlertPercent: event.target.valueAsNumber })); }} /><b>%</b></div></label>
-              <label><span>{t("磁盘告警")}</span><div><input aria-label={t("磁盘告警阈值")} type="number" min="1" max="100" step="1" value={Number.isNaN(monitorPreferencesDraft.diskAlertPercent) ? "" : monitorPreferencesDraft.diskAlertPercent} disabled={loadingMonitorPreferences} onChange={(event) => { setMonitorPreferencesSaved(false); setMonitorPreferencesDraft((current) => ({ ...current, diskAlertPercent: event.target.valueAsNumber })); }} /><b>%</b></div></label>
+              <label><span>{t("CPU 告警")}</span><div><input aria-label={t("CPU 告警阈值")} type="number" min="1" max="100" step="1" value={Number.isNaN(monitorPreferencesDraft.cpuAlertPercent) ? "" : monitorPreferencesDraft.cpuAlertPercent} disabled={!monitorPreferencesReady} onChange={(event) => { setMonitorPreferencesSaved(false); setMonitorPreferencesDraft((current) => ({ ...current, cpuAlertPercent: event.target.valueAsNumber })); }} /><b>%</b></div></label>
+              <label><span>{t("内存告警")}</span><div><input aria-label={t("内存告警阈值")} type="number" min="1" max="100" step="1" value={Number.isNaN(monitorPreferencesDraft.memoryAlertPercent) ? "" : monitorPreferencesDraft.memoryAlertPercent} disabled={!monitorPreferencesReady} onChange={(event) => { setMonitorPreferencesSaved(false); setMonitorPreferencesDraft((current) => ({ ...current, memoryAlertPercent: event.target.valueAsNumber })); }} /><b>%</b></div></label>
+              <label><span>{t("磁盘告警")}</span><div><input aria-label={t("磁盘告警阈值")} type="number" min="1" max="100" step="1" value={Number.isNaN(monitorPreferencesDraft.diskAlertPercent) ? "" : monitorPreferencesDraft.diskAlertPercent} disabled={!monitorPreferencesReady} onChange={(event) => { setMonitorPreferencesSaved(false); setMonitorPreferencesDraft((current) => ({ ...current, diskAlertPercent: event.target.valueAsNumber })); }} /><b>%</b></div></label>
             </div>
-            {loadingMonitorPreferences && <p className="dialog-note">{t("正在读取已保存的监控设置…")}</p>}
+            {(monitorPreferencesLoadStatus === "loading" || monitorPreferencesRetrying) && <p className="dialog-note" role="status">{t("正在读取已保存的监控设置…")}</p>}
             {monitorPreferencesError && <p className="settings-error" role="alert">{t(monitorPreferencesError)}</p>}
             {monitorPreferencesSaved && monitorPreferencesDraft === monitorPreferences && <p className="settings-saved" role="status">{t("监控设置已保存到本机")}</p>}
             {!isTauri() && <p className="dialog-note">{t("请在 LiteShell 桌面应用中保存监控设置。")}</p>}
-            <button className="primary-button" type="submit" disabled={!isTauri() || loadingMonitorPreferences || savingMonitorPreferences || !isValidMonitorPreferences(monitorPreferencesDraft)}>{savingMonitorPreferences ? t("正在保存…") : t("保存监控设置")}</button>
+            <button
+              className={showMonitorPreferencesRetry ? "secondary-button" : "primary-button"}
+              type={showMonitorPreferencesRetry ? "button" : "submit"}
+              aria-disabled={monitorPreferencesRetrying || undefined}
+              disabled={!showMonitorPreferencesRetry && (!isTauri() || !monitorPreferencesReady || savingMonitorPreferences || !isValidMonitorPreferences(monitorPreferencesDraft))}
+              onClick={monitorPreferencesLoadStatus === "failed" ? () => {
+                setMonitorPreferencesError("");
+                setMonitorPreferencesLoadStatus("retrying");
+              } : undefined}
+            >
+              {t(showMonitorPreferencesRetry ? "重新读取监控设置" : savingMonitorPreferences ? "正在保存…" : "保存监控设置")}
+            </button>
           </form>
           <section className="settings-preferences-group settings-layout-preferences" aria-label={t("工作区布局")}>
             <h3>{t("工作区布局")}</h3>
