@@ -620,6 +620,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .remote-text-editor-toolbar-status.is-dirty { color: var(--amber); }
 .remote-text-editor-toolbar-status.is-dirty::before { background: var(--amber); }
 .remote-text-editor-pagination { display: flex; min-height: 46px; flex: 0 0 auto; align-items: center; justify-content: center; flex-wrap: wrap; gap: 7px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
+.remote-text-editor-pagination .remote-directory-button[aria-disabled="true"] { transform: none; cursor: default; border-color: var(--line); background: var(--app-surface); color: var(--app-disabled); box-shadow: none; }
 .remote-text-editor-page-input { display: flex; align-items: center; gap: 6px; color: var(--app-text-primary); font-size: 13px; }
 .remote-text-editor-page-input input { width: 72px; height: 32px; padding: 4px 7px; border: 1px solid var(--line); border-radius: 4px; background: var(--app-surface); color: var(--app-text-primary); font: inherit; }
 .remote-text-editor-page-input input:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
@@ -630,7 +631,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .remote-text-editor-code-editor .cm-lineNumbers .cm-gutterElement { min-width: 42px; padding: 0 9px 0 5px; }
 .remote-text-editor-message { display: grid; min-height: 180px; flex: 1; place-items: center; color: var(--app-text-primary); font-size: 15px; }
 .remote-text-editor-error { padding: 12px 16px; border-bottom: 1px solid var(--app-danger-border); background: var(--app-danger-surface); color: var(--app-text-primary); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
-.remote-text-editor-load-error { display: grid; min-height: 0; flex: 1; padding: 24px; place-items: center; border: 0; background: var(--app-surface); color: var(--app-text-secondary); text-align: center; }
+.remote-text-editor-load-error { display: flex; min-height: 0; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; overflow: auto; background: var(--app-surface); color: var(--app-text-secondary); font-size: 14px; line-height: 1.45; text-align: center; overflow-wrap: anywhere; }
+.remote-text-editor-load-error p { margin: 0; }
 .terminal-panel { display: flex; min-height: 0; min-width: 0; overflow: hidden; background: var(--terminal-background); color: var(--terminal-color); }
 .terminal-panel--dashboard { background: var(--app-canvas); color: var(--app-text-primary); }
 .terminal-session-slot { width: 100%; height: 100%; min-width: 0; min-height: 0; }

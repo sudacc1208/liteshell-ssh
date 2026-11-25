@@ -462,6 +462,7 @@ const englishText: Record<string, string> = {
   "没有子文件夹": "No subfolders",
   "正在读取本地目录…": "Loading local directory…",
   "正在读取文件…": "Loading file…",
+  "正在读取第 {page} 页…": "Loading page {page}…",
   "正在执行文件操作…": "Performing file operation…",
   "正在加载编辑器…": "Loading editor…",
   "此文件类型暂不支持操作": "This file type is not supported.",
