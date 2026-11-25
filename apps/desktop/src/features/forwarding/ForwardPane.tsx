@@ -1,5 +1,5 @@
 import { ArrowRight, Circle, LoaderCircle, Network, Play, Square, Trash2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useLocaleText } from "../../lib/localization";
 import { isPortForwardDraft, isSafeForwardText, type PortForwardDraft, type SavedPortForwardRule } from "./savedForwardRules";
 
@@ -42,6 +42,19 @@ export function ForwardPane({
   const [localTargetHost, setLocalTargetHost] = useState("127.0.0.1");
   const [localTargetPort, setLocalTargetPort] = useState(8080);
   const [savedRuleFeedback, setSavedRuleFeedback] = useState<{ kind: "error" | "success"; message: string } | null>(null);
+  const setupHeadingRef = useRef<HTMLHeadingElement>(null);
+  const saveRuleButtonRef = useRef<HTMLButtonElement>(null);
+  const forwardListHeadingRef = useRef<HTMLHeadingElement>(null);
+  const pendingStopFocusRef = useRef<{ button: HTMLButtonElement; adjacent: HTMLButtonElement | null } | null>(null);
+
+  useLayoutEffect(() => {
+    const pendingFocus = pendingStopFocusRef.current;
+    if (!pendingFocus || pendingFocus.button.isConnected) return;
+    pendingStopFocusRef.current = null;
+    const heading = forwardListHeadingRef.current;
+    if (document.activeElement !== document.body || !heading?.getClientRects().length) return;
+    (pendingFocus.adjacent?.isConnected ? pendingFocus.adjacent : heading).focus();
+  }, [forwards]);
 
   const buildCurrentDraft = (): PortForwardDraft | null => {
     if (!host) return null;
@@ -69,13 +82,26 @@ export function ForwardPane({
     }
   };
 
-  const removeSavedRule = (ruleId: string) => {
+  const removeSavedRule = (ruleId: string, button: HTMLButtonElement) => {
     try {
       onRemoveRule(ruleId);
       setSavedRuleFeedback({ kind: "success", message: "常用转发规则已删除" });
     } catch {
       setSavedRuleFeedback({ kind: "error", message: "删除转发规则失败" });
+      return;
     }
+
+    if (document.activeElement !== button) return;
+    const saveButton = saveRuleButtonRef.current;
+    const fallback = saveButton && !saveButton.disabled ? saveButton : setupHeadingRef.current;
+    (adjacentForwardingAction(button) ?? fallback)?.focus();
+  };
+
+  const stopForward = (forwardId: string, button: HTMLButtonElement) => {
+    if (document.activeElement === button) {
+      pendingStopFocusRef.current = { button, adjacent: adjacentForwardingAction(button) };
+    }
+    onStop(forwardId);
   };
   const title = t(mode === "local" ? "本地端口转发" : mode === "dynamic_socks" ? "动态 SOCKS5 转发" : "远程端口转发");
   const description = t(mode === "local"
@@ -89,7 +115,7 @@ export function ForwardPane({
       <section className="forwarding-setup">
         <div className="forwarding-section-heading">
           <div>
-            <h2>{title}</h2>
+            <h2 ref={setupHeadingRef} tabIndex={-1}>{title}</h2>
             <p>{description}</p>
           </div>
           <span className="forwarding-loopback-note"><Circle size={8} fill="currentColor" />{mode === "remote" ? t("服务器监听") : t("监听 127.0.0.1")}</span>
@@ -156,7 +182,7 @@ export function ForwardPane({
               {starting ? <LoaderCircle className="loading-icon-bounce" size={15} /> : <Play size={14} />}
               {starting ? t("正在连接…") : t("启动转发")}
             </button>
-            <button className="secondary-button forwarding-save-rule-button" type="button" disabled={!canSave} onClick={saveCurrentRule}>{t("保存常用规则")}</button>
+            <button ref={saveRuleButtonRef} className="secondary-button forwarding-save-rule-button" type="button" disabled={!canSave} onClick={saveCurrentRule}>{t("保存常用规则")}</button>
           </div>
         </form>
         <p className="forwarding-safety-note">
@@ -187,7 +213,7 @@ export function ForwardPane({
                 </div>
                 <span className="forwarding-mode-label">{t(rule.request.mode === "dynamic_socks" ? "动态 SOCKS5" : rule.request.mode === "remote" ? "远程端口" : "本地端口")}</span>
                 <button className="secondary-button forwarding-saved-start-button" type="button" disabled={!isTauri || starting} onClick={() => { setSavedRuleFeedback(null); onStart(rule.request); }}><Play size={13} />{t("启动")}</button>
-                <button className="icon-button forwarding-stop-button" type="button" aria-label={`${t("删除规则")} ${rule.connectionName}`} data-tooltip={t("删除规则")} onClick={() => removeSavedRule(rule.id)}><Trash2 size={15} /></button>
+                <button className="icon-button forwarding-stop-button" type="button" aria-label={`${t("删除规则")} ${rule.connectionName}`} data-tooltip={t("删除规则")} onClick={(event) => removeSavedRule(rule.id, event.currentTarget)}><Trash2 size={15} /></button>
               </article>
             );
           })}
@@ -195,7 +221,7 @@ export function ForwardPane({
       </section>}
 
       <section className="forwarding-list-section" aria-label={t("转发规则")}>
-        <div className="forwarding-list-heading"><h2>{t("转发列表")}</h2><span>{forwards.length} {t("条")}</span></div>
+        <div className="forwarding-list-heading"><h2 ref={forwardListHeadingRef} tabIndex={-1}>{t("转发列表")}</h2><span>{forwards.length} {t("条")}</span></div>
         {forwards.length === 0
           ? <div className="forwarding-empty"><Network size={24} aria-hidden="true" /><strong>{t("当前没有端口转发")}</strong><span>{t("启动转发后，监听地址和运行状态会显示在这里。")}</span></div>
           : <div className="forwarding-list">
@@ -213,7 +239,11 @@ export function ForwardPane({
                 </div>
                 <span className="forwarding-mode-label">{forward.mode === "dynamic_socks" ? t("动态 SOCKS5") : forward.mode === "remote" ? t("远程端口") : t("本地端口")}</span>
                 <span className={forward.status === "running" ? "forwarding-status-label active" : "forwarding-status-label"}>{forward.status === "running" ? t("运行中") : t("已停止")}</span>
-                <button className="icon-button forwarding-stop-button" type="button" aria-label={forward.status === "running" ? t("停止转发") : t("移除记录")} data-tooltip={forward.status === "running" ? t("停止转发") : undefined} onClick={() => onStop(forward.id)}>
+                <button className="icon-button forwarding-stop-button" type="button" aria-label={forward.status === "running" ? t("停止转发") : t("移除记录")} data-tooltip={forward.status === "running" ? t("停止转发") : undefined} onClick={(event) => stopForward(forward.id, event.currentTarget)} onBlur={(event) => {
+                  const button = event.currentTarget;
+                  // 正常离开控件时取消焦点恢复，行卸载后由布局效果承接
+                  if (pendingStopFocusRef.current?.button === button && button.isConnected) pendingStopFocusRef.current = null;
+                }}>
                   {forward.status === "running" ? <Square size={14} /> : <span>{t("移除")}</span>}
                 </button>
               </article>
@@ -222,6 +252,12 @@ export function ForwardPane({
       </section>
     </div>
   );
+}
+
+function adjacentForwardingAction(button: HTMLButtonElement): HTMLButtonElement | null {
+  const row = button.closest(".forwarding-row");
+  const adjacent = row?.nextElementSibling ?? row?.previousElementSibling;
+  return adjacent?.querySelector<HTMLButtonElement>(".forwarding-stop-button") ?? null;
 }
 
 function formatSavedForwardRoute(request: PortForwardDraft, t: (text: string) => string): [string, string] {
