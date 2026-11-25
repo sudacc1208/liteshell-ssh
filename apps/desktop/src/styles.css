@@ -1173,6 +1173,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .log-event-summary strong { color: var(--app-text-primary); font-weight: 600; }
 .log-event-summary span { min-width: 0; overflow-wrap: anywhere; }
 .log-event-meta { display: flex; min-width: 0; flex-wrap: wrap; gap: 4px 14px; color: var(--app-text-muted); font-size: 13px; line-height: 1.4; }
+.log-event-meta > span { min-width: 0; overflow-wrap: anywhere; }
 .log-event-meta time { font-variant-numeric: tabular-nums; }
 .mcp-audit-link { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 12px 0 8px; padding: 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--app-surface); color: var(--app-text-primary); }
 .mcp-audit-link > div { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
