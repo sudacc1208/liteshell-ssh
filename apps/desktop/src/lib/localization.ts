@@ -46,6 +46,7 @@ const englishText: Record<string, string> = {
   "还没有最近连接的服务器": "No recently connected servers",
   "分组为空": "Group is empty",
   "连接列表读取失败：": "Failed to load connections: ",
+  "重新读取连接列表": "Reload connections",
   "没有匹配的服务器": "No matching servers",
   "请先新建一个分组。": "Create a group first.",
   "请在 LiteShell 桌面应用中管理分组。": "Manage groups in the LiteShell desktop app.",

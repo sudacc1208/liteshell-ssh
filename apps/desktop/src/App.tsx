@@ -472,6 +472,7 @@ function App() {
   const [search, setSearch] = useState("");
   const [collapsedConnectionGroupIds, setCollapsedConnectionGroupIds] = useState<Set<string>>(() => new Set());
   const [reloadCount, setReloadCount] = useState(0);
+  const [connectionListRetryCount, setConnectionListRetryCount] = useState(0);
   const [loadingConnections, setLoadingConnections] = useState(() => isTauri());
   const [connectionError, setConnectionError] = useState("");
   const advanceSftpConnectionContextVersion = useCallback((hostId: string) => {
@@ -1132,6 +1133,12 @@ function App() {
     fileTransferQueueRef.current = fileTransferQueueRef.current.filter((item) => item.sessionKey !== sessionKey || !isFinishedFileTransfer(item.status));
   }, [updateFileTransfers]);
 
+  const focusConnectionSearchOrSwitcher = useCallback((searchAvailable: boolean) => {
+    const input = searchInputRef.current;
+    if (searchAvailable && input?.getClientRects().length) input.focus();
+    else workspaceSwitcherButtonRef.current?.focus();
+  }, []);
+
   useEffect(() => {
     if (!isTauri()) return;
     let cancelled = false;
@@ -1142,6 +1149,9 @@ function App() {
         invoke<ConnectionGroup[]>("list_groups"),
       ]).then(([connections, nextGroups]) => {
         if (cancelled) return;
+        if (document.activeElement?.classList.contains("connection-list-retry")) {
+          focusConnectionSearchOrSwitcher(connections.length > 0 || Boolean(searchInputRef.current?.value.trim()));
+        }
         setHosts(connections);
         setGroups(nextGroups);
         setCollapsedConnectionGroupIds((current) => {
@@ -1164,7 +1174,13 @@ function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [reloadCount]);
+  }, [reloadCount, connectionListRetryCount, focusConnectionSearchOrSwitcher]);
+
+  const retryConnectionList = () => {
+    if (!isTauri() || loadingConnections) return;
+    setLoadingConnections(true);
+    setConnectionListRetryCount((count) => count + 1);
+  };
 
   useEffect(() => {
     if (monitorPreferencesLoadStatus !== "loading" && monitorPreferencesLoadStatus !== "retrying") return;
@@ -2443,7 +2459,11 @@ function App() {
           onEditConnection={(host) => openConnectionDialog(host)}
           onMoveConnection={(host) => setMovingConnection(host)}
           onDeleteConnection={(host) => void removeConnection(host)}
-          onClearSearch={() => setSearch("")}
+          onRetryLoad={retryConnectionList}
+          onClearSearch={() => {
+            setSearch("");
+            focusConnectionSearchOrSwitcher(hosts.length > 0);
+          }}
         />}
         {hasActiveServer && selectedHost && activeTerminal && <section id="monitor-details" className="monitor-details" aria-label={t("服务器状态")} hidden={!showMonitor}>
           <div className="monitor-close">
@@ -2580,7 +2600,7 @@ function App() {
                 </div>
               </div>;
             })}
-            {!activeTerminal && showSessionPicker && <HomeDashboard hosts={hosts} sessions={terminalSessions} loading={loadingConnections} error={connectionError} onConnect={openOrSelectHost} />}
+            {!activeTerminal && showSessionPicker && <HomeDashboard hosts={hosts} sessions={terminalSessions} loading={loadingConnections} error={connectionError} onConnect={openOrSelectHost} onRetryLoad={retryConnectionList} />}
             {!activeTerminal && terminalSessions.length > 0 && !sessionPickerOpen && <div className="terminal-offline"><SquareTerminal size={29} /><strong>{t("没有可显示的终端")}</strong><p>{t("请从上方标签中选择会话，或关闭断开的标签后重新连接。")}</p></div>}
           </section>
 
@@ -3230,6 +3250,7 @@ function ConnectionPicker({
   onEditConnection,
   onMoveConnection,
   onDeleteConnection,
+  onRetryLoad,
   onClearSearch,
 }: {
   hosts: Connection[];
@@ -3255,6 +3276,7 @@ function ConnectionPicker({
   onEditConnection: (host: Connection) => void;
   onMoveConnection: (host: Connection) => void;
   onDeleteConnection: (host: Connection) => void;
+  onRetryLoad: () => void;
   onClearSearch: () => void;
 }) {
   const t = useLocaleText();
@@ -3299,7 +3321,10 @@ function ConnectionPicker({
           <label className="connection-picker-search"><Search size={17} /><input ref={searchInputRef} aria-label={t("搜索服务器")} placeholder={t("搜索名称、地址或分组…")} value={search} onChange={(event) => onSearchChange(event.target.value)} /></label>
         </div>}
       {loading && <p className="connection-picker-message" role="status">{t("正在读取已保存的服务器…")}</p>}
-      {!loading && error && <p className="connection-picker-message connection-picker-error" role="alert">{t(`连接列表读取失败：${error}`)}</p>}
+      {error && <>
+        <p className="connection-picker-message connection-picker-error" role="alert">{t(`连接列表读取失败：${error}`)}</p>
+        <button className="secondary-button connection-list-retry" type="button" aria-disabled={loading || undefined} onClick={onRetryLoad}>{t("重新读取连接列表")}</button>
+      </>}
       {!loading && !error && searching && visibleHosts.length === 0 && <div className="connection-picker-empty"><Search size={23} aria-hidden="true" /><strong>{t("没有匹配的服务器")}</strong><button type="button" className="text-tool" onClick={onClearSearch}>{t("清除搜索")}</button></div>}
       {!loading && !error && !searching && hosts.length === 0 && groups.length === 0 && <div className="connection-picker-empty connection-picker-empty-onboarding"><span className="connection-picker-empty-icon"><Server size={22} aria-hidden="true" /></span><strong>{t("暂无服务器")}</strong></div>}
       {!loading && !error && (pickerGroups.length > 0 || unassignedHosts.length > 0) && <div className="quick-connect-list">
@@ -3341,12 +3366,13 @@ function ConnectionPicker({
   </aside>;
 }
 
-function HomeDashboard({ hosts, sessions, loading, error, onConnect }: {
+function HomeDashboard({ hosts, sessions, loading, error, onConnect, onRetryLoad }: {
   hosts: Connection[];
   sessions: TerminalSessionEntry[];
   loading: boolean;
   error: string;
   onConnect: (host: Connection) => void;
+  onRetryLoad: () => void;
 }) {
   const t = useLocaleText();
   const recentHosts = hosts.filter((host) => host.lastConnectedAt).sort((left, right) => (right.lastConnectedAt ?? "").localeCompare(left.lastConnectedAt ?? ""));
@@ -3363,7 +3389,10 @@ function HomeDashboard({ hosts, sessions, loading, error, onConnect }: {
     </header>
     <div className="home-dashboard-list">
         {loading && <p className="home-dashboard-message" role="status">{t("正在读取已保存的服务器…")}</p>}
-        {!loading && error && <p className="home-dashboard-message home-dashboard-error" role="alert">{t("连接列表读取失败：" + error)}</p>}
+        {error && <>
+          <p className="home-dashboard-message home-dashboard-error" role="alert">{t(`连接列表读取失败：${error}`)}</p>
+          <button className="secondary-button connection-list-retry" type="button" aria-disabled={loading || undefined} onClick={onRetryLoad}>{t("重新读取连接列表")}</button>
+        </>}
         {!loading && !error && quickHosts.length === 0 && <div className="home-dashboard-empty"><Server size={21} aria-hidden="true" /><strong>{t("暂无服务器")}</strong></div>}
         {!loading && !error && quickHosts.map((host) => {
           const address = `${host.hostname}:${host.port}`;
