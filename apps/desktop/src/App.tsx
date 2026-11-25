@@ -1492,8 +1492,8 @@ function App() {
         preferences: { defaultConnectTimeoutSecs, defaultAutoReconnect: connectionAutoReconnectDraft },
       });
       setConnectionPreferences(saved);
-      setConnectionPreferencesDraft(String(saved.defaultConnectTimeoutSecs));
-      setConnectionAutoReconnectDraft(saved.defaultAutoReconnect);
+      setConnectionPreferencesDraft((current) => current === connectionPreferencesDraft ? String(saved.defaultConnectTimeoutSecs) : current);
+      setConnectionAutoReconnectDraft((current) => current === connectionAutoReconnectDraft ? saved.defaultAutoReconnect : current);
     } catch (error) {
       setConnectionPreferencesError(`保存连接默认设置失败：${String(error)}`);
     } finally {
@@ -1515,7 +1515,7 @@ function App() {
         preferences: monitorPreferencesDraft,
       });
       setMonitorPreferences(saved);
-      setMonitorPreferencesDraft(saved);
+      setMonitorPreferencesDraft((current) => current === monitorPreferencesDraft ? saved : current);
       setMonitorPreferencesSaved(true);
     } catch (error) {
       setMonitorPreferencesError(`保存监控设置失败：${String(error)}`);
@@ -2679,7 +2679,7 @@ function App() {
             </div>
             {loadingMonitorPreferences && <p className="dialog-note">{t("正在读取已保存的监控设置…")}</p>}
             {monitorPreferencesError && <p className="settings-error" role="alert">{t(monitorPreferencesError)}</p>}
-            {monitorPreferencesSaved && <p className="settings-saved" role="status">{t("监控设置已保存到本机")}</p>}
+            {monitorPreferencesSaved && monitorPreferencesDraft === monitorPreferences && <p className="settings-saved" role="status">{t("监控设置已保存到本机")}</p>}
             {!isTauri() && <p className="dialog-note">{t("请在 LiteShell 桌面应用中保存监控设置。")}</p>}
             <button className="primary-button" type="submit" disabled={!isTauri() || loadingMonitorPreferences || savingMonitorPreferences || !isValidMonitorPreferences(monitorPreferencesDraft)}>{savingMonitorPreferences ? t("正在保存…") : t("保存监控设置")}</button>
           </form>
