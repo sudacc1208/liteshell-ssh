@@ -85,6 +85,7 @@ export function TerminalSession({
   const fitAddonRef = useRef<FitAddon | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchOwnsSelectionRef = useRef(false);
   const lastFocusRequestRef = useRef(0);
   const lastSearchRequestRef = useRef(0);
   const lastInsertTextRequestRef = useRef(0);
@@ -153,13 +154,33 @@ export function TerminalSession({
   }, []);
 
   const findMatch = useCallback((term: string, direction: "next" | "previous") => {
-    const searchAddon = searchAddonRef.current;
-    if (!searchAddon || !term) return;
+    const terminal = terminalRef.current;
+    if (!terminal || !term) return;
+    let searchAddon = searchAddonRef.current;
+    if (!searchAddon) {
+      searchAddon = new SearchAddon();
+      terminal.loadAddon(searchAddon);
+      searchAddon.onDidChangeResults((result) => {
+        searchOwnsSelectionRef.current = terminal.hasSelection();
+        setSearchResult(result);
+      });
+      searchAddonRef.current = searchAddon;
+    }
     const found = direction === "next"
       ? searchAddon.findNext(term, terminalSearchOptions(theme))
       : searchAddon.findPrevious(term, terminalSearchOptions(theme));
     if (!found) setSearchResult({ resultIndex: -1, resultCount: 0 });
   }, [theme]);
+
+  const clearSearchHighlights = useCallback(() => {
+    // 清理插件时同时取消尚未运行的输出刷新
+    searchAddonRef.current?.dispose();
+    searchAddonRef.current = null;
+    if (searchOwnsSelectionRef.current) {
+      searchOwnsSelectionRef.current = false;
+      terminalRef.current?.clearSelection();
+    }
+  }, []);
 
   useEffect(() => {
     onStartedRef.current = onStarted;
@@ -188,16 +209,14 @@ export function TerminalSession({
       theme: terminalTheme(themeRef.current),
     });
     const fitAddon = new FitAddon();
-    const searchAddon = new SearchAddon();
     terminal.loadAddon(fitAddon);
-    terminal.loadAddon(searchAddon);
     terminal.open(container);
     // 在远端输出到达前初始化原生光标，服务器后续仍可控制显隐
     terminal.write(terminalNormalScreenSequence);
     terminalRef.current = terminal;
     fitAddonRef.current = fitAddon;
-    searchAddonRef.current = searchAddon;
-    const searchResultsListener = searchAddon.onDidChangeResults((result) => setSearchResult(result));
+    // 搜索插件先改选区再发出结果，用户之后手动改变选区时不再由搜索清理
+    const selectionListener = terminal.onSelectionChange(() => { searchOwnsSelectionRef.current = false; });
 
     const trackCommandHistoryInput = (value: string) => {
       if (!shellPromptDetectedRef.current && terminal.buffer.active.type === "normal"
@@ -277,14 +296,15 @@ export function TerminalSession({
       cancelAnimationFrame(fitFrame);
       resizeObserver.disconnect();
       reconnectScheduler.dispose();
-      searchResultsListener.dispose();
+      selectionListener.dispose();
       terminalOutputRef.current?.dispose();
       terminalOutputRef.current = null;
       const sessionId = sessionIdRef.current;
       sessionIdRef.current = "";
       resizeQueue.disconnect();
       if (sessionId) void invoke("close_terminal", { sessionId }).catch(() => {});
-      searchAddon.dispose();
+      searchAddonRef.current?.dispose();
+      searchOwnsSelectionRef.current = false;
       searchAddonRef.current = null;
       terminal.dispose();
       terminalRef.current = null;
@@ -314,8 +334,8 @@ export function TerminalSession({
 
   useEffect(() => {
     if (searchQuery) findMatch(searchQuery, "next");
-    else searchAddonRef.current?.clearDecorations();
-  }, [findMatch, searchQuery]);
+    else clearSearchHighlights();
+  }, [clearSearchHighlights, findMatch, searchQuery]);
 
   useLayoutEffect(() => {
     if (searchOpen) searchInputRef.current?.focus();
@@ -324,7 +344,7 @@ export function TerminalSession({
   const closeSearch = () => {
     setSearchOpen(false);
     setSearchQuery("");
-    searchAddonRef.current?.clearDecorations();
+    clearSearchHighlights();
     setSearchResult(null);
     terminalRef.current?.focus();
   };
