@@ -174,7 +174,8 @@ pub struct MonitorHistorySampleInput {
     pub memory_usage_percent: Option<f64>,
     pub network_receive_bytes_per_second: Option<u64>,
     pub network_transmit_bytes_per_second: Option<u64>,
-    pub retention_days: u8,
+    /// 保留设置暂不可读时为 None，只写入采样
+    pub retention_days: Option<u8>,
 }
 
 /// 保存给桌面端查看的 MCP 调用审计字段
@@ -548,12 +549,16 @@ impl Store {
         Ok(())
     }
 
-    /// 保存当前分钟最新的指标并清理该主机超出保留期限的采样
+    /// 保存当前分钟最新的指标，已知保留期限时清理该主机的过期采样
     pub async fn record_monitor_history_sample(
         &self,
         sample: &MonitorHistorySampleInput,
     ) -> sqlx::Result<()> {
-        if ![1, 7, 30].contains(&sample.retention_days) || sample.sampled_at_unix_ms < 0 {
+        if sample.sampled_at_unix_ms < 0
+            || sample
+                .retention_days
+                .is_some_and(|days| ![1, 7, 30].contains(&days))
+        {
             return Err(sqlx::Error::Protocol(
                 "Monitor history retention or timestamp is invalid".to_owned(),
             ));
@@ -573,9 +578,6 @@ impl Store {
             .map_err(|_| {
                 sqlx::Error::Protocol("Monitor transmit rate exceeds SQLite range".to_owned())
             })?;
-        let cutoff_unix_ms = sample
-            .sampled_at_unix_ms
-            .saturating_sub(i64::from(sample.retention_days) * 24 * 60 * 60 * 1000);
         let mut transaction = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO monitor_history (host_id, minute_started_at_unix_ms, sampled_at_unix_ms, \
@@ -598,13 +600,18 @@ impl Store {
         .bind(network_transmit_bytes_per_second)
         .execute(&mut *transaction)
         .await?;
-        sqlx::query(
-            "DELETE FROM monitor_history WHERE host_id = ? AND minute_started_at_unix_ms < ?",
-        )
-        .bind(&sample.host_id)
-        .bind(cutoff_unix_ms)
-        .execute(&mut *transaction)
-        .await?;
+        if let Some(retention_days) = sample.retention_days {
+            let cutoff_unix_ms = sample
+                .sampled_at_unix_ms
+                .saturating_sub(i64::from(retention_days) * 24 * 60 * 60 * 1000);
+            sqlx::query(
+                "DELETE FROM monitor_history WHERE host_id = ? AND minute_started_at_unix_ms < ?",
+            )
+            .bind(&sample.host_id)
+            .bind(cutoff_unix_ms)
+            .execute(&mut *transaction)
+            .await?;
+        }
         transaction.commit().await
     }
 
@@ -1914,7 +1921,7 @@ mod tests {
                     memory_usage_percent: Some(cpu_usage_percent / 2.0),
                     network_receive_bytes_per_second: Some(network_receive_rate),
                     network_transmit_bytes_per_second: Some(network_receive_rate * 2),
-                    retention_days: 1,
+                    retention_days: Some(1),
                 }
             };
 

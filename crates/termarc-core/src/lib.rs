@@ -2457,13 +2457,14 @@ impl AppCore {
         metrics: &ServerMetrics,
         sampled_at_unix_ms: i64,
     ) {
-        let retention_days = match self.get_monitor_preferences().await {
-            Ok(preferences) => preferences.history_retention_days,
-            Err(error) => {
-                tracing::warn!(host_id, %error, "读取监控历史保留设置失败，暂按 7 天保留");
-                DEFAULT_MONITOR_HISTORY_RETENTION_DAYS
-            }
-        };
+        let retention_days = self
+            .get_monitor_preferences()
+            .await
+            .map(|preferences| preferences.history_retention_days)
+            .inspect_err(
+                |error| tracing::warn!(host_id, %error, "读取监控历史保留设置失败，暂缓清理"),
+            )
+            .ok();
         if let Err(error) = self
             .store
             .record_monitor_history_sample(&MonitorHistorySampleInput {
@@ -6297,7 +6298,9 @@ mod tests {
         time::{Duration, Instant},
     };
     use termarc_ssh::{McpCommandAction, McpCommandOutput};
-    use termarc_storage::{ConnectionStorageInput, Store, StoredConnection};
+    use termarc_storage::{
+        ConnectionStorageInput, MonitorHistorySampleInput, Store, StoredConnection,
+    };
     use uuid::Uuid;
 
     struct TestDatabase {
@@ -7449,6 +7452,74 @@ mod tests {
             .expect("read the connection after the newly established session")
             .expect("the monitor test connection exists");
         assert!(connection.last_connected_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn monitor_sampling_preserves_history_when_retention_cannot_be_read() {
+        let database = TestDatabase::new();
+        let host_id = "monitor-retention-read-failure";
+        let core = monitor_test_core(&database, host_id).await;
+        let preferences = MonitorPreferences {
+            history_retention_days: 30,
+            ..Default::default()
+        };
+        core.save_monitor_preferences(preferences.clone())
+            .await
+            .expect("save the original thirty-day retention setting");
+        let old_timestamp = super::unix_time_milliseconds().unwrap() - 12 * 24 * 60 * 60 * 1000;
+        core.store
+            .record_monitor_history_sample(&MonitorHistorySampleInput {
+                host_id: host_id.to_owned(),
+                sampled_at_unix_ms: old_timestamp,
+                cpu_usage_percent: None,
+                memory_usage_percent: Some(25.0),
+                network_receive_bytes_per_second: None,
+                network_transmit_bytes_per_second: None,
+                retention_days: Some(30),
+            })
+            .await
+            .expect("seed a sample within the configured retention window");
+        core.store
+            .set_app_setting("monitor_preferences", "{")
+            .await
+            .expect("make the retention setting unreadable");
+        assert!(core.get_monitor_preferences().await.is_err());
+
+        let result = core
+            .complete_server_metrics_sample(
+                host_id,
+                termarc_ssh::LinuxMetricsSnapshot {
+                    memory_total_bytes: 4096,
+                    memory_available_bytes: 1024,
+                    ..Default::default()
+                },
+                true,
+            )
+            .await
+            .expect("complete a sample while retention cannot be read");
+        let ServerMetricsResult::Collected {
+            sampled_at_unix_ms: Some(recent_timestamp),
+            ..
+        } = result
+        else {
+            panic!("expected a collected sample with its timestamp");
+        };
+        core.save_monitor_preferences(preferences)
+            .await
+            .expect("restore the original retention setting");
+        let history = core.get_monitor_history(host_id, 720).await.unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].sampled_at_unix_ms, old_timestamp);
+        assert_eq!(history[0].memory_usage_percent, Some(25.0));
+        assert_eq!(history[1].sampled_at_unix_ms, recent_timestamp);
+        assert_eq!(history[1].memory_usage_percent, Some(75.0));
+
+        core.save_monitor_preferences(MonitorPreferences::default())
+            .await
+            .expect("save an explicit shorter retention setting");
+        let history = core.get_monitor_history(host_id, 720).await.unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].sampled_at_unix_ms, recent_timestamp);
     }
 
     #[tokio::test]
