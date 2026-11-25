@@ -809,16 +809,16 @@ function App() {
     if (fileTransferQueueRunningRef.current || fileTransferQueuePausedRef.current) return;
     fileTransferQueueRunningRef.current = true;
     void (async () => {
-      const remoteDirectoriesChanged = new Set<string>();
+      const changedRemoteHosts = new Set<string>();
       let directoryRefreshTimer: number | undefined;
       const refreshChangedDirectories = () => {
         window.clearTimeout(directoryRefreshTimer);
         directoryRefreshTimer = undefined;
-        if (remoteDirectoriesChanged.size === 0) return;
+        if (changedRemoteHosts.size === 0) return;
         const sessionKeys = terminalSessionsRef.current
-          .map((session) => session.clientKey)
-          .filter((sessionKey) => remoteDirectoriesChanged.has(sessionKey));
-        remoteDirectoriesChanged.clear();
+          .filter((session) => session.status === "connected" && changedRemoteHosts.has(session.host.id))
+          .map((session) => session.clientKey);
+        changedRemoteHosts.clear();
         if (sessionKeys.length === 0) return;
         setSftpReloadCountsBySession((counts) => {
           const next = { ...counts };
@@ -887,9 +887,9 @@ function App() {
               completedTransferCount += 1;
               recordFileTransferResult(task, "success");
               updateFileTransfer(task.id, { status: "completed", error: "" });
-              if (task.direction !== "download" && task.sessionKey) {
-                remoteDirectoriesChanged.add(task.sessionKey);
-                // 合并接连完成的文件，后续长任务运行时也能看到已写入的文件
+              if (task.direction !== "download") {
+                changedRemoteHosts.add(task.request.connectionId);
+                // 合并接连完成的远程写入，刷新同一服务器的文件标签
                 window.clearTimeout(directoryRefreshTimer);
                 directoryRefreshTimer = window.setTimeout(refreshChangedDirectories, 250);
               }
