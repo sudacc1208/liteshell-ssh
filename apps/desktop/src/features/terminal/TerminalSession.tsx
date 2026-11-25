@@ -479,6 +479,8 @@ export function TerminalSession({
       }
       resetTerminalDisplayForReconnect(terminal, () => !disposed, () => {
         applyTerminalCursorPreferences(terminal, cursorStyleRef.current, cursorBlinkRef.current);
+        // 手动重连时回到最新输出，直接显示新会话的提示符和光标
+        if (!isAutomaticAttempt) terminal.scrollToBottom();
         refreshTerminalCursor(terminal);
         startTerminal();
       });
