@@ -1413,6 +1413,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .mcp-settings-tabs button { flex: 0 0 auto; min-height: 38px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-muted); font-size: 14px; }
 .mcp-settings-tabs button.active { border-bottom-color: var(--blue); color: var(--app-text-primary); font-weight: 600; }
 .mcp-connection-settings, .mcp-permissions-settings { min-height: 0; flex: 1; overflow: auto; padding: 12px 3px 4px 0; }
+.mcp-permissions-settings { container: mcp-permissions / inline-size; }
 .mcp-transport-tabs { display: flex; gap: 18px; margin: 2px 0 0; border-bottom: 1px solid var(--line); }
 .mcp-transport-tabs button { display: flex; min-height: 38px; align-items: center; gap: 7px; padding: 0 5px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--app-text-primary); font-size: 14px; }
 .mcp-transport-tabs button.active { border-bottom-color: var(--blue-strong); font-weight: 600; }
@@ -1483,7 +1484,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .mcp-global-toggle { color: var(--app-text-primary); }
 .mcp-file-write-access input { width: 16px; height: 16px; accent-color: var(--blue); }
 .mcp-hosts-title { margin: 18px 0 5px; color: var(--app-text-primary); font-size: 15px; font-weight: 600; }
-.permission-hosts { display: grid; gap: 8px; overflow: visible; }
+.permission-hosts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; overflow: visible; }
 .permission-hosts > div { display: flex; align-items: center; gap: 8px; min-height: 39px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--app-surface); color: var(--text-secondary); font-size: 14px; }
 .permission-hosts > div > span:first-of-type { overflow: hidden; flex: 1; text-overflow: ellipsis; white-space: nowrap; }
 .permission-hosts > div > span:last-child { color: var(--text-muted); font-size: 13px; }
@@ -1492,13 +1493,17 @@ button { -webkit-tap-highlight-color: transparent; }
 .permission-hosts-empty > div { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
 .permission-hosts-empty strong { color: var(--app-text-primary); font-size: 14px; font-weight: 600; }
 .permission-hosts-empty span { color: var(--app-text-secondary); font-size: 13px; line-height: 1.4; }
-.permission-hosts > .mcp-host-card { display: block; min-height: 0; padding: 8px 12px 10px; color: var(--app-text-primary); }
-.mcp-host-card > .mcp-host-permission { display: flex; min-height: 52px; align-items: center; gap: 10px; color: var(--app-text-primary); }
-.mcp-host-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
-.mcp-host-copy strong { overflow: hidden; color: var(--app-text-primary); font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.mcp-host-copy small { overflow: hidden; color: var(--app-text-secondary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.mcp-host-access { display: flex; flex-shrink: 0; align-items: center; gap: 6px; color: var(--app-text-primary); font-size: 14px; }
-.mcp-host-access select { min-width: 86px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 3px; color: var(--app-text-primary); background: var(--app-surface); font: inherit; }
+.permission-hosts > .mcp-host-card { display: block; min-width: 0; min-height: 0; padding: 8px 12px 10px; color: var(--app-text-primary); }
+.mcp-host-card > .mcp-host-permission { display: grid; min-height: 52px; grid-template-columns: max-content minmax(0, 1fr) max-content; align-items: center; gap: 10px; color: var(--app-text-primary); }
+.mcp-host-copy { display: flex; min-width: 0; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.mcp-host-copy strong { color: var(--app-text-primary); font-size: 14px; font-weight: 600; }
+.mcp-host-copy small { color: var(--app-text-secondary); font-size: 13px; }
+.mcp-host-access { display: flex; min-width: 0; align-items: center; gap: 6px; color: var(--app-text-primary); font-size: 14px; }
+.mcp-host-access select { min-width: 86px; max-width: 100%; padding: 5px 7px; border: 1px solid var(--line); border-radius: 3px; color: var(--app-text-primary); background: var(--app-surface); font: inherit; }
+@container mcp-permissions (max-width: 520px) {
+  .mcp-host-card > .mcp-host-permission { grid-template-columns: max-content minmax(0, 1fr); gap: 8px 10px; }
+  .mcp-host-access { grid-column: 2; justify-self: start; max-width: 100%; margin-bottom: 6px; }
+}
 .mcp-access-level-description { display: block; margin: 0 0 8px 25px; color: var(--app-text-secondary); font-size: 13px; line-height: 1.4; }
 .mcp-policy-warning { margin: 4px 8px 10px 25px; padding: 8px 10px; border-left: 3px solid var(--amber); color: var(--app-text-primary); background: var(--app-warning-surface); font-size: 14px; line-height: 1.5; }
 .mcp-host-roots { padding: 0 8px 9px 25px; }
