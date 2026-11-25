@@ -525,6 +525,7 @@ const englishText: Record<string, string> = {
   "请先重新连接服务器后再重试": "Reconnect to the server before retrying.",
   "文件传输所属终端会话无效": "The file transfer's terminal session is invalid.",
   "连接配置已发生变化或终端会话已断开，请重新连接后重试": "The connection settings changed or the SSH session is disconnected. Reconnect and retry.",
+  "连接配置或主机密钥已变化，请重新打开远程文件": "The connection settings or host key changed. Reopen the remote file.",
   "SSH 交互终端": "Interactive SSH terminal",
   "搜索终端输出": "Search terminal output",
   "上一个匹配项": "Previous match",

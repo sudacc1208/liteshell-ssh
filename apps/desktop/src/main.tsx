@@ -46,6 +46,14 @@ function parseFilePreviewRequest(value: string | null): RemoteTextFilePreviewReq
     const request = candidate as Record<string, unknown>;
     if (typeof request.connectionId !== "string" || !request.connectionId || request.connectionId.length > 128) return null;
     if (typeof request.sessionId !== "string" || !request.sessionId || request.sessionId.length > 128) return null;
+    let previewBinding: RemoteTextFilePreviewRequest["previewBinding"];
+    if (request.previewBinding !== undefined) {
+      if (typeof request.previewBinding !== "object" || request.previewBinding === null || Array.isArray(request.previewBinding)) return null;
+      const binding = request.previewBinding as Record<string, unknown>;
+      if (typeof binding.clientKey !== "string" || !binding.clientKey || binding.clientKey.length > 128) return null;
+      if (typeof binding.token !== "string" || !binding.token || binding.token.length > 128) return null;
+      previewBinding = { clientKey: binding.clientKey, token: binding.token };
+    }
     if (typeof request.entry !== "object" || request.entry === null || Array.isArray(request.entry)) return null;
     const entry = request.entry as Record<string, unknown>;
     if (typeof entry.name !== "string" || !entry.name || entry.name.length > 255) return null;
@@ -57,6 +65,7 @@ function parseFilePreviewRequest(value: string | null): RemoteTextFilePreviewReq
     return {
       connectionId: request.connectionId,
       sessionId: request.sessionId,
+      ...(previewBinding ? { previewBinding } : {}),
       entry: { name: entry.name, path: entry.path, kind: "file", size: entry.size },
       locale,
       theme,

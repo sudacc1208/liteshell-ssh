@@ -474,6 +474,7 @@ export function TerminalSession({
       const size = { cols: terminal.cols, rows: terminal.rows };
       void invoke<TerminalStartResult>("start_terminal", {
         id: host.id,
+        clientKey,
         columns: size.cols,
         rows: size.rows,
         outputChannel: output,

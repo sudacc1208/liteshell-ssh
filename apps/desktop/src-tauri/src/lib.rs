@@ -14,8 +14,8 @@ use termarc_core::{
         ApplicationPreferences, Connection, ConnectionDraft, ConnectionGroup,
         ConnectionPreferences, ConnectionTestResult, McpAccessSettings, McpApprovalRequest,
         McpAuditEvent, MonitorHistory, MonitorPreferences, PortForwardInfo, RemoteDirectoryResult,
-        RemoteFileOperationResult, RemoteTextFilePreviewPage, ServerMetricsResult,
-        TerminalPreferences, WorkspaceLayoutPreferences,
+        RemoteFileOperationResult, RemoteTextFilePreviewBinding, RemoteTextFilePreviewPage,
+        ServerMetricsResult, TerminalPreferences, WorkspaceLayoutPreferences,
     },
 };
 use termarc_ssh::TerminalOutputEvent;
@@ -373,15 +373,27 @@ async fn list_remote_directory(
 }
 
 #[tauri::command]
+async fn get_remote_text_file_preview_binding(
+    core: State<'_, AppCore>,
+    id: String,
+    session_id: String,
+) -> Result<Option<RemoteTextFilePreviewBinding>, String> {
+    core.get_remote_text_file_preview_binding(&id, &session_id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn read_remote_text_file(
     core: State<'_, AppCore>,
     id: String,
     path: String,
     session_id: String,
+    preview_binding: Option<RemoteTextFilePreviewBinding>,
 ) -> Result<String, String> {
     logged_command_result(
         "read_remote_text_file",
-        core.read_remote_text_file_for_terminal(&id, &path, &session_id)
+        core.read_remote_text_file_for_terminal(&id, &path, &session_id, preview_binding.as_ref())
             .await,
     )
 }
@@ -393,11 +405,18 @@ async fn read_remote_text_file_preview_page(
     path: String,
     session_id: String,
     page_number: u64,
+    preview_binding: Option<RemoteTextFilePreviewBinding>,
 ) -> Result<RemoteTextFilePreviewPage, String> {
     logged_command_result(
         "read_remote_text_file_preview_page",
-        core.read_remote_text_file_preview_page_for_terminal(&id, &path, &session_id, page_number)
-            .await,
+        core.read_remote_text_file_preview_page_for_terminal(
+            &id,
+            &path,
+            &session_id,
+            page_number,
+            preview_binding.as_ref(),
+        )
+        .await,
     )
 }
 
@@ -409,7 +428,8 @@ async fn write_remote_text_file(
     expected_contents: String,
     contents: String,
     session_id: String,
-) -> Result<(), String> {
+    preview_binding: Option<RemoteTextFilePreviewBinding>,
+) -> Result<String, String> {
     logged_command_result(
         "write_remote_text_file",
         core.write_remote_text_file_for_terminal(
@@ -418,6 +438,7 @@ async fn write_remote_text_file(
             &expected_contents,
             &contents,
             &session_id,
+            preview_binding.as_ref(),
         )
         .await,
     )
@@ -1158,11 +1179,14 @@ enum TerminalStreamMessage {
 async fn start_terminal(
     core: State<'_, AppCore>,
     id: String,
+    client_key: Option<String>,
     columns: u32,
     rows: u32,
     output_channel: Channel<TerminalStreamMessage>,
 ) -> Result<TerminalStartResponse, String> {
-    let result = core.start_terminal(&id, columns, rows).await;
+    let result = core
+        .start_terminal(&id, client_key.as_deref(), columns, rows)
+        .await;
     let result = command_result("start_terminal", result)?;
     record_terminal_start_outcome("start_terminal", &result);
     match result {
@@ -1374,6 +1398,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             confirm_host_key,
             list_remote_directory,
             read_remote_text_file,
+            get_remote_text_file_preview_binding,
             read_remote_text_file_preview_page,
             write_remote_text_file,
             get_server_metrics,

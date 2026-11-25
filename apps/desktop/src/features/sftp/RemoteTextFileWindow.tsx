@@ -3,6 +3,7 @@ import { emit } from "@tauri-apps/api/event";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Folder, Pencil, Save } from "lucide-react";
+import { isCompositionKey } from "../../lib/keyboard";
 import { useLocaleText, type AppLocale } from "../../lib/localization";
 import { useMessageDialogs } from "../../components/messageDialogContext";
 import { listenForRemoteTextFileWindowClose } from "./remoteTextFileWindowClose";
@@ -12,6 +13,7 @@ const RemoteCodeEditor = lazy(() => import("./RemoteCodeEditor"));
 export type RemoteTextFilePreviewRequest = {
   connectionId: string;
   sessionId: string;
+  previewBinding?: { clientKey: string; token: string };
   entry: {
     name: string;
     path: string;
@@ -223,7 +225,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
     const { entry, content, originalContents } = textEditor;
     setTextEditor((current) => current ? { ...current, isSaving: true, error: "" } : current);
     try {
-      const warning = await writeRemoteTextFile(request, entry, originalContents, content);
+      const { sessionId, warning } = await writeRemoteTextFile(request, entry, originalContents, content);
       setTextEditor((current) => current ? {
         ...current,
         originalContents: content,
@@ -232,7 +234,12 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
         error: warning,
       } : current);
       try {
-        await emit("remote-file-preview-saved", { connectionId: request.connectionId, sessionId: request.sessionId, path: entry.path });
+        await emit("remote-file-preview-saved", {
+          connectionId: request.connectionId,
+          sessionId,
+          ...(request.previewBinding ? { clientKey: request.previewBinding.clientKey } : {}),
+          path: entry.path,
+        });
       } catch {
         // 文件已保存，主窗口刷新失败不影响保存结果
       }
@@ -260,6 +267,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
       {!request
         ? <div className="remote-text-editor-message" role="alert">{t("无法读取文件预览信息")}</div>
         : <section ref={editorSectionRef} className="remote-text-editor" tabIndex={-1} aria-label={request.entry.name} onKeyDown={(event) => {
+            if (isCompositionKey(event.nativeEvent)) return;
             if (event.key === "Escape") {
               event.preventDefault();
               void closeWindow();
@@ -311,7 +319,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
                           <label className="remote-text-editor-page-input">
                             <span>{t("页码")}</span>
                             <input type="number" min={1} max={textEditor.pageCount} step={1} inputMode="numeric" value={textEditor.pageInput} aria-label={t("页码")} readOnly={typeof textEditor.reading === "number"} onChange={(event) => setTextEditor((current) => current ? { ...current, pageInput: event.target.value } : current)} onKeyDown={(event) => {
-                              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                              if (event.key === "Enter" && !isCompositionKey(event.nativeEvent)) {
                                 event.preventDefault();
                                 void navigateTextPreviewPage(requestedTextPage);
                               }
@@ -343,6 +351,7 @@ function readRemoteTextFile(request: RemoteTextFilePreviewRequest, entry: Remote
     id: request.connectionId,
     path: entry.path,
     sessionId: request.sessionId,
+    previewBinding: request.previewBinding,
   });
 }
 
@@ -351,16 +360,17 @@ async function writeRemoteTextFile(
   entry: RemoteTextFilePreviewRequest["entry"],
   expectedContents: string,
   contents: string,
-): Promise<string> {
+): Promise<{ sessionId: string; warning: string }> {
   try {
-    await invoke("write_remote_text_file", {
+    const sessionId = await invoke<string | null>("write_remote_text_file", {
       id: request.connectionId,
       path: entry.path,
       expectedContents,
       contents,
       sessionId: request.sessionId,
+      previewBinding: request.previewBinding,
     });
-    return "";
+    return { sessionId: sessionId || request.sessionId, warning: "" };
   } catch (reason) {
     const message = String(reason);
     const savedWithWarning = message.includes("远程新文件已保存，但旧文件暂存副本无法清理");
@@ -370,7 +380,7 @@ async function writeRemoteTextFile(
     // 保存结果可能已落盘，回读完全一致时才更新编辑器的原文
     const remoteContents = await readRemoteTextFile(request, entry).catch(() => null);
     if (remoteContents !== contents) throw reason;
-    return savedWithWarning ? message : message.split("；").slice(1).join("；");
+    return { sessionId: request.sessionId, warning: savedWithWarning ? message : message.split("；").slice(1).join("；") };
   }
 }
 
@@ -379,6 +389,7 @@ function readRemoteTextPreviewPage(request: RemoteTextFilePreviewRequest, entry:
     id: request.connectionId,
     path: entry.path,
     sessionId: request.sessionId,
+    previewBinding: request.previewBinding,
     pageNumber,
   });
 }

@@ -173,10 +173,13 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
     if (!hostId || !sessionId || !isTauri()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    void listen<{ connectionId: string; sessionId: string; path: string }>("remote-file-preview-saved", (event) => {
-      if (event.payload.connectionId !== hostId || event.payload.sessionId !== sessionId) return;
+    void listen<{ connectionId: string; sessionId: string; clientKey?: string; path: string }>("remote-file-preview-saved", (event) => {
+      const saved = event.payload;
+      if (disposed || saved.connectionId !== hostId) return;
+      const sameTab = saved.clientKey ? saved.clientKey === sessionClientKey : saved.sessionId === sessionId;
+      if (!sameTab) return;
       setRefreshVersion((version) => version + 1);
-      onOperation(hostId, { operation: "编辑远程文件", detail: event.payload.path, status: "success" });
+      onOperation(hostId, { operation: "编辑远程文件", detail: saved.path, status: "success" });
     }).then((cleanup) => {
       if (disposed) cleanup();
       else unlisten = cleanup;
@@ -185,7 +188,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
       disposed = true;
       unlisten?.();
     };
-  }, [hostId, onOperation, sessionId]);
+  }, [hostId, onOperation, sessionClientKey, sessionId]);
 
   const connected = Boolean(connectionKey && sessionId);
   const remoteClipboard = clipboard?.connectionId === hostId ? clipboard : null;
@@ -1222,20 +1225,30 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
     openPath(separator <= 0 ? "/" : currentPath.slice(0, separator));
   };
 
-  const openTextFile = (entry: RemoteDirectoryEntry) => {
+  const openTextFile = async (entry: RemoteDirectoryEntry) => {
     if (!directory || !hostId || !sessionId || entry.kind !== "file") return;
     setFileContextMenu(null);
-    const request: RemoteTextFilePreviewRequest = {
-      connectionId: hostId,
-      sessionId,
-      entry: { name: entry.name, path: entry.path, kind: "file", size: entry.size },
-      locale,
-      theme: appTheme,
-    };
-    const previewUrl = buildRemoteTextFilePreviewUrl(request);
+    setOperationMessage("");
+    const sourceIsCurrent = () => uploadContextRef.current?.cacheKey === cacheKey;
     try {
+      const previewBinding = await invoke<RemoteTextFilePreviewRequest["previewBinding"] | null>(
+        "get_remote_text_file_preview_binding", { id: hostId, sessionId },
+      );
+      if (!sourceIsCurrent()) return;
+      if (previewBinding && previewBinding.clientKey !== sessionClientKey) {
+        setOperationMessage("连接配置已发生变化或终端会话已断开，请重新连接后重试");
+        return;
+      }
+      const request: RemoteTextFilePreviewRequest = {
+        connectionId: hostId,
+        sessionId,
+        ...(previewBinding ? { previewBinding } : {}),
+        entry: { name: entry.name, path: entry.path, kind: "file", size: entry.size },
+        locale,
+        theme: appTheme,
+      };
       const previewWindow = new WebviewWindow(`file-preview-${sessionClientKey}-${crypto.randomUUID().replaceAll("-", "")}`, {
-        url: previewUrl,
+        url: buildRemoteTextFilePreviewUrl(request),
         title: `${entry.name} - LiteShell`,
         width: 1120,
         height: 780,
@@ -1246,9 +1259,11 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
         minimizable: true,
         maximizable: true,
       });
-      void previewWindow.once("tauri://error", () => setOperationMessage("无法打开文件预览窗口"));
-    } catch {
-      setOperationMessage("无法打开文件预览窗口");
+      await previewWindow.once("tauri://error", () => {
+        if (sourceIsCurrent()) setOperationMessage("无法打开文件预览窗口");
+      });
+    } catch (reason) {
+      if (sourceIsCurrent()) setOperationMessage(`无法预览文件：${String(reason)}`);
     }
   };
 
@@ -1258,7 +1273,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
       tableRegionRef.current?.focus({ preventScroll: true });
       openPath(entry.path);
     } else if (entry.kind === "file") {
-      openTextFile(entry);
+      void openTextFile(entry);
     }
   };
 

@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -302,6 +302,14 @@ pub mod domain {
         pub file_size: u64,
         pub page_number: u64,
         pub page_count: u64,
+    }
+
+    /// 允许文件窗口识别同一终端标签重连后的会话
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct RemoteTextFilePreviewBinding {
+        pub client_key: String,
+        pub token: String,
     }
 
     /// 远程目录读取状态
@@ -1157,7 +1165,7 @@ struct ForwardRegistrationPause {
     resume: tokio::sync::oneshot::Receiver<()>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 struct ConnectionProfileBinding {
     connection_id: String,
     hostname: String,
@@ -1184,11 +1192,12 @@ impl From<&StoredConnection> for ConnectionProfileBinding {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct TerminalSessionBinding {
     connection: ConnectionProfileBinding,
     jump_chain: Vec<ConnectionProfileBinding>,
     confirmed_pins: HashMap<String, String>,
+    jump_pins: Vec<BTreeMap<String, String>>,
 }
 
 impl TerminalSessionBinding {
@@ -1210,8 +1219,53 @@ fn file_transfer_session_is_current(
     session_binding.is_some_and(|binding| binding.matches_transfer_context(current_binding))
 }
 
+fn remote_text_preview_token(
+    scope: Uuid,
+    client_key: &str,
+    binding: &TerminalSessionBinding,
+) -> Result<String> {
+    let target_pins: BTreeMap<_, _> = binding.confirmed_pins.iter().collect();
+    let identity = serde_json::to_vec(&(
+        client_key,
+        &binding.connection,
+        &binding.jump_chain,
+        target_pins,
+        &binding.jump_pins,
+    ))?;
+    let mut digest = Sha256::new();
+    digest.update(scope.as_bytes());
+    digest.update(identity);
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+fn select_remote_text_session<'a>(
+    sessions: impl Iterator<Item = (&'a str, Option<&'a str>, &'a TerminalSessionBinding)>,
+    original_session_id: &str,
+    client_key: Option<&str>,
+    current_binding: &TerminalSessionBinding,
+) -> Option<&'a str> {
+    let mut replacement = None;
+    let mut ambiguous = false;
+    for (session_id, session_key, binding) in sessions {
+        if binding != current_binding || client_key.is_some_and(|key| session_key != Some(key)) {
+            continue;
+        }
+        if session_id == original_session_id {
+            return Some(session_id);
+        }
+        if replacement.replace(session_id).is_some() {
+            ambiguous = true;
+        }
+    }
+    if client_key.is_some() && !ambiguous {
+        return replacement;
+    }
+    None
+}
+
 struct ManagedTerminalSession {
     connection_id: String,
+    client_key: Option<String>,
     binding: TerminalSessionBinding,
     control: TerminalControl,
 }
@@ -1223,6 +1277,7 @@ pub struct AppCore {
     pending_host_keys: Arc<Mutex<HashMap<String, PendingHostKey>>>,
     draft_connection_tests: Arc<Mutex<HashMap<String, DraftConnectionTest>>>,
     terminal_sessions: Arc<Mutex<HashMap<String, ManagedTerminalSession>>>,
+    remote_text_preview_scope: Uuid,
     file_transfers: Arc<Mutex<HashMap<String, ManagedFileTransfer>>>,
     port_forwards: Arc<Mutex<HashMap<String, ManagedPortForward>>>,
     forward_lifecycle: Arc<tokio::sync::Mutex<()>>,
@@ -1241,6 +1296,7 @@ impl AppCore {
             pending_host_keys: Arc::new(Mutex::new(HashMap::new())),
             draft_connection_tests: Arc::new(Mutex::new(HashMap::new())),
             terminal_sessions: Arc::new(Mutex::new(HashMap::new())),
+            remote_text_preview_scope: Uuid::new_v4(),
             file_transfers: Arc::new(Mutex::new(HashMap::new())),
             port_forwards: Arc::new(Mutex::new(HashMap::new())),
             forward_lifecycle: Arc::new(tokio::sync::Mutex::new(())),
@@ -2067,9 +2123,13 @@ impl AppCore {
     pub async fn start_terminal(
         &self,
         id: &str,
+        client_key: Option<&str>,
         columns: u32,
         rows: u32,
     ) -> Result<TerminalStartResult> {
+        if client_key.is_some_and(|key| key.is_empty() || key.len() > 128) {
+            bail!("终端标签标识无效");
+        }
         let (connection, authentication, pins, binding) =
             ssh_context_with_binding(&self.store, id).await?;
         match termarc_ssh::open_terminal(termarc_ssh::TerminalOpenRequest {
@@ -2098,6 +2158,7 @@ impl AppCore {
                         session_id.clone(),
                         ManagedTerminalSession {
                             connection_id: id.to_owned(),
+                            client_key: client_key.map(str::to_owned),
                             binding,
                             control,
                         },
@@ -2268,23 +2329,87 @@ impl AppCore {
         }
     }
 
+    /// 为文本预览窗口记录打开时的终端标签和连接身份
+    pub async fn get_remote_text_file_preview_binding(
+        &self,
+        id: &str,
+        session_id: &str,
+    ) -> Result<Option<domain::RemoteTextFilePreviewBinding>> {
+        let (_, _, _, current_binding) = ssh_context_with_binding(&self.store, id).await?;
+        let sessions = self
+            .terminal_sessions
+            .lock()
+            .map_err(|_| anyhow::anyhow!("终端会话状态不可用"))?;
+        let session = sessions
+            .get(session_id)
+            .filter(|session| session.binding == current_binding)
+            .context("连接配置已发生变化或终端会话已断开，请重新连接后重试")?;
+        let Some(client_key) = session.client_key.as_deref() else {
+            return Ok(None);
+        };
+        let token = remote_text_preview_token(
+            self.remote_text_preview_scope,
+            client_key,
+            &current_binding,
+        )?;
+        Ok(Some(domain::RemoteTextFilePreviewBinding {
+            client_key: client_key.to_owned(),
+            token,
+        }))
+    }
+
+    async fn resolve_remote_text_file_session(
+        &self,
+        id: &str,
+        session_id: &str,
+        preview_binding: Option<&domain::RemoteTextFilePreviewBinding>,
+    ) -> Result<(String, Duration, TerminalControl)> {
+        let (connection, _, _, current_binding) = ssh_context_with_binding(&self.store, id).await?;
+        let client_key = if let Some(preview) = preview_binding {
+            let token = remote_text_preview_token(
+                self.remote_text_preview_scope,
+                &preview.client_key,
+                &current_binding,
+            )?;
+            if preview.token != token {
+                bail!("连接配置或主机密钥已变化，请重新打开远程文件");
+            }
+            Some(preview.client_key.as_str())
+        } else {
+            None
+        };
+        let sessions = self
+            .terminal_sessions
+            .lock()
+            .map_err(|_| anyhow::anyhow!("终端会话状态不可用"))?;
+        let active_id = select_remote_text_session(
+            sessions.iter().map(|(id, session)| {
+                (id.as_str(), session.client_key.as_deref(), &session.binding)
+            }),
+            session_id,
+            client_key,
+            &current_binding,
+        )
+        .context("连接配置已发生变化或终端会话已断开，请重新连接后重试")?;
+        let session = sessions.get(active_id).context("终端会话状态不可用")?;
+        Ok((
+            active_id.to_owned(),
+            Duration::from_secs(u64::from(connection.connect_timeout_secs)),
+            session.control.clone(),
+        ))
+    }
+
     /// 通过匹配当前终端会话读取小型 UTF-8 远程文件
     pub async fn read_remote_text_file_for_terminal(
         &self,
         id: &str,
         path: &str,
         session_id: &str,
+        preview_binding: Option<&domain::RemoteTextFilePreviewBinding>,
     ) -> Result<String> {
-        let (connection, _authentication, pins) = ssh_context(&self.store, id).await?;
-        let timeout_duration = Duration::from_secs(u64::from(connection.connect_timeout_secs));
-        let terminal_control = self
-            .terminal_sessions
-            .lock()
-            .map_err(|_| anyhow::anyhow!("终端会话状态不可用"))?
-            .get(session_id)
-            .filter(|session| session.binding.matches(&connection, &pins))
-            .map(|session| session.control.clone())
-            .context("当前终端会话已断开，无法读取远程文件")?;
+        let (_, timeout_duration, terminal_control) = self
+            .resolve_remote_text_file_session(id, session_id, preview_binding)
+            .await?;
         let sftp = terminal_control.open_sftp_session(timeout_duration).await?;
         let contents =
             termarc_ssh::read_remote_text_file_on_session(&sftp, path, timeout_duration).await?;
@@ -2301,17 +2426,11 @@ impl AppCore {
         path: &str,
         session_id: &str,
         page_number: u64,
+        preview_binding: Option<&domain::RemoteTextFilePreviewBinding>,
     ) -> Result<domain::RemoteTextFilePreviewPage> {
-        let (connection, _authentication, pins) = ssh_context(&self.store, id).await?;
-        let timeout_duration = Duration::from_secs(u64::from(connection.connect_timeout_secs));
-        let terminal_control = self
-            .terminal_sessions
-            .lock()
-            .map_err(|_| anyhow::anyhow!("终端会话状态不可用"))?
-            .get(session_id)
-            .filter(|session| session.binding.matches(&connection, &pins))
-            .map(|session| session.control.clone())
-            .context("当前终端会话已断开，无法读取远程文件")?;
+        let (_, timeout_duration, terminal_control) = self
+            .resolve_remote_text_file_session(id, session_id, preview_binding)
+            .await?;
         let sftp = terminal_control.open_sftp_session(timeout_duration).await?;
         let page = termarc_ssh::read_remote_text_file_preview_page_on_session(
             &sftp,
@@ -2340,17 +2459,11 @@ impl AppCore {
         expected_contents: &str,
         contents: &str,
         session_id: &str,
-    ) -> Result<()> {
-        let (connection, _authentication, pins) = ssh_context(&self.store, id).await?;
-        let timeout_duration = Duration::from_secs(u64::from(connection.connect_timeout_secs));
-        let terminal_control = self
-            .terminal_sessions
-            .lock()
-            .map_err(|_| anyhow::anyhow!("终端会话状态不可用"))?
-            .get(session_id)
-            .filter(|session| session.binding.matches(&connection, &pins))
-            .map(|session| session.control.clone())
-            .context("当前终端会话已断开，无法保存远程文件")?;
+        preview_binding: Option<&domain::RemoteTextFilePreviewBinding>,
+    ) -> Result<String> {
+        let (active_session_id, timeout_duration, terminal_control) = self
+            .resolve_remote_text_file_session(id, session_id, preview_binding)
+            .await?;
         let sftp = terminal_control.open_sftp_session(timeout_duration).await?;
         termarc_ssh::write_remote_text_file_on_session(
             &sftp,
@@ -2363,7 +2476,7 @@ impl AppCore {
         if !self.store.has_connection_activity(id).await? {
             bail!("连接配置已被删除，远程文件保存结果已丢弃");
         }
-        Ok(())
+        Ok(active_session_id)
     }
 
     /// 读取经主机密钥校验的 Linux 指标，并按前一次采样计算使用率和速率
@@ -5919,6 +6032,15 @@ async fn ssh_context_from_connection_with_binding(
         connection.jump_host_id.as_deref(),
     )
     .await?;
+    let jump_pins = proxy_jumps
+        .iter()
+        .map(|hop| {
+            hop.confirmed_pins
+                .iter()
+                .map(|(algorithm, pin)| (algorithm.clone(), pin.clone()))
+                .collect()
+        })
+        .collect();
     let authentication = if proxy_jumps.is_empty() {
         authentication
     } else {
@@ -5937,6 +6059,7 @@ async fn ssh_context_from_connection_with_binding(
         connection: ConnectionProfileBinding::from(&connection),
         jump_chain,
         confirmed_pins: pins.clone(),
+        jump_pins,
     };
     Ok((connection, authentication, pins, binding))
 }
@@ -6364,6 +6487,7 @@ mod tests {
             connection: ConnectionProfileBinding::from(&connection),
             jump_chain: Vec::new(),
             confirmed_pins: pins.clone(),
+            jump_pins: Vec::new(),
         };
         let mut updated = connection.clone();
         updated.credential_ref = Some("credential-new".to_owned());
@@ -6377,11 +6501,13 @@ mod tests {
             connection: ConnectionProfileBinding::from(&connection),
             jump_chain: Vec::new(),
             confirmed_pins: pins,
+            jump_pins: Vec::new(),
         };
         let updated_binding = TerminalSessionBinding {
             connection: ConnectionProfileBinding::from(&updated),
             jump_chain: Vec::new(),
             confirmed_pins: HashMap::new(),
+            jump_pins: Vec::new(),
         };
         assert!(file_transfer_session_is_current(
             Some(&binding),
@@ -6432,6 +6558,7 @@ mod tests {
             connection: ConnectionProfileBinding::from(&connection),
             jump_chain: vec![ConnectionProfileBinding::from(&jump_host)],
             confirmed_pins: HashMap::new(),
+            jump_pins: Vec::new(),
         };
         let mut updated_jump_host = jump_host;
         updated_jump_host.hostname = "new-jump.example".to_owned();
@@ -6439,12 +6566,146 @@ mod tests {
             connection: ConnectionProfileBinding::from(&connection),
             jump_chain: vec![ConnectionProfileBinding::from(&updated_jump_host)],
             confirmed_pins: HashMap::new(),
+            jump_pins: Vec::new(),
         };
 
         assert!(
             !file_transfer_session_is_current(Some(&session_binding), &current_binding),
             "跳板机路由改变后不能让旧队列项沿用新路由"
         );
+    }
+
+    #[test]
+    fn remote_text_preview_only_rebinds_to_the_same_tab_and_connection() {
+        let binding = remote_text_preview_test_binding();
+        let mut changed = binding.clone();
+        changed.connection.credential_ref = Some("new-credential".to_owned());
+        let matching = [
+            ("other-tab", Some("other"), &binding),
+            ("changed-session", Some("editor-tab"), &changed),
+            ("reconnected", Some("editor-tab"), &binding),
+        ];
+        assert_eq!(
+            super::select_remote_text_session(
+                matching.into_iter(),
+                "old",
+                Some("editor-tab"),
+                &binding
+            ),
+            Some("reconnected"),
+        );
+        assert_eq!(
+            super::select_remote_text_session(matching.into_iter(), "old", None, &binding),
+            None,
+        );
+        assert_eq!(
+            super::select_remote_text_session(
+                matching[..2].iter().copied(),
+                "old",
+                Some("editor-tab"),
+                &binding
+            ),
+            None,
+        );
+        let overlapping = [
+            ("old", Some("editor-tab"), &binding),
+            ("second", Some("editor-tab"), &binding),
+            ("third", Some("editor-tab"), &binding),
+        ];
+        assert_eq!(
+            super::select_remote_text_session(
+                overlapping.into_iter(),
+                "old",
+                Some("editor-tab"),
+                &binding
+            ),
+            Some("old"),
+        );
+        assert_eq!(
+            super::select_remote_text_session(
+                overlapping.into_iter(),
+                "missing",
+                Some("editor-tab"),
+                &binding
+            ),
+            None,
+        );
+    }
+
+    #[test]
+    fn remote_text_preview_token_binds_credentials_and_target_and_jump_pins() {
+        use super::remote_text_preview_token;
+
+        let scope = uuid::Uuid::new_v4();
+        let binding = remote_text_preview_test_binding();
+        let token = remote_text_preview_token(scope, "editor-tab", &binding).unwrap();
+        let mut reordered = binding.clone();
+        reordered.confirmed_pins = HashMap::from([
+            ("ssh-rsa".to_owned(), "second".to_owned()),
+            ("ssh-ed25519".to_owned(), "first".to_owned()),
+        ]);
+        assert_eq!(
+            remote_text_preview_token(scope, "editor-tab", &reordered).unwrap(),
+            token
+        );
+        assert_ne!(
+            remote_text_preview_token(scope, "other-tab", &binding).unwrap(),
+            token
+        );
+        assert_ne!(
+            remote_text_preview_token(uuid::Uuid::new_v4(), "editor-tab", &binding).unwrap(),
+            token
+        );
+        let mut changed = binding.clone();
+        changed.connection.credential_ref = Some("new-credential".to_owned());
+        assert_ne!(
+            remote_text_preview_token(scope, "editor-tab", &changed).unwrap(),
+            token
+        );
+        changed = binding.clone();
+        changed
+            .confirmed_pins
+            .insert("ssh-ed25519".to_owned(), "new-target-pin".to_owned());
+        assert_ne!(
+            remote_text_preview_token(scope, "editor-tab", &changed).unwrap(),
+            token
+        );
+        changed = binding.clone();
+        changed.jump_pins[0].insert("ssh-ed25519".to_owned(), "new-jump-pin".to_owned());
+        assert_ne!(
+            remote_text_preview_token(scope, "editor-tab", &changed).unwrap(),
+            token
+        );
+    }
+
+    fn remote_text_preview_test_binding() -> TerminalSessionBinding {
+        let connection = ConnectionProfileBinding {
+            connection_id: "target".to_owned(),
+            hostname: "server.example".to_owned(),
+            port: 22,
+            username: "admin".to_owned(),
+            auth_kind: "password".to_owned(),
+            credential_ref: Some("target-credential".to_owned()),
+            connect_timeout_secs: 15,
+            jump_host_id: Some("jump".to_owned()),
+        };
+        TerminalSessionBinding {
+            jump_chain: vec![ConnectionProfileBinding {
+                connection_id: "jump".to_owned(),
+                hostname: "jump.example".to_owned(),
+                jump_host_id: None,
+                ..connection.clone()
+            }],
+            connection,
+            confirmed_pins: HashMap::from([
+                ("ssh-ed25519".to_owned(), "first".to_owned()),
+                ("ssh-rsa".to_owned(), "second".to_owned()),
+            ]),
+            jump_pins: vec![std::collections::BTreeMap::from([(
+                "ssh-ed25519".to_owned(),
+                "jump-pin".to_owned(),
+            )])],
+        }
     }
 
     #[test]
