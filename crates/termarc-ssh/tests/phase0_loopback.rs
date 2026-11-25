@@ -1616,6 +1616,7 @@ async fn run_loopback_terminal_monitor_soak(duration: Duration) -> anyhow::Resul
     .await?;
 
     let result = async {
+        let setup_started = Instant::now();
         let mut terminals = Vec::with_capacity(TERMINAL_COUNT);
         for _ in 0..TERMINAL_COUNT {
             let (control, output) = open_terminal(TerminalOpenRequest {
@@ -1637,6 +1638,7 @@ async fn run_loopback_terminal_monitor_soak(duration: Duration) -> anyhow::Resul
         }
 
         let started = Instant::now();
+        let setup_elapsed_ms = started.duration_since(setup_started).as_millis();
         let deadline = started + duration;
         let mut next_heartbeat = started;
         let mut next_monitor_sample = started;
@@ -1654,10 +1656,14 @@ async fn run_loopback_terminal_monitor_soak(duration: Duration) -> anyhow::Resul
                         let input = format!("soak-{round}-{index}\r").into_bytes();
                         let mut expected = b"pty-echo:".to_vec();
                         expected.extend_from_slice(&input);
-                        control
-                            .write(input)
-                            .await
-                            .with_context(|| format!("发送第 {round} 轮终端 {index} 心跳失败"))?;
+                        if let Err(error) = control.write(input).await {
+                            let output_status = timeout(Duration::ZERO, output.recv()).await;
+                            return Err(error).with_context(|| {
+                                format!(
+                                    "发送第 {round} 轮终端 {index} 心跳失败（初始化用时 {setup_elapsed_ms} ms，终端输出状态 {output_status:?}）"
+                                )
+                            });
+                        }
                         let event = timeout(HEARTBEAT_RESPONSE_TIMEOUT, output.recv())
                             .await
                             .with_context(|| format!("等待第 {round} 轮终端 {index} 回环响应超时"))?;
@@ -1763,7 +1769,7 @@ async fn run_loopback_terminal_monitor_soak(duration: Duration) -> anyhow::Resul
             "回环监控命令数量与成功采样轮数不一致"
         );
         println!(
-            "loopback soak complete: elapsed={}s terminals={} heartbeats={} monitor_samples={}",
+            "loopback soak complete: setup={setup_elapsed_ms}ms elapsed={}s terminals={} heartbeats={} monitor_samples={}",
             Instant::now().duration_since(started).as_secs(),
             TERMINAL_COUNT,
             heartbeat_rounds * TERMINAL_COUNT,
@@ -2722,9 +2728,16 @@ async fn remote_forward_tunnels_a_loopback_listener_to_the_local_target_and_canc
             local_port: target_address.port(),
         })
         .await;
+        let unpinned_error = match unpinned {
+            Ok(_) => anyhow::bail!("remote forwarding accepted an unpinned SSH host"),
+            Err(error) => error,
+        };
         anyhow::ensure!(
-            matches!(unpinned, Err(LocalForwardOpenError::HostKeyRejected { .. })),
-            "remote forwarding must reject an unpinned SSH host"
+            matches!(
+                unpinned_error,
+                LocalForwardOpenError::HostKeyRejected { .. }
+            ),
+            "remote forwarding must reject an unpinned SSH host, got {unpinned_error:?}"
         );
 
         let (control, assigned_port) = open_remote_forward(RemoteForwardOpenRequest {
