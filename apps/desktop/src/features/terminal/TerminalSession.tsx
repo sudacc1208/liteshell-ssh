@@ -259,6 +259,10 @@ export function TerminalSession({
     };
 
     terminal.onData(sendInput);
+    const terminalTextarea = terminal.textarea;
+    let pasteFocusRevision = 0;
+    const invalidateClipboardRead = () => { pasteFocusRevision += 1; };
+    terminalTextarea?.addEventListener("blur", invalidateClipboardRead);
     terminal.attachCustomKeyEventHandler((event) => {
       if (event.type === "keydown" && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a") {
         event.preventDefault();
@@ -278,9 +282,13 @@ export function TerminalSession({
       if (event.key.toLowerCase() === "v") {
         event.preventDefault();
         const sessionId = sessionIdRef.current;
-        if (sessionId) {
+        const focusRevision = pasteFocusRevision;
+        if (sessionId && document.activeElement === terminalTextarea) {
           void navigator.clipboard?.readText().then((text) => {
-            if (sessionIdRef.current === sessionId) terminal.paste(text);
+            // 切离后即使回到同一终端，旧剪贴板读取也已过期
+            if (sessionIdRef.current === sessionId && focusRevision === pasteFocusRevision && document.activeElement === terminalTextarea) {
+              terminal.paste(text);
+            }
           }).catch(() => {});
         }
         return false;
@@ -295,6 +303,7 @@ export function TerminalSession({
     return () => {
       cancelAnimationFrame(fitFrame);
       resizeObserver.disconnect();
+      terminalTextarea?.removeEventListener("blur", invalidateClipboardRead);
       reconnectScheduler.dispose();
       selectionListener.dispose();
       terminalOutputRef.current?.dispose();
