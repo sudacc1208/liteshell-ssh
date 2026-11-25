@@ -41,13 +41,6 @@ type Props = {
   initialLocalRoot?: string;
   directionOnly?: SyncDirection;
 };
-type SyncAction = (
-  direction: SyncDirection,
-  sourceRows?: DirectorySyncRow[] | null,
-  sourceCheckedPaths?: Set<string>,
-  allowDuringScan?: boolean,
-) => Promise<void>;
-
 const maximumComparedEntries = 5000;
 const maximumDirectoryDepth = 64;
 const directorySyncPageSize = 500;
@@ -62,11 +55,11 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [scanProgress, setScanProgress] = useState({ count: 0, path: "" });
-  const [working, setWorking] = useState<"scan" | "sync" | null>(null);
+  const [working, setWorking] = useState<"scan" | "sync" | "stopping" | null>(null);
   const autoCompareStartedRef = useRef(false);
-  const syncRef = useRef<SyncAction>(async () => {});
-  const operationTokenRef = useRef(0);
+  const operationRef = useRef<AbortController | null>(null);
   const dialogRef = useRef<HTMLElement | null>(null);
+  const compareButtonRef = useRef<HTMLButtonElement | null>(null);
   const busy = working !== null;
   const localRootLabel = presetLocalItems?.length ? presetLocalItems.map((item) => item.name).join(", ") : localRoot;
   const hasLocalSelection = Boolean(localRootLabel);
@@ -74,14 +67,15 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
 
   useEffect(() => {
     return () => {
-      operationTokenRef.current += 1;
+      operationRef.current?.abort();
+      operationRef.current = null;
     };
   }, []);
 
   useEffect(() => {
-    dialogRef.current?.focus();
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing
+        && !operationRef.current && !document.querySelector("dialog[open]")) {
         event.preventDefault();
         event.stopPropagation();
         onClose();
@@ -89,7 +83,16 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [busy, onClose]);
+  }, [onClose]);
+
+  const needsComparison = !busy && !rows && hasLocalSelection && Boolean(message || error);
+  useEffect(() => {
+    if (document.querySelector("dialog[open]")) return;
+    const dialog = dialogRef.current;
+    const active = document.activeElement;
+    if (needsComparison) compareButtonRef.current?.focus();
+    else if (dialog && (!dialog.contains(active) || (active instanceof HTMLButtonElement && active.disabled))) dialog.focus();
+  }, [working, needsComparison]);
 
   const uploadRows = useMemo(() => selectedRows(rows, checkedPaths, "upload"), [rows, checkedPaths]);
   const downloadRows = useMemo(() => selectedRows(rows, checkedPaths, "download"), [rows, checkedPaths]);
@@ -113,17 +116,24 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
   }, [rows]);
 
   const cancelCurrentOperation = () => {
-    operationTokenRef.current += 1;
+    const operation = operationRef.current;
+    if (!operation || operation.signal.aborted) return;
+    operation.abort();
+    if (working === "sync") {
+      setWorking("stopping");
+      return;
+    }
+    operationRef.current = null;
     setWorking(null);
     setMessage("操作已取消");
   };
 
   const chooseLocalFolder = async () => {
-    if (!isTauri() || busy) return;
+    if (!isTauri() || operationRef.current) return;
     setError("");
     try {
       const selection = await open({ directory: true, multiple: false, title: t("选择要比较的本机文件夹") });
-      if (typeof selection !== "string") return;
+      if (typeof selection !== "string" || !dialogRef.current) return;
       setPresetLocalItems(null);
       setLocalRoot(selection);
       setRows(null);
@@ -134,69 +144,12 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
     }
   };
 
-  const compareDirectories = useCallback(async () => {
-    if ((!localRoot && !presetLocalItems?.length) || !remotePath || !isTauri() || busy) return;
-    const token = operationTokenRef.current + 1;
-    operationTokenRef.current = token;
-    setWorking("scan");
-    setError("");
-    setMessage("");
-    setRows(null);
-    setCheckedPaths(new Set());
-    setScanProgress({ count: 0, path: "" });
-    const isCancelled = () => operationTokenRef.current !== token;
-    const reportProgress = (count: number, path: string) => {
-      if (!isCancelled()) setScanProgress({ count, path });
-    };
-
-    try {
-      const roots = presetLocalItems;
-      const [localEntries, remoteEntries] = await Promise.all([
-        roots?.length
-          ? scanDroppedLocalItems(roots, isCancelled, reportProgress)
-          : scanLocalDirectoryTree(localRoot, isCancelled, reportProgress),
-        scanRemoteDirectoryTree(
-          host.id,
-          sessionId,
-          remotePath,
-          isCancelled,
-          reportProgress,
-          roots?.length ? new Set(roots.map((root) => root.name.toLocaleLowerCase())) : undefined,
-        ),
-      ]);
-      if (isCancelled()) return;
-      const comparison = compareDirectoryTrees(localEntries, remoteEntries);
-      const defaultCheckedPaths = new Set(comparison.filter((row) => canSync(row) && row.status !== "uncertain").map((row) => row.relativePath));
-      setRows(comparison);
-      setCheckedPaths(defaultCheckedPaths);
-      setMessage("目录比较完成");
-      const autoSyncDirection = roots?.length ? "upload" : directionOnly;
-      if (autoSyncDirection) {
-        window.setTimeout(() => {
-          if (!isCancelled() && dialogRef.current) void syncRef.current(autoSyncDirection, comparison, defaultCheckedPaths, true);
-        }, 0);
-      }
-    } catch (reason) {
-      if (isCancelled()) return;
-      operationTokenRef.current += 1;
-      if (reason instanceof HostKeyScanError) {
-        onHostKeyRequired(reason.event);
-      }
-      const detail = reason instanceof Error ? reason.message : String(reason);
-      setError(`文件夹比较失败：${detail}`);
-      setWorking(null);
-    } finally {
-      if (!isCancelled()) setWorking(null);
-    }
-  }, [busy, directionOnly, host.id, localRoot, onHostKeyRequired, presetLocalItems, remotePath, sessionId]);
-
   const sync = useCallback(async (
     direction: SyncDirection,
     sourceRows: DirectorySyncRow[] | null = rows,
     sourceCheckedPaths: Set<string> = checkedPaths,
-    allowDuringScan = false,
   ) => {
-    if (!sourceRows || (!localRoot && !presetLocalItems?.length) || (busy && !(allowDuringScan && working === "scan"))) return;
+    if (!sourceRows || (!localRoot && !presetLocalItems?.length) || operationRef.current) return;
     const plan = selectedRows(sourceRows, sourceCheckedPaths, direction);
     const files = plan.filter((row) => direction === "upload" ? row.local?.kind === "file" : row.remote?.kind === "file");
     const directoriesToCreate = collectDirectoriesToCreate(plan, sourceRows, direction);
@@ -207,16 +160,20 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
       .replace("{files}", String(files.length))
       .replace("{directories}", String(directoriesToCreate.length))
       .replace("{overwrites}", String(overwriteCount));
-    if (!(await confirm({ title: t(direction === "upload" ? "确认上传同步" : "确认下载同步"), message: summary, kind: overwriteCount > 0 ? "warning" : "info" }))) return;
-
-    const token = operationTokenRef.current + 1;
-    operationTokenRef.current = token;
-    setWorking("sync");
-    setError("");
-    setMessage("");
-    const isCancelled = () => operationTokenRef.current !== token;
+    const operation = new AbortController();
+    operationRef.current = operation;
+    const isCancelled = () => operation.signal.aborted || !dialogRef.current;
 
     try {
+      const confirmed = await confirm({ title: t(direction === "upload" ? "确认上传同步" : "确认下载同步"), message: summary, kind: overwriteCount > 0 ? "warning" : "info" });
+      if (!confirmed || isCancelled()) return;
+      setWorking("sync");
+      setRows(null);
+      setCheckedPaths(new Set());
+      setError("");
+      setMessage("");
+      setScanProgress({ count: 0, path: "" });
+
       if (direction === "download") {
         if (directoriesToCreate.length > 0) {
           await invoke<void>("create_local_directories", {
@@ -229,9 +186,9 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
           directoriesToCreate,
           isCancelled,
           async (relativePath) => {
-            const created = await createRemoteDirectory(host.id, sessionId, remotePath, relativePath, onHostKeyRequired);
+            setScanProgress({ count: 0, path: relativePath });
+            const created = await createRemoteDirectory(host.id, sessionId, remotePath, relativePath);
             if (created) onOperation({ operation: "创建远程目录", detail: joinRemotePath(remotePath, relativePath), status: "success" });
-            setScanProgress((progress) => ({ ...progress, count: progress.count + 1, path: relativePath }));
             return created;
           },
           onRemoteDirectoryChanged,
@@ -264,24 +221,83 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
       onClose();
     } catch (reason) {
       if (!isCancelled()) {
-        if (reason instanceof HostKeyScanError) onHostKeyRequired(reason.event);
+        if (reason instanceof DirectorySyncHostKeyError) onHostKeyRequired(reason.event);
         const detail = reason instanceof Error ? reason.message : String(reason);
         setError(`文件夹同步失败：${detail}`);
       }
     } finally {
-      if (!isCancelled()) setWorking(null);
+      if (operationRef.current === operation) {
+        operationRef.current = null;
+        setWorking(null);
+        if (isCancelled()) setMessage("同步已停止，已完成的修改仍保留");
+      }
     }
-  }, [busy, checkedPaths, confirm, host.id, localRoot, onClose, onDownload, onHostKeyRequired, onOperation, onRemoteDirectoryChanged, onUpload, presetLocalItems, remotePath, rows, sessionId, t, working]);
+  }, [checkedPaths, confirm, host.id, localRoot, onClose, onDownload, onHostKeyRequired, onOperation, onRemoteDirectoryChanged, onUpload, presetLocalItems, remotePath, rows, sessionId, t]);
+
+  const compareDirectories = useCallback(async () => {
+    if ((!localRoot && !presetLocalItems?.length) || !remotePath || !isTauri() || operationRef.current) return;
+    const operation = new AbortController();
+    operationRef.current = operation;
+    setWorking("scan");
+    setError("");
+    setMessage("");
+    setRows(null);
+    setCheckedPaths(new Set());
+    setScanProgress({ count: 0, path: "" });
+    const isCancelled = () => operation.signal.aborted || !dialogRef.current;
+    const reportProgress = (count: number, path: string) => {
+      if (!isCancelled()) setScanProgress({ count, path });
+    };
+
+    let comparison: DirectorySyncRow[];
+    let defaultCheckedPaths: Set<string>;
+    try {
+      const roots = presetLocalItems;
+      const [localEntries, remoteEntries] = await Promise.all([
+        roots?.length
+          ? scanDroppedLocalItems(roots, isCancelled, reportProgress)
+          : scanLocalDirectoryTree(localRoot, isCancelled, reportProgress),
+        scanRemoteDirectoryTree(
+          host.id,
+          sessionId,
+          remotePath,
+          isCancelled,
+          reportProgress,
+          roots?.length ? new Set(roots.map((root) => root.name.toLowerCase())) : undefined,
+        ),
+      ]);
+      if (isCancelled()) return;
+      comparison = compareDirectoryTrees(localEntries, remoteEntries);
+      defaultCheckedPaths = new Set(comparison.filter((row) => canSync(row) && row.status !== "uncertain").map((row) => row.relativePath));
+      setRows(comparison);
+      setCheckedPaths(defaultCheckedPaths);
+      setMessage("目录比较完成");
+    } catch (reason) {
+      if (isCancelled()) return;
+      operation.abort();
+      if (reason instanceof DirectorySyncHostKeyError) onHostKeyRequired(reason.event);
+      const detail = reason instanceof Error ? reason.message : String(reason);
+      setError(`文件夹比较失败：${detail}`);
+      return;
+    } finally {
+      if (operationRef.current === operation) {
+        operationRef.current = null;
+        setWorking(null);
+      }
+    }
+
+    const autoSyncDirection = presetLocalItems?.length ? "upload" : directionOnly;
+    if (autoSyncDirection) void sync(autoSyncDirection, comparison, defaultCheckedPaths);
+  }, [directionOnly, host.id, localRoot, onHostKeyRequired, presetLocalItems, remotePath, sessionId, sync]);
 
   useEffect(() => {
-    syncRef.current = sync;
-  }, [sync]);
-
-  useEffect(() => {
-    if ((!presetLocalItems?.length && !initialLocalRoot) || autoCompareStartedRef.current) return;
-    autoCompareStartedRef.current = true;
-    void compareDirectories();
-  }, [compareDirectories, initialLocalRoot, presetLocalItems]);
+    if ((!initialLocalItems?.length && !initialLocalRoot) || autoCompareStartedRef.current) return;
+    const timeout = window.setTimeout(() => {
+      autoCompareStartedRef.current = true;
+      void compareDirectories();
+    }, 0);
+    return () => window.clearTimeout(timeout);
+  }, [compareDirectories, initialLocalItems, initialLocalRoot]);
 
   const togglePath = (path: string) => {
     setCheckedPaths((current) => {
@@ -294,7 +310,7 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
 
   return (
     <div className="directory-sync-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-      <section ref={dialogRef} className="directory-sync-dialog" role="dialog" aria-modal="true" aria-labelledby="directory-sync-title" tabIndex={-1}>
+      <section ref={dialogRef} className={`directory-sync-dialog${rows ? "" : " is-empty"}`} role="dialog" aria-modal="true" aria-labelledby="directory-sync-title" tabIndex={-1}>
         <header className="directory-sync-header">
           <div><FolderSync size={19} /><h2 id="directory-sync-title">{t("文件夹比较")}</h2></div>
           <button type="button" className="icon-button" aria-label={t("关闭")} disabled={busy} onClick={onClose}><X size={17} /></button>
@@ -312,7 +328,7 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
             <code>{host.name} / {remotePath}</code>
           </div>
           <div className="directory-sync-target-actions">
-            <button type="button" className="remote-directory-button" disabled={busy || !hasLocalSelection || !remotePath} onClick={() => void compareDirectories()}>
+            <button ref={compareButtonRef} type="button" className="remote-directory-button" disabled={busy || !hasLocalSelection || !remotePath} onClick={() => void compareDirectories()}>
               {working === "scan" ? <LoaderCircle className="loading-icon-bounce" size={15} /> : <RefreshCw size={15} />}
               {t(working === "scan" ? "比较中…" : "开始比较")}
             </button>
@@ -324,9 +340,9 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
         {error && <div className="directory-sync-error" role="alert">{t(error)}</div>}
         {busy && <div className="directory-sync-progress" role="status">
           <LoaderCircle className="loading-icon-bounce" size={16} />
-          <span>{t(working === "scan" ? "正在比较目录" : "正在准备同步")}{working === "scan" ? ` · ${scanProgress.count}` : ""}</span>
+          <span>{t(working === "scan" ? "正在比较目录" : working === "stopping" ? "正在停止同步，等待当前操作结束" : "正在准备同步")}{working === "scan" ? ` · ${scanProgress.count}` : ""}</span>
           {scanProgress.path && <code>{scanProgress.path}</code>}
-          <button type="button" className="directory-sync-cancel" onClick={cancelCurrentOperation}>{t("停止")}</button>
+          <button type="button" className="directory-sync-cancel" disabled={working === "stopping"} onClick={cancelCurrentOperation}>{t("停止")}</button>
         </div>}
 
         {rows && <>
@@ -364,7 +380,8 @@ export function DirectorySyncDialog({ host, sessionId, remotePath, onClose, onUp
         </>}
 
         <footer className="directory-sync-footer">
-          {!rows && <span>{t("选择文件夹后开始比较")}</span>}
+          {!busy && !hasLocalSelection && <span>{t("选择文件夹后开始比较")}</span>}
+          {needsComparison && <span>{t("请重新比较文件夹")}</span>}
           <div>
             <button type="button" className="remote-directory-button" disabled={busy} onClick={onClose}>{t("关闭")}</button>
             {!uploadOnly && directionOnly !== "upload" && <button type="button" className="remote-directory-button directory-sync-download" disabled={busy || downloadRows.length === 0} onClick={() => void sync("download")}>
@@ -505,7 +522,6 @@ async function createRemoteDirectory(
   sessionId: string,
   root: string,
   relativePath: string,
-  onHostKeyRequired: (result: SftpHostKeyEvent) => void,
 ): Promise<boolean> {
   const parts = relativePath.split("/");
   const name = parts.pop();
@@ -528,8 +544,7 @@ async function createRemoteDirectory(
     throwRemoteDirectoryError(directory);
   }
   if (result.status === "host_key_confirmation_required" || result.status === "host_key_changed") {
-    onHostKeyRequired(result);
-    throw new Error(result.status === "host_key_changed" ? "服务器主机密钥已变化，文件操作已阻止" : "首次连接需要确认服务器主机密钥");
+    throw new DirectorySyncHostKeyError(result, result.status === "host_key_changed" ? "服务器主机密钥已变化，文件操作已阻止" : undefined);
   }
   if (result.status === "authentication_rejected") throw new Error("SSH 服务器拒绝了此认证方式或凭据");
   throw new Error("创建远程文件夹失败");
@@ -537,7 +552,7 @@ async function createRemoteDirectory(
 
 function throwRemoteDirectoryError(result: Exclude<RemoteDirectoryResult, { status: "listed" }>): never {
   if (result.status === "host_key_confirmation_required" || result.status === "host_key_changed") {
-    throw new HostKeyScanError(result);
+    throw new DirectorySyncHostKeyError(result);
   }
   if (result.status === "authentication_rejected") throw new Error("SSH 服务器拒绝了此认证方式或凭据，请检查连接设置");
   if (result.status === "path_not_allowed") throw new Error("远程路径超出了允许范围");
@@ -545,11 +560,11 @@ function throwRemoteDirectoryError(result: Exclude<RemoteDirectoryResult, { stat
   throw new Error("远程目录读取失败");
 }
 
-class HostKeyScanError extends Error {
+class DirectorySyncHostKeyError extends Error {
   readonly event: SftpHostKeyEvent;
 
-  constructor(event: SftpHostKeyEvent) {
-    super(event.status === "host_key_changed" ? "服务器主机密钥已变化，目录读取已阻止" : "首次连接需要确认服务器主机密钥");
+  constructor(event: SftpHostKeyEvent, message?: string) {
+    super(message ?? (event.status === "host_key_changed" ? "服务器主机密钥已变化，目录读取已阻止" : "首次连接需要确认服务器主机密钥"));
     this.event = event;
   }
 }

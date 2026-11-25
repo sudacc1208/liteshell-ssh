@@ -500,6 +500,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .remote-file-context-menu button:disabled, .remote-file-context-menu-note { color: var(--app-text-muted); cursor: not-allowed; }
 .directory-sync-backdrop { display: grid; position: fixed; z-index: 1250; inset: 0; padding: 24px; place-items: center; background: var(--app-backdrop); animation: modal-backdrop-enter var(--motion-panel) var(--motion-ease) both; }
 .directory-sync-dialog { display: flex; width: min(1080px, 100%); height: min(760px, calc(100vh - 48px)); min-height: 300px; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-dialog); background: var(--app-surface); color: var(--app-text-primary); box-shadow: var(--app-dialog-shadow); animation: dialog-enter var(--motion-panel) var(--motion-ease) both; }
+.directory-sync-dialog.is-empty { height: auto; min-height: 0; max-height: calc(100dvh - 48px); overflow-y: auto; }
 .directory-sync-dialog:focus, .command-snippet-popover:focus, .command-history-popover:focus { outline: none; }
 .directory-sync-header { display: flex; min-height: 54px; align-items: center; justify-content: space-between; padding: 7px 13px; border-bottom: 1px solid var(--line); }
 .directory-sync-header > div { display: flex; align-items: center; gap: 9px; }
