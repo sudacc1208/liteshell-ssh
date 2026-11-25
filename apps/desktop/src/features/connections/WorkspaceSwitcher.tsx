@@ -1,5 +1,5 @@
 import { Search, Server, SquareTerminal, X } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useLocaleText } from "../../lib/localization";
 
 type SwitcherTargetDetails = {
@@ -16,6 +16,12 @@ export type SwitcherTarget = SwitcherTargetDetails & (
 
 const statusText = { connecting: "连接中", connected: "已连接", disconnected: "已断开" };
 
+function isOnBackdrop(event: MouseEvent<HTMLDialogElement>) {
+  if (event.target !== event.currentTarget) return false;
+  const { left, top, right, bottom } = event.currentTarget.getBoundingClientRect();
+  return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+}
+
 export function WorkspaceSwitcher({ targets, loading, error, onActivate, onNewConnection, onClose }: {
   targets: SwitcherTarget[];
   loading: boolean;
@@ -29,6 +35,7 @@ export function WorkspaceSwitcher({ targets, loading, error, onActivate, onNewCo
   const resultsId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const pointerStartedOnBackdrop = useRef(false);
   const [query, setQuery] = useState("");
   const [activeTarget, setActiveTarget] = useState<SwitcherTarget | null>(null);
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -109,7 +116,15 @@ export function WorkspaceSwitcher({ targets, loading, error, onActivate, onNewCo
     className="connection-dialog workspace-switcher"
     aria-labelledby={titleId}
     onCancel={(event) => { event.preventDefault(); close(); }}
-    onClick={(event) => { if (event.target === event.currentTarget) close(); }}
+    onPointerDown={(event) => {
+      pointerStartedOnBackdrop.current = event.isPrimary && event.button === 0 && isOnBackdrop(event);
+    }}
+    onPointerCancel={() => { pointerStartedOnBackdrop.current = false; }}
+    onClick={(event) => {
+      const startedOnBackdrop = pointerStartedOnBackdrop.current;
+      pointerStartedOnBackdrop.current = false;
+      if (startedOnBackdrop && isOnBackdrop(event)) close();
+    }}
   >
     <div className="workspace-switcher-body">
       <header className="workspace-switcher-header">

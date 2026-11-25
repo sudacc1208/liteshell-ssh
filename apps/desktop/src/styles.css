@@ -1231,8 +1231,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .workspace-switcher-row[aria-selected="true"] { border-color: var(--blue-border); background: var(--blue-soft); }
 .workspace-switcher-row-icon { display: grid; width: 32px; height: 32px; place-items: center; color: var(--blue-strong); }
 .workspace-switcher-row-copy { display: grid; min-width: 0; gap: 2px; }
-.workspace-switcher-row-copy > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.workspace-switcher-row-copy strong { font-size: 14px; font-weight: 620; }
+.workspace-switcher-row-copy strong { min-width: 0; overflow-wrap: anywhere; font-size: 14px; font-weight: 620; }
+.workspace-switcher-row-copy small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-switcher-row-copy small, .workspace-switcher-state { color: var(--app-text-secondary); font-size: 13px; }
 .workspace-switcher-state { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .workspace-switcher-state::before { width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); content: ""; }
