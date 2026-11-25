@@ -2542,7 +2542,12 @@ function App() {
           </section>
 
           <div className="pane-splitter" style={{ display: workspaceToolsVisible ? undefined : "none" }} role="separator" aria-label={t("调整文件区高度")} aria-orientation="horizontal" aria-valuemin={24} aria-valuemax={55} aria-valuenow={fileShare} tabIndex={0}
-              onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); }}
+              onPointerDown={(event) => {
+                if (event.button !== 0) return;
+                // 拖动时保留当前焦点，键盘仍可通过 Tab 聚焦分隔条
+                event.preventDefault();
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
               onPointerMove={(event) => {
                 if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
                 const rect = workbenchRef.current?.getBoundingClientRect();
