@@ -1,4 +1,5 @@
 import { CircleCheck, CircleX, Copy, Download, LoaderCircle, RotateCcw, Upload, X } from "lucide-react";
+import { useRef, type MouseEvent } from "react";
 import { canCancelFileTransfer, canRetryFileTransfer, fileTransferProgress, isFinishedFileTransfer, type FileTransferQueueItem, type FileTransferStatus } from "./transferTypes";
 import { useLocaleText } from "../../lib/localization";
 
@@ -18,15 +19,35 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
   onClearFinished: () => void;
 }) {
   const t = useLocaleText();
+  const queueRef = useRef<HTMLDivElement>(null);
   const hasFinishedItems = items.some((item) => isFinishedFileTransfer(item.status));
   const cancellableItems = items.filter((item) => canCancelFileTransfer(item.status));
+  const preserveActionFocus = (event: MouseEvent<HTMLButtonElement>) => {
+    if (document.activeElement !== event.currentTarget) return;
+    const row = event.currentTarget.closest<HTMLElement>(".transfer-queue-item");
+    (row ?? queueRef.current)?.focus({ preventScroll: true });
+  };
+
   if (items.length === 0) {
-    return <div className="transfer-queue-empty" role="status"><Upload size={25} aria-hidden="true" /><strong>{t("暂无文件传输")}</strong><span>{t("在本地或远程文件列表中选择文件后开始传输")}</span></div>;
+    return <div ref={queueRef} className="transfer-queue-empty" role="status" tabIndex={-1}><Upload size={25} aria-hidden="true" /><strong>{t("暂无文件传输")}</strong><span>{t("在本地或远程文件列表中选择文件后开始传输")}</span></div>;
   }
 
   return (
-    <div className="transfer-queue-pane">
-      <div className="transfer-queue-heading"><strong>{t("文件传输")}</strong><div className="transfer-queue-heading-actions"><span>{items.length} {t("项")}</span>{cancellableItems.length > 0 && <button type="button" className="danger-button transfer-clear-button transfer-cancel-all-button" onClick={() => cancellableItems.forEach((item) => onCancel(item.id))}>{t("取消未完成")}</button>}{hasFinishedItems && <button type="button" className="secondary-button transfer-clear-button" onClick={onClearFinished}>{t("清除已结束")}</button>}</div></div>
+    <div ref={queueRef} className="transfer-queue-pane" role="region" aria-label={t("文件传输")} tabIndex={-1}>
+      <div className="transfer-queue-heading">
+        <strong>{t("文件传输")}</strong>
+        <div className="transfer-queue-heading-actions">
+          <span>{items.length} {t("项")}</span>
+          {cancellableItems.length > 0 && <button type="button" className="danger-button transfer-clear-button transfer-cancel-all-button" onClick={(event) => {
+            preserveActionFocus(event);
+            cancellableItems.forEach((item) => onCancel(item.id));
+          }}>{t("取消未完成")}</button>}
+          {hasFinishedItems && <button type="button" className="secondary-button transfer-clear-button" onClick={(event) => {
+            preserveActionFocus(event);
+            onClearFinished();
+          }}>{t("清除已结束")}</button>}
+        </div>
+      </div>
       <div className="transfer-queue-list">
         {items.slice().reverse().map((item) => {
           const progress = fileTransferProgress(item);
@@ -40,8 +61,9 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
             ? Math.max(0, Math.ceil((item.totalBytes - item.transferredBytes) / transferSpeed))
             : null;
           const statusLabel = transferStatusLabels[item.status];
+          const displayedTransferredBytes = item.status === "completed" ? item.totalBytes ?? item.transferredBytes : item.transferredBytes;
           return (
-            <article className="transfer-queue-item" key={item.id}>
+            <article className="transfer-queue-item" key={item.id} tabIndex={-1} aria-label={item.fileName}>
               <div className="transfer-queue-item-heading">
                 {item.direction === "upload" ? <Upload className="transfer-direction-icon upload" size={17} /> : item.direction === "download" ? <Download className="transfer-direction-icon download" size={17} /> : <Copy className="transfer-direction-icon remote-copy" size={17} />}
                 <div className="transfer-queue-copy"><strong>{item.fileName}</strong><span>{item.hostName} · {item.direction === "upload" ? t("上传到服务器") : item.direction === "download" ? t("下载到本机") : t("远程复制")}</span></div>
@@ -51,8 +73,14 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
                       : item.status === "failed" || item.status === "cancelled" ? <CircleX size={15} /> : null}
                   {t(statusLabel)}
                 </span>
-                {canCancelFileTransfer(item.status) && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("取消")} ${item.fileName}`} data-tooltip={`${t("取消")} ${item.fileName}`} onClick={() => onCancel(item.id)}><X size={16} /></button>}
-                {canRetryFileTransfer(item.status, item.retryable !== false) && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("重试")} ${item.fileName}`} data-tooltip={t("重试")} onClick={() => onRetry(item.id)}><RotateCcw size={16} /></button>}
+                {canCancelFileTransfer(item.status) && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("取消")} ${item.fileName}`} data-tooltip={`${t("取消")} ${item.fileName}`} onClick={(event) => {
+                  preserveActionFocus(event);
+                  onCancel(item.id);
+                }}><X size={16} /></button>}
+                {canRetryFileTransfer(item.status, item.retryable !== false) && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("重试")} ${item.fileName}`} data-tooltip={t("重试")} onClick={(event) => {
+                  preserveActionFocus(event);
+                  onRetry(item.id);
+                }}><RotateCcw size={16} /></button>}
               </div>
               {(hasDeterminateProgress || hasIndeterminateProgress) && <div
                 className={`transfer-queue-progress ${item.status}${hasIndeterminateProgress ? " indeterminate" : ""}`}
@@ -63,7 +91,7 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
                 aria-valuenow={hasDeterminateProgress ? progress : undefined}
               ><span style={hasDeterminateProgress ? { width: `${progress}%` } : undefined} /></div>}
               <div className="transfer-queue-meta">
-                <span>{formatSize(item.transferredBytes)}{item.totalBytes === null ? "" : ` / ${formatSize(item.totalBytes)}`}</span>
+                <span>{formatSize(displayedTransferredBytes)}{item.totalBytes === null ? "" : ` / ${formatSize(item.totalBytes)}`}</span>
                 {transferSpeed !== null && <span className="transfer-queue-rate">{t("速度")} {formatSize(transferSpeed)}/s{remainingSeconds === null ? "" : ` · ${t("剩余")} ${formatDuration(remainingSeconds)}`}</span>}
                 {item.error && <span className="transfer-queue-error" role="alert">{t(item.error)}</span>}
               </div>
