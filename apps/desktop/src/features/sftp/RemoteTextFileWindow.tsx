@@ -182,6 +182,24 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
     }
   };
 
+  const cancelTextEditing = async () => {
+    if (!textEditor?.isEditing || textEditor.isSaving) return;
+    if (textEditor.content !== textEditor.originalContents) {
+      try {
+        const approved = await confirm({ title: t("放弃修改"), message: t("有未保存修改"), kind: "warning" });
+        if (!approved) return;
+      } catch (reason) {
+        setTextEditor((current) => current === textEditor
+          ? { ...current, error: `无法打开确认框：${String(reason)}` }
+          : current);
+        return;
+      }
+    }
+    setTextEditor((current) => current === textEditor
+      ? { ...current, content: current.originalContents, isEditing: false, error: "" }
+      : current);
+  };
+
   const saveTextFile = async () => {
     if (!request || !textEditor?.isEditing || textEditor.isSaving) return;
     if (new TextEncoder().encode(textEditor.content).length > maxEditableRemoteTextFileBytes) {
@@ -271,7 +289,7 @@ export function RemoteTextFileWindow({ request }: { request: RemoteTextFilePrevi
                     {!textEditor.loadFailed && (textEditor.isEditing || textEditor.canEdit) && <div className="remote-text-editor-toolbar-actions">
                       {textEditor.isEditing
                         ? <>
-                            <button type="button" className="secondary-button" disabled={textEditor.isSaving} onClick={() => setTextEditor((current) => current ? { ...current, content: current.originalContents, isEditing: false, error: "" } : current)}>{t("取消编辑")}</button>
+                            <button type="button" className="secondary-button" disabled={textEditor.isSaving} onClick={() => void cancelTextEditing()}>{t("取消编辑")}</button>
                             <button type="button" className="primary-button remote-text-editor-save" aria-keyshortcuts="Control+S Meta+S" disabled={textEditor.isSaving || textEditor.content === textEditor.originalContents} onClick={() => void saveTextFile()}><Save size={15} />{textEditor.isSaving ? t("保存中…") : t("保存")}</button>
                           </>
                         : <button type="button" className="primary-button" onClick={() => setTextEditor((current) => current ? { ...current, isEditing: true } : current)}><Pencil size={15} />{t("编辑")}</button>}
