@@ -509,6 +509,14 @@ pub mod domain {
         pub network_transmit_bytes_per_second: Option<u64>,
     }
 
+    /// 监控历史查询结果及用于识别缺测的聚合间隔
+    #[derive(Debug, Clone, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct MonitorHistory {
+        pub bucket_duration_ms: i64,
+        pub points: Vec<MonitorHistoryPoint>,
+    }
+
     /// 新建服务器连接时使用的默认值
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -1010,10 +1018,10 @@ use domain::{
     ConnectionPreferences, ConnectionTestResult, FileTransferDirection, McpAccessSettings,
     McpApprovalRequest, McpAuditEvent, McpCommandExecution, McpCreateDirectoryResult,
     McpDeletePathResult, McpHostDetails, McpHostPermission, McpReadFileResult, McpWriteFileResult,
-    MonitorHistoryPoint, MonitorPreferences, RemoteDirectoryEntry, RemoteDirectoryResult,
-    RemoteEntryKind, RemoteFileOperationKind, RemoteFileOperationResult, ServerDiskMetrics,
-    ServerMetrics, ServerMetricsResult, ServerSystemInfoResult, TerminalPreferences,
-    WorkspaceLayoutPreferences,
+    MonitorHistory, MonitorHistoryPoint, MonitorPreferences, RemoteDirectoryEntry,
+    RemoteDirectoryResult, RemoteEntryKind, RemoteFileOperationKind, RemoteFileOperationResult,
+    ServerDiskMetrics, ServerMetrics, ServerMetricsResult, ServerSystemInfoResult,
+    TerminalPreferences, WorkspaceLayoutPreferences,
 };
 pub use domain::{
     FileTransferResult, PortForwardInfo, PortForwardMode, PortForwardStartResult,
@@ -2487,7 +2495,7 @@ impl AppCore {
         &self,
         host_id: &str,
         range_hours: u16,
-    ) -> Result<Vec<MonitorHistoryPoint>> {
+    ) -> Result<MonitorHistory> {
         if ![1, 24, 168, 720].contains(&range_hours) {
             bail!("监控趋势时间范围无效");
         }
@@ -2510,10 +2518,13 @@ impl AppCore {
             .store
             .list_monitor_history(host_id, range_start_unix_ms, now_unix_ms, step_ms, 600)
             .await?;
-        samples
-            .into_iter()
-            .map(monitor_history_point_from_stored)
-            .collect()
+        Ok(MonitorHistory {
+            bucket_duration_ms: step_ms,
+            points: samples
+                .into_iter()
+                .map(monitor_history_point_from_stored)
+                .collect::<Result<Vec<_>>>()?,
+        })
     }
 
     fn server_metrics_from_snapshot(
@@ -7438,6 +7449,8 @@ mod tests {
             .get_monitor_history(host_id, 1)
             .await
             .expect("read the persisted monitor sample");
+        assert_eq!(history.bucket_duration_ms, 60_000);
+        let history = history.points;
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].sampled_at_unix_ms, sampled_at_unix_ms);
         assert_eq!(history[0].memory_usage_percent, Some(75.0));
@@ -7508,6 +7521,8 @@ mod tests {
             .await
             .expect("restore the original retention setting");
         let history = core.get_monitor_history(host_id, 720).await.unwrap();
+        assert_eq!(history.bucket_duration_ms, 72 * 60_000);
+        let history = history.points;
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].sampled_at_unix_ms, old_timestamp);
         assert_eq!(history[0].memory_usage_percent, Some(25.0));
@@ -7517,7 +7532,7 @@ mod tests {
         core.save_monitor_preferences(MonitorPreferences::default())
             .await
             .expect("save an explicit shorter retention setting");
-        let history = core.get_monitor_history(host_id, 720).await.unwrap();
+        let history = core.get_monitor_history(host_id, 720).await.unwrap().points;
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].sampled_at_unix_ms, recent_timestamp);
     }
@@ -7552,6 +7567,7 @@ mod tests {
             core.get_monitor_history(host_id, 1)
                 .await
                 .expect("read monitor history after deletion")
+                .points
                 .is_empty()
         );
     }

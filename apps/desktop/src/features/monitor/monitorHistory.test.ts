@@ -45,6 +45,22 @@ test("有效点之间有缺测时不产生趋势线", () => {
   assert.equal(monitorSeriesPath(points, "cpuUsagePercent", 100, 0, 60_000), "");
 });
 
+test("历史趋势跨过空时间桶时断开线段", () => {
+  const points = [point(10_000, 10), point(70_000, 20), point(290_000, 60), point(320_000, 80)];
+  assert.equal(
+    monitorSeriesPath(points, "cpuUsagePercent", 100, 0, 360_000, 60_000),
+    "M8.6,47.2 L47.9,42.4 M192.1,23.2 L211.8,13.6",
+  );
+});
+
+test("长时间范围按聚合间隔判断缺测，连续时间桶内的样本保持连线", () => {
+  const points = [point(1_000, 0), point(359_000, 50), point(720_000, 100)];
+  assert.equal(
+    monitorSeriesPath(points, "cpuUsagePercent", 100, 0, 720_000, 180_000),
+    "M2.3,52.0 L119.7,28.0",
+  );
+});
+
 test("只绘制连续有效的线段，保留零值和缺测间隔", () => {
   const points = [
     point(0, 0),

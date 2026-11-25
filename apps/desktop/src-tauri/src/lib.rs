@@ -13,9 +13,9 @@ use termarc_core::{
     domain::{
         ApplicationPreferences, Connection, ConnectionDraft, ConnectionGroup,
         ConnectionPreferences, ConnectionTestResult, McpAccessSettings, McpApprovalRequest,
-        McpAuditEvent, MonitorHistoryPoint, MonitorPreferences, PortForwardInfo,
-        RemoteDirectoryResult, RemoteFileOperationResult, RemoteTextFilePreviewPage,
-        ServerMetricsResult, TerminalPreferences, WorkspaceLayoutPreferences,
+        McpAuditEvent, MonitorHistory, MonitorPreferences, PortForwardInfo, RemoteDirectoryResult,
+        RemoteFileOperationResult, RemoteTextFilePreviewPage, ServerMetricsResult,
+        TerminalPreferences, WorkspaceLayoutPreferences,
     },
 };
 use termarc_ssh::TerminalOutputEvent;
@@ -445,7 +445,7 @@ async fn get_monitor_history(
     core: State<'_, AppCore>,
     id: String,
     range_hours: u16,
-) -> Result<Vec<MonitorHistoryPoint>, String> {
+) -> Result<MonitorHistory, String> {
     core.get_monitor_history(&id, range_hours)
         .await
         .map_err(|error| error.to_string())

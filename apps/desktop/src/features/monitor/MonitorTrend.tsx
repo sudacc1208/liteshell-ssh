@@ -14,9 +14,14 @@ type MonitorTrendProps = {
   t: (text: string) => string;
 };
 
+type MonitorHistory = {
+  bucketDurationMs: number;
+  points: MonitorHistoryPoint[];
+};
+
 type MonitorHistoryQueryResult =
-  | { key: string; points: MonitorHistoryPoint[]; error?: never }
-  | { key: string; points?: never; error: string };
+  | { key: string; data: MonitorHistory; error?: never }
+  | { key: string; data?: never; error: string };
 
 const monitorTrendRanges = [
   { hours: 1, label: "1 小时", startLabel: "1 小时前" },
@@ -82,9 +87,9 @@ export function MonitorTrend({ hostId, retentionDays, currentSample, t }: Monito
   useEffect(() => {
     if (!isTauri()) return;
     let cancelled = false;
-    void invoke<MonitorHistoryPoint[]>("get_monitor_history", { id: hostId, rangeHours: selectedRangeHours })
-      .then((points) => {
-        if (!cancelled) setHistoryResult({ key: historyKey, points });
+    void invoke<MonitorHistory>("get_monitor_history", { id: hostId, rangeHours: selectedRangeHours })
+      .then((data) => {
+        if (!cancelled) setHistoryResult({ key: historyKey, data });
       })
       .catch((reason: unknown) => {
         if (!cancelled) setHistoryResult({ key: historyKey, error: `读取监控历史失败：${String(reason)}` });
@@ -95,17 +100,18 @@ export function MonitorTrend({ hostId, retentionDays, currentSample, t }: Monito
   const history = historyResult?.key === historyKey ? historyResult : null;
   const historyPending = isTauri() && history === null;
   const historyError = history?.error ?? "";
+  const bucketDurationMs = history?.data?.bucketDurationMs;
   const { points, rangeStart, rangeEnd } = useMemo(() => getMonitorHistoryWindow(
-    history?.points ?? [],
+    history?.data?.points ?? [],
     { ...currentSample.metrics, sampledAtUnixMs: currentSample.updatedAt },
     selectedRangeHours * 3_600_000,
   ), [history, currentSample, selectedRangeHours]);
 
   const networkScale = getNetworkScale(points);
-  const cpuPath = monitorSeriesPath(points, "cpuUsagePercent", 100, rangeStart, rangeEnd);
-  const memoryPath = monitorSeriesPath(points, "memoryUsagePercent", 100, rangeStart, rangeEnd);
-  const receivePath = monitorSeriesPath(points, "networkReceiveBytesPerSecond", networkScale, rangeStart, rangeEnd);
-  const sendPath = monitorSeriesPath(points, "networkTransmitBytesPerSecond", networkScale, rangeStart, rangeEnd);
+  const cpuPath = monitorSeriesPath(points, "cpuUsagePercent", 100, rangeStart, rangeEnd, bucketDurationMs);
+  const memoryPath = monitorSeriesPath(points, "memoryUsagePercent", 100, rangeStart, rangeEnd, bucketDurationMs);
+  const receivePath = monitorSeriesPath(points, "networkReceiveBytesPerSecond", networkScale, rangeStart, rangeEnd, bucketDurationMs);
+  const sendPath = monitorSeriesPath(points, "networkTransmitBytesPerSecond", networkScale, rangeStart, rangeEnd, bucketDurationMs);
   const hasResourceTrend = Boolean(cpuPath || memoryPath);
   const hasNetworkTrend = Boolean(receivePath || sendPath);
   const emptyTrendLabel = t(historyError ? "历史趋势暂不可用" : historyPending ? "正在读取…" : "趋势数据积累中");

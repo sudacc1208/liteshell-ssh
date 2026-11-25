@@ -38,15 +38,23 @@ export function monitorSeriesPath(
   maximum: number,
   rangeStart: number,
   rangeEnd: number,
+  bucketDurationMs?: number,
 ): string {
   const timeRange = Math.max(1, rangeEnd - rangeStart);
   const width = chartWidth - chartPadding.left - chartPadding.right;
   const height = chartHeight - chartPadding.top - chartPadding.bottom;
   const commands: string[] = [];
+  let previousBucket: number | null = null;
   let previousCoordinate: string | null = null;
   let connected = false;
   for (const point of points) {
     const metric = point[metricName];
+    const bucket = bucketDurationMs ? Math.floor(point.sampledAtUnixMs / bucketDurationMs) : 0;
+    if (previousBucket !== null && bucket > previousBucket + 1) {
+      previousCoordinate = null;
+      connected = false;
+    }
+    previousBucket = bucket;
     if (metric === null || !Number.isFinite(metric)) {
       previousCoordinate = null;
       connected = false;
