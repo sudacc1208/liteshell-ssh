@@ -808,6 +808,27 @@ function App() {
     fileTransferQueueRunningRef.current = true;
     void (async () => {
       const remoteDirectoriesChanged = new Set<string>();
+      let directoryRefreshTimer: number | undefined;
+      const refreshChangedDirectories = () => {
+        window.clearTimeout(directoryRefreshTimer);
+        directoryRefreshTimer = undefined;
+        if (remoteDirectoriesChanged.size === 0) return;
+        const sessionKeys = terminalSessionsRef.current
+          .map((session) => session.clientKey)
+          .filter((sessionKey) => remoteDirectoriesChanged.has(sessionKey));
+        remoteDirectoriesChanged.clear();
+        if (sessionKeys.length === 0) return;
+        setSftpReloadCountsBySession((counts) => {
+          const next = { ...counts };
+          for (const sessionKey of sessionKeys) next[sessionKey] = (next[sessionKey] ?? 0) + 1;
+          return next;
+        });
+        setSelectedRemotePathsBySession((current) => {
+          const next = { ...current };
+          for (const sessionKey of sessionKeys) delete next[sessionKey];
+          return next;
+        });
+      };
       let completedTransferCount = 0;
       const failedTransferNames: string[] = [];
       while (fileTransferQueueRef.current.length > 0 && !fileTransferQueuePausedRef.current) {
@@ -864,7 +885,12 @@ function App() {
               completedTransferCount += 1;
               recordFileTransferResult(task, "success");
               updateFileTransfer(task.id, { status: "completed", error: "" });
-              if (task.direction !== "download" && task.sessionKey) remoteDirectoriesChanged.add(task.sessionKey);
+              if (task.direction !== "download" && task.sessionKey) {
+                remoteDirectoriesChanged.add(task.sessionKey);
+                // 合并接连完成的文件，后续长任务运行时也能看到已写入的文件
+                window.clearTimeout(directoryRefreshTimer);
+                directoryRefreshTimer = window.setTimeout(refreshChangedDirectories, 250);
+              }
               break;
             case "cancelled":
               recordFileTransferResult(task, "cancelled");
@@ -922,18 +948,7 @@ function App() {
           if (!waitingForHostKey) retryingFileTransfersRef.current.delete(task.id);
         }
       }
-      if (remoteDirectoriesChanged.size > 0) {
-        setSftpReloadCountsBySession((counts) => {
-          const next = { ...counts };
-          for (const sessionKey of remoteDirectoriesChanged) next[sessionKey] = (next[sessionKey] ?? 0) + 1;
-          return next;
-        });
-        setSelectedRemotePathsBySession((current) => {
-          const next = { ...current };
-          for (const sessionKey of remoteDirectoriesChanged) delete next[sessionKey];
-          return next;
-        });
-      }
+      refreshChangedDirectories();
       if (failedTransferNames.length > 0) {
         const failedCount = failedTransferNames.length;
         const message = completedTransferCount > 0
