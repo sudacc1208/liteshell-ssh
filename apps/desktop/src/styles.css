@@ -389,12 +389,14 @@ button { -webkit-tap-highlight-color: transparent; }
 .monitor-network-row.send strong { color: var(--blue-strong); }
 .monitor-updated { position: sticky; z-index: 2; bottom: -12px; display: grid; gap: 3px; padding: 8px 0 10px; border-top: 1px solid var(--line); background: var(--app-surface); color: var(--app-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .monitor-updated > div { display: flex; align-items: center; gap: 6px; }
-.monitor-updated > div > span:last-child { margin-left: auto; }
+.monitor-updated .monitor-refresh-interval { margin-left: auto; }
 .monitor-updated .state-dot { width: 5px; height: 5px; flex-basis: 5px; }
 .monitor-updated .state-dot.warning { background: var(--amber); }
 .monitor-history { padding: 11px 0 7px; border-top: 1px solid var(--line); }
 .monitor-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--app-text-primary); font-size: 14px; }
 .monitor-history-heading > strong { font-weight: 600; }
+.monitor-history-heading .monitor-history-refresh { width: 28px; height: 28px; min-height: 28px; flex: 0 0 28px; }
+.monitor-history-refresh[aria-disabled="true"] { cursor: wait; opacity: .65; }
 .monitor-history-ranges { display: flex; align-items: center; gap: 3px; }
 .monitor-history-ranges button { min-height: 28px; padding: 3px 7px; border: 1px solid transparent; border-radius: 3px; background: transparent; color: var(--app-text-muted); font-size: 12px; white-space: nowrap; transition: background-color 140ms var(--motion-ease), border-color 140ms var(--motion-ease), color 140ms var(--motion-ease); }
 .monitor-history-ranges button:hover { border-color: var(--line); background: var(--app-surface-hover); }

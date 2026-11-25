@@ -509,11 +509,12 @@ pub mod domain {
         pub network_transmit_bytes_per_second: Option<u64>,
     }
 
-    /// 监控历史查询结果及用于识别缺测的聚合间隔
+    /// 监控历史查询结果、聚合间隔和本次查询的时段终点
     #[derive(Debug, Clone, PartialEq, Serialize)]
     #[serde(rename_all = "camelCase")]
     pub struct MonitorHistory {
         pub bucket_duration_ms: i64,
+        pub range_end_unix_ms: i64,
         pub points: Vec<MonitorHistoryPoint>,
     }
 
@@ -2520,6 +2521,7 @@ impl AppCore {
             .await?;
         Ok(MonitorHistory {
             bucket_duration_ms: step_ms,
+            range_end_unix_ms: now_unix_ms,
             points: samples
                 .into_iter()
                 .map(monitor_history_point_from_stored)
@@ -7450,6 +7452,7 @@ mod tests {
             .await
             .expect("read the persisted monitor sample");
         assert_eq!(history.bucket_duration_ms, 60_000);
+        assert!(history.range_end_unix_ms >= sampled_at_unix_ms);
         let history = history.points;
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].sampled_at_unix_ms, sampled_at_unix_ms);

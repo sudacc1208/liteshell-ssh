@@ -3068,7 +3068,7 @@ function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample,
   }, [cacheKey, host.id, host.hostname, host.port, host.username, host.connectTimeoutSecs, host.authKind, onHostKeyRequired, onMetricsCollected, onSampleInvalidated, refreshIntervalMs, refreshCount, reloadKey, samplingEnabled]);
 
   const metrics = samplingEnabled ? cachedSample?.metrics ?? null : null;
-  const updatedAt = samplingEnabled && cachedSample ? new Date(cachedSample.updatedAt) : null;
+  const updatedAt = cachedSample ? new Date(cachedSample.updatedAt) : null;
   const isLoading = samplingEnabled && loading;
   const alerts = metrics ? getMonitorAlerts(metrics, preferences, t) : [];
   const selectedInterface = metrics?.networkInterfaces.find((value) => value.name === networkInterface);
@@ -3148,11 +3148,17 @@ function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample,
               <summary>{t("磁盘空间")}</summary>
               {metrics.disks.length > 0 ? metrics.disks.map((disk) => <MonitorMeter key={disk.mountPoint} label={disk.mountPoint} percent={disk.usagePercent} threshold={preferences.diskAlertPercent} tone="disk" detail={`${formatMetricBytes(disk.usedBytes)} / ${formatMetricBytes(disk.totalBytes)}`} />) : <p className="monitor-empty">{t("磁盘信息不可用")}</p>}
             </details>
-            <details className="monitor-block monitor-history-disclosure" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}><summary>{t("历史趋势")}</summary>{historyOpen && <MonitorTrend hostId={host.id} retentionDays={preferences.historyRetentionDays} currentSample={cachedSample} t={t} />}</details>
           </>}
           {sessionStatus === "connected" && !metrics && !isLoading && !error && <div className="monitor-loading">{t("等待服务器指标")}</div>}
+          <details className="monitor-block monitor-history-disclosure" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}>
+            <summary>{t("历史趋势")}</summary>
+            {historyOpen && <MonitorTrend hostId={host.id} retentionDays={preferences.historyRetentionDays} currentSample={cachedSample} t={t} />}
+          </details>
         </div>}
-    <div className="monitor-updated" role="status"><div><span className={`state-dot ${monitorStatus.state}`} /><span>{monitorStatus.label}</span><span>{t("每 {seconds} 秒刷新").replace("{seconds}", String(preferences.refreshIntervalSecs))}</span></div><span>{updatedAt ? `${t("更新于")} ${updatedAt.toLocaleTimeString(locale === "en_us" ? "en-US" : "zh-CN")}` : t("等待首次采样")}</span></div>
+    <div className="monitor-updated" role="status">
+      <div><span className={`state-dot ${monitorStatus.state}`} /><span>{monitorStatus.label}</span>{samplingEnabled && <span className="monitor-refresh-interval">{t("每 {seconds} 秒刷新").replace("{seconds}", String(preferences.refreshIntervalSecs))}</span>}</div>
+      {(updatedAt || samplingEnabled) && <span>{updatedAt ? `${t("更新于")} ${updatedAt.toLocaleTimeString(locale === "en_us" ? "en-US" : "zh-CN")}` : t("等待首次采样")}</span>}
+    </div>
   </aside>;
 }
 

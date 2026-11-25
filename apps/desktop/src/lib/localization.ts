@@ -278,6 +278,8 @@ const englishText: Record<string, string> = {
   "网络趋势": "Network trends",
   "趋势数据积累中": "Collecting data for trends",
   "历史趋势暂不可用": "Trend history is unavailable",
+  "刷新监控历史": "Refresh monitoring history",
+  "当前显示上次读取的历史数据": "Showing the last loaded history.",
   "等待服务器指标": "Waiting for server metrics",
   "连接后开始采集监控指标": "Monitoring starts after the connection is established.",
   "终端已断开，监控采集已暂停": "The terminal is disconnected. Monitoring is paused.",

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { RotateCcw } from "lucide-react";
 import { chartHeight, chartWidth, getMonitorHistoryWindow, monitorSeriesPath, type MonitorHistoryPoint } from "./monitorHistory";
 
 type MonitorTrendSample = {
@@ -10,18 +11,22 @@ type MonitorTrendSample = {
 type MonitorTrendProps = {
   hostId: string;
   retentionDays: number;
-  currentSample: MonitorTrendSample;
+  currentSample: MonitorTrendSample | null;
   t: (text: string) => string;
 };
 
 type MonitorHistory = {
   bucketDurationMs: number;
+  rangeEndUnixMs: number;
   points: MonitorHistoryPoint[];
 };
 
-type MonitorHistoryQueryResult =
-  | { key: string; data: MonitorHistory; error?: never }
-  | { key: string; data?: never; error: string };
+type MonitorHistoryQueryResult = {
+  key: string;
+  requestKey: string;
+  data?: MonitorHistory;
+  error?: string;
+};
 
 const monitorTrendRanges = [
   { hours: 1, label: "1 小时", startLabel: "1 小时前" },
@@ -79,33 +84,44 @@ export function MonitorTrend({ hostId, retentionDays, currentSample, t }: Monito
   const availableRanges = monitorTrendRanges.filter(({ hours }) => hours <= retentionDays * 24);
   const [rangeHours, setRangeHours] = useState<number>(1);
   const [historyResult, setHistoryResult] = useState<MonitorHistoryQueryResult | null>(null);
+  const [refreshCount, setRefreshCount] = useState(0);
   const selectedRangeHours = availableRanges.some((range) => range.hours === rangeHours) ? rangeHours : 1;
   const selectedRangeStartLabel = availableRanges.find((range) => range.hours === selectedRangeHours)?.startLabel ?? "1 小时前";
   const historyKey = JSON.stringify([hostId, selectedRangeHours]);
-  const refreshMinute = Math.floor(currentSample.updatedAt / 60_000);
+  const refreshMinute = currentSample ? Math.floor(currentSample.updatedAt / 60_000) : -1;
+  const requestKey = `${refreshMinute}:${refreshCount}`;
 
   useEffect(() => {
     if (!isTauri()) return;
     let cancelled = false;
     void invoke<MonitorHistory>("get_monitor_history", { id: hostId, rangeHours: selectedRangeHours })
       .then((data) => {
-        if (!cancelled) setHistoryResult({ key: historyKey, data });
+        if (!cancelled) setHistoryResult({ key: historyKey, requestKey, data });
       })
       .catch((reason: unknown) => {
-        if (!cancelled) setHistoryResult({ key: historyKey, error: `读取监控历史失败：${String(reason)}` });
+        if (!cancelled) {
+          setHistoryResult((previous) => ({
+            key: historyKey,
+            requestKey,
+            data: previous?.key === historyKey ? previous.data : undefined,
+            error: `读取监控历史失败：${String(reason)}`,
+          }));
+        }
       });
     return () => { cancelled = true; };
-  }, [hostId, selectedRangeHours, historyKey, refreshMinute]);
+  }, [hostId, selectedRangeHours, historyKey, requestKey]);
 
   const history = historyResult?.key === historyKey ? historyResult : null;
-  const historyPending = isTauri() && history === null;
+  const historyPending = isTauri() && history?.requestKey !== requestKey;
   const historyError = history?.error ?? "";
-  const bucketDurationMs = history?.data?.bucketDurationMs;
+  const historyData = history?.data;
+  const bucketDurationMs = historyData?.bucketDurationMs;
   const { points, rangeStart, rangeEnd } = useMemo(() => getMonitorHistoryWindow(
-    history?.data?.points ?? [],
-    { ...currentSample.metrics, sampledAtUnixMs: currentSample.updatedAt },
+    historyData?.points ?? [],
+    currentSample ? { ...currentSample.metrics, sampledAtUnixMs: currentSample.updatedAt } : null,
     selectedRangeHours * 3_600_000,
-  ), [history, currentSample, selectedRangeHours]);
+    historyData?.rangeEndUnixMs,
+  ), [historyData, currentSample, selectedRangeHours]);
 
   const networkScale = getNetworkScale(points);
   const cpuPath = monitorSeriesPath(points, "cpuUsagePercent", 100, rangeStart, rangeEnd, bucketDurationMs);
@@ -128,6 +144,10 @@ export function MonitorTrend({ hostId, retentionDays, currentSample, t }: Monito
           onClick={() => setRangeHours(range.hours)}
         >{t(range.label)}</button>)}
       </div>
+      <button type="button" className="icon-button monitor-history-refresh" aria-label={t("刷新监控历史")} data-tooltip={t("刷新监控历史")}
+        aria-disabled={historyPending || undefined} onClick={() => { if (!historyPending) setRefreshCount((count) => count + 1); }}>
+        <RotateCcw size={14} aria-hidden="true" />
+      </button>
     </div>
     <div className="monitor-history-legend">
       <span className="cpu"><i />CPU</span>
@@ -159,7 +179,7 @@ export function MonitorTrend({ hostId, retentionDays, currentSample, t }: Monito
       <span>{t(selectedRangeStartLabel)}</span>
       <span>{t("现在")}</span>
     </div>
-    {historyError && <div className="monitor-history-error" role="alert">{t(historyError)}</div>}
+    {historyError && <div className="monitor-history-error" role="alert">{t(historyError)}{historyData && <div>{t("当前显示上次读取的历史数据")}</div>}</div>}
   </section>;
 }
 

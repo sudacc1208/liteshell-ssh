@@ -40,6 +40,16 @@ test("较新的持久化采样决定同一分钟的显示和时间范围", () =>
   assert.deepEqual(result, { points: [first, middle, newer], rangeStart: start, rangeEnd: newer.sampledAtUnixMs });
 });
 
+test("离线历史以查询时刻作为横轴终点并排除过期样本", () => {
+  const queryEnd = Date.UTC(2026, 10, 25, 12, 0);
+  const rangeStart = queryEnd - oneHourMs;
+  const inside = point(queryEnd - 600_000, 20);
+  const outside = point(rangeStart - 60_000, 10);
+  assert.deepEqual(getMonitorHistoryWindow([outside, inside], null, oneHourMs, queryEnd), {
+    points: [inside], rangeStart, rangeEnd: queryEnd,
+  });
+});
+
 test("有效点之间有缺测时不产生趋势线", () => {
   const points = [point(10_000, 0), point(20_000, null), point(30_000, 20)];
   assert.equal(monitorSeriesPath(points, "cpuUsagePercent", 100, 0, 60_000), "");

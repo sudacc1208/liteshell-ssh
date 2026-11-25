@@ -10,15 +10,16 @@ export const chartWidth = 240;
 export const chartHeight = 56;
 const chartPadding = { left: 2, right: 2, top: 4, bottom: 4 };
 
-/** 按分钟保留最后一次完整采样，并以最新采样为基准裁剪时间范围 */
+/** 按分钟保留最后一次完整采样，并按查询终点和最新采样裁剪时间范围 */
 export function getMonitorHistoryWindow(
   history: readonly MonitorHistoryPoint[],
-  live: MonitorHistoryPoint,
+  live: MonitorHistoryPoint | null,
   rangeMs: number,
+  queryEnd = 0,
 ) {
   const newestByMinute = new Map<number, MonitorHistoryPoint>();
-  let rangeEnd = live.sampledAtUnixMs;
-  for (const sample of [...history, live]) {
+  let rangeEnd = queryEnd;
+  for (const sample of live ? [...history, live] : history) {
     const minute = Math.floor(sample.sampledAtUnixMs / 60_000);
     const previous = newestByMinute.get(minute);
     if (!previous || sample.sampledAtUnixMs >= previous.sampledAtUnixMs) newestByMinute.set(minute, sample);
