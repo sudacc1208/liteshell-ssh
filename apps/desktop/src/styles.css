@@ -738,7 +738,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .quick-connect-icon { display: grid; width: 20px; height: 20px; flex: 0 0 20px; place-items: center; color: var(--blue-strong); }
 .quick-connect-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
 .quick-connect-copy strong { display: flex; align-items: center; gap: 6px; color: var(--app-text-primary); font-size: 14px; font-weight: 600; }
-.quick-connect-copy strong > span, .home-dashboard-host strong > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-connect-copy strong > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quick-connect-copy strong svg { flex: 0 0 auto; color: var(--amber); }
 .quick-connect-copy small { overflow: hidden; color: var(--app-text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .quick-connect-action { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; margin-left: auto; color: var(--app-text-primary); font-size: 14px; font-weight: 600; }
@@ -809,13 +809,13 @@ button { -webkit-tap-highlight-color: transparent; }
 .home-dashboard-host:hover { background: var(--app-surface-hover); }
 .home-dashboard-host:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .home-dashboard-host-icon { display: grid; width: 36px; height: 36px; flex: 0 0 36px; place-items: center; border-radius: 8px; background: var(--blue-soft); color: var(--blue-strong); }
-.home-dashboard-host > span:nth-child(2) { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
-.home-dashboard-host strong { display: flex; align-items: center; gap: 5px; font-size: 16px; font-weight: 600; }
+.home-dashboard-host-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
+.home-dashboard-host strong { display: flex; align-items: baseline; gap: 5px; font-size: 16px; font-weight: 600; line-height: 1.35; }
+.home-dashboard-host strong > span { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; }
 .home-dashboard-host strong svg { flex: 0 0 auto; color: var(--amber); }
 .home-dashboard-host small { overflow: hidden; color: var(--app-text-secondary); font-size: 13px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
-.home-dashboard-host-action { display: inline-flex; min-height: var(--control-height); flex-shrink: 0; align-items: center; gap: 6px; padding: 0 11px; border: 1px solid var(--blue-border); border-radius: var(--radius-control); background: var(--blue-soft); color: var(--blue-strong); font-size: 14px; font-weight: 600; transition: border-color 160ms var(--motion-ease), background-color 160ms var(--motion-ease); }
-.home-dashboard-host:hover .home-dashboard-host-action { border-color: var(--blue); }
-.home-dashboard-host-action svg { color: var(--blue-strong); }
+.home-dashboard-host-action { display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px; color: var(--blue-strong); font-size: 14px; font-weight: 600; }
+.home-dashboard-host:hover .home-dashboard-host-action { text-decoration: underline; text-underline-offset: 3px; }
 .home-dashboard-empty { display: flex; min-height: 140px; align-items: center; justify-content: center; flex-direction: column; gap: 8px; padding: 20px; color: var(--app-text-secondary); text-align: center; }
 .home-dashboard-empty > svg { color: var(--blue-strong); }
 .home-dashboard-empty strong { color: var(--app-text-primary); font-size: 14px; }

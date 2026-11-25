@@ -3350,7 +3350,18 @@ function HomeDashboard({ hosts, sessions, loading, error, onConnect }: {
         {loading && <p className="home-dashboard-message" role="status">{t("正在读取已保存的服务器…")}</p>}
         {!loading && error && <p className="home-dashboard-message home-dashboard-error" role="alert">{t("连接列表读取失败：" + error)}</p>}
         {!loading && !error && quickHosts.length === 0 && <div className="home-dashboard-empty"><Server size={21} aria-hidden="true" /><strong>{t("暂无服务器")}</strong></div>}
-        {!loading && !error && quickHosts.map((host) => <button key={host.id} type="button" className="home-dashboard-host" onClick={() => onConnect(host)}><span className="home-dashboard-host-icon"><Server size={16} aria-hidden="true" /></span><span><strong><span title={host.name}>{host.name}</span>{host.favorite && <Star size={12} fill="currentColor" aria-label={t("已收藏")} />}</strong><small title={`${host.hostname}:${host.port}`}>{host.hostname}:{host.port}</small></span><span className="home-dashboard-host-action"><SquareTerminal size={14} aria-hidden="true" />{t("连接")}</span></button>)}
+        {!loading && !error && quickHosts.map((host) => {
+          const address = `${host.hostname}:${host.port}`;
+          const details = host.groupName ? `${address} · ${host.groupName}` : address;
+          return <button key={host.id} type="button" className="home-dashboard-host" onClick={() => onConnect(host)}>
+            <span className="home-dashboard-host-icon"><Server size={16} aria-hidden="true" /></span>
+            <span className="home-dashboard-host-copy">
+              <strong><span>{host.name}</span>{host.favorite && <Star size={12} fill="currentColor" aria-label={t("已收藏")} />}</strong>
+              <small title={details}>{details}</small>
+            </span>
+            <span className="home-dashboard-host-action"><SquareTerminal size={14} aria-hidden="true" />{t("连接")}</span>
+          </button>;
+        })}
     </div>
   </section>;
 }
