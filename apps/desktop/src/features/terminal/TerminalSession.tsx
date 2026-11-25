@@ -264,6 +264,7 @@ export function TerminalSession({
     const invalidateClipboardRead = () => { pasteFocusRevision += 1; };
     terminalTextarea?.addEventListener("blur", invalidateClipboardRead);
     terminal.attachCustomKeyEventHandler((event) => {
+      if (isCompositionKey(event)) return true;
       if (event.type === "keydown" && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a") {
         event.preventDefault();
         return true;
@@ -529,7 +530,7 @@ export function TerminalSession({
   return <div className="terminal-session-view">
     <div ref={containerRef} className="terminal-session-screen" aria-label={t("SSH 交互终端")} />
     {searchOpen && <div className="terminal-search-bar" role="search" aria-label={t("搜索终端输出")} onKeyDown={(event) => {
-      if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+      if (event.key !== "Escape" || isCompositionKey(event.nativeEvent)) return;
       event.preventDefault();
       event.stopPropagation();
       closeSearch();
@@ -539,6 +540,7 @@ export function TerminalSession({
         setSearchQuery(event.target.value);
         if (!event.target.value) setSearchResult(null);
       }} onKeyDown={(event) => {
+        if (isCompositionKey(event.nativeEvent)) return;
         if (event.key === "Enter") {
           event.preventDefault();
           findMatch(searchQuery, event.shiftKey ? "previous" : "next");
@@ -554,6 +556,11 @@ export function TerminalSession({
     {message && <div className="terminal-session-message" role="status"><span>{t(message)}</span></div>}
     {!message && warning && <div className="terminal-session-warning" role="alert">{t(warning)}</div>}
   </div>;
+}
+
+function isCompositionKey(event: KeyboardEvent): boolean {
+  // 浏览器也可能只用 229 标记交给输入法处理的按键
+  return event.isComposing || event.keyCode === 229;
 }
 
 function terminalSearchOptions(theme: "light" | "dark") {
