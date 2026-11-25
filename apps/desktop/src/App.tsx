@@ -3110,7 +3110,14 @@ function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample,
           {sessionStatus === "disconnected" && <div className="monitor-loading" role="status">{t("终端已断开，监控采集已暂停")}</div>}
           {sessionStatus === "connected" && isLoading && !metrics && <div className="monitor-loading" role="status">{t("正在读取服务器指标…")}</div>}
           {cachedSample && metrics && <>
-            <section className="monitor-system" aria-label={t("系统信息")}>
+            <details className="monitor-block" open>
+              <summary>{t("资源占用")}</summary>
+              <MonitorMeter label={t("CPU 使用率")} percent={metrics.cpuUsagePercent} threshold={preferences.cpuAlertPercent} tone="cpu" />
+              <MonitorMeter label={t("内存")} percent={metrics.memoryUsagePercent} threshold={preferences.memoryAlertPercent} tone="memory" detail={`${formatMetricBytes(metrics.memoryUsedBytes)} / ${formatMetricBytes(metrics.memoryTotalBytes)}`} />
+              <MonitorMeter label="Swap" percent={metrics.swapUsagePercent} tone="swap" detail={metrics.swapTotalBytes === 0 ? t("未启用") : `${formatMetricBytes(metrics.swapUsedBytes)} / ${formatMetricBytes(metrics.swapTotalBytes)}`} emptyLabel={metrics.swapTotalBytes === 0 ? "—" : t("不可用")} />
+            </details>
+            <details className="monitor-block monitor-system">
+              <summary>{t("系统信息")}</summary>
               <dl>
                 <div><dt>{t("系统")}</dt><dd>{metrics.osName ?? "—"}</dd></div>
                 <div><dt>{t("内核")}</dt><dd>{metrics.kernelRelease ?? "—"}</dd></div>
@@ -3119,12 +3126,6 @@ function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample,
                 <div><dt>{t("运行")}</dt><dd>{formatMonitorUptime(metrics.uptimeSeconds, t)}</dd></div>
                 <div><dt>{t("负载")}</dt><dd>{metrics.loadAverage?.map((value) => value.toFixed(2)).join(" / ") ?? "—"}</dd></div>
               </dl>
-            </section>
-            <details className="monitor-block" open>
-              <summary>{t("资源占用")}</summary>
-              <MonitorMeter label={t("CPU 使用率")} percent={metrics.cpuUsagePercent} threshold={preferences.cpuAlertPercent} tone="cpu" />
-              <MonitorMeter label={t("内存")} percent={metrics.memoryUsagePercent} threshold={preferences.memoryAlertPercent} tone="memory" detail={`${formatMetricBytes(metrics.memoryUsedBytes)} / ${formatMetricBytes(metrics.memoryTotalBytes)}`} />
-              <MonitorMeter label="Swap" percent={metrics.swapUsagePercent} tone="swap" detail={metrics.swapTotalBytes === 0 ? t("未启用") : `${formatMetricBytes(metrics.swapUsedBytes)} / ${formatMetricBytes(metrics.swapTotalBytes)}`} emptyLabel={metrics.swapTotalBytes === 0 ? "—" : t("不可用")} />
             </details>
             <details className="monitor-block monitor-processes" open>
               <summary>{t("进程排行")}</summary>
