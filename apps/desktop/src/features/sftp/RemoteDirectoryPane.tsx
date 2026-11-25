@@ -1053,6 +1053,10 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
             }
             return;
           }
+          if (offset > 0 && canonicalTargetDirectory !== directory.path) {
+            setOperationMessage(t("远程目录已变化，请刷新目录"));
+            return;
+          }
           canonicalTargetDirectory = directory.path;
           for (const entry of directory.entries) {
             if (requestedNames.has(entry.name)) destinationEntriesByName.set(entry.name, entry);
