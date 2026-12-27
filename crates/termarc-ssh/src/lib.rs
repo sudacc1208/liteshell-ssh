@@ -1757,7 +1757,7 @@ pub async fn write_remote_text_file_on_session(
     match tokio::time::timeout(timeout_duration, operation).await {
         Ok(result) => {
             let cleanup_error = match temporary_path.take() {
-                Some(path) => cleanup_remote_text_temp_file(sftp, &path, timeout_duration).await,
+                Some(path) => cleanup_remote_temp_file(sftp, &path, timeout_duration).await,
                 None => None,
             };
             match (result, cleanup_error) {
@@ -1770,7 +1770,7 @@ pub async fn write_remote_text_file_on_session(
         Err(_) => {
             let timeout_error = format!("远程文件保存超时（{} 秒）", timeout_duration.as_secs());
             let cleanup_error = match temporary_path.take() {
-                Some(path) => cleanup_remote_text_temp_file(sftp, &path, timeout_duration).await,
+                Some(path) => cleanup_remote_temp_file(sftp, &path, timeout_duration).await,
                 None => None,
             };
             match cleanup_error {
@@ -1781,7 +1781,7 @@ pub async fn write_remote_text_file_on_session(
     }
 }
 
-async fn cleanup_remote_text_temp_file(
+async fn cleanup_remote_temp_file(
     sftp: &SftpSession,
     path: &str,
     timeout_duration: Duration,
@@ -3515,10 +3515,75 @@ struct TransferRuntime<'a> {
     progress: &'a mpsc::Sender<SftpTransferProgress>,
 }
 
+impl TransferFailure {
+    fn with_cleanup_error(self, cleanup: String) -> Self {
+        let reason = match self {
+            Self::Failed(message) => message,
+            Self::Cancelled => "传输已取消".to_owned(),
+            Self::DestinationExists(path) => format!("目标文件已存在：{path}"),
+        };
+        Self::Failed(format!("{reason}；{cleanup}"))
+    }
+}
+
 impl From<anyhow::Error> for TransferFailure {
     fn from(error: anyhow::Error) -> Self {
         Self::Failed(error.to_string())
     }
+}
+
+// 在临时文件上读写、确认关闭和复核时都允许取消，进入提交阶段后必须等到保存结果
+async fn until_transfer_cancelled<T>(
+    cancelled: &mut watch::Receiver<bool>,
+    operation: impl Future<Output = Result<T, TransferFailure>>,
+) -> Result<T, TransferFailure> {
+    if *cancelled.borrow() {
+        return Err(TransferFailure::Cancelled);
+    }
+    tokio::select! {
+        biased;
+        _ = cancelled.changed() => Err(TransferFailure::Cancelled),
+        result = operation => result,
+    }
+}
+
+async fn finish_remote_transfer(
+    sftp: &SftpSession,
+    temporary: &str,
+    target: &str,
+    existing: Option<russh_sftp::client::fs::Metadata>,
+    overwrite: bool,
+    control: &SftpTransferControl,
+    prepared: Result<(), TransferFailure>,
+) -> Result<(), TransferFailure> {
+    let error = match prepared {
+        Ok(()) if control.begin_commit() => {
+            return commit_remote_file(sftp, temporary, target, existing, overwrite).await;
+        }
+        Ok(()) => TransferFailure::Cancelled,
+        Err(error) => error,
+    };
+    // 断网时清理也可能阻塞，保留失败信息和临时路径供用户核查
+    if let Some(cleanup) = cleanup_remote_temp_file(sftp, temporary, Duration::from_secs(3)).await {
+        return Err(error.with_cleanup_error(cleanup));
+    }
+    Err(error)
+}
+
+async fn check_remote_transfer_size(
+    sftp: &SftpSession,
+    temporary: &str,
+    transferred_bytes: u64,
+) -> Result<(), TransferFailure> {
+    let stored = sftp
+        .metadata(temporary)
+        .await
+        .map_err(|error| TransferFailure::Failed(format!("无法复核远程临时文件属性：{error}")))?;
+    if let Some(stored_bytes) = stored.size {
+        ensure_transfer_size_matches(Some(transferred_bytes), stored_bytes, "远程临时文件")
+            .map_err(TransferFailure::Failed)?;
+    }
+    Ok(())
 }
 
 async fn upload_file(
@@ -3533,10 +3598,15 @@ async fn upload_file(
         .await
         .map_err(|error| TransferFailure::Failed(format!("无法读取本地文件属性：{error}")))?
         .len();
-    let (remote_directory, remote_name) = resolve_remote_target(sftp, remote_path).await?;
-    let remote_target = join_remote_path(&remote_directory, &remote_name);
-    let existing = remote_metadata(sftp, &remote_target).await?;
-    ensure_remote_target_is_file(existing.as_ref(), overwrite, &remote_target)?;
+    let (remote_directory, remote_target, existing) =
+        until_transfer_cancelled(runtime.cancelled, async {
+            let (remote_directory, remote_name) = resolve_remote_target(sftp, remote_path).await?;
+            let remote_target = join_remote_path(&remote_directory, &remote_name);
+            let existing = remote_metadata(sftp, &remote_target).await?;
+            ensure_remote_target_is_file(existing.as_ref(), overwrite, &remote_target)?;
+            Ok((remote_directory, remote_target, existing))
+        })
+        .await?;
     let temporary = unique_remote_path(&remote_directory);
     let mut remote_file = sftp
         .open_with_flags(
@@ -3545,91 +3615,40 @@ async fn upload_file(
         )
         .await
         .map_err(|error| TransferFailure::Failed(format!("无法创建远程临时文件：{error}")))?;
-    if runtime
-        .progress
-        .send(SftpTransferProgress {
-            transferred_bytes: 0,
-            total_bytes: Some(total_bytes),
-        })
-        .await
-        .is_err()
-    {
-        let _ = remote_file.close().await;
-        let _ = sftp.remove_file(&temporary).await;
-        return Err(TransferFailure::Cancelled);
-    }
-
-    let copy_result = copy_stream(
-        &mut local_file,
-        &mut remote_file,
-        Some(total_bytes),
-        runtime.cancelled,
-        runtime.progress,
-    )
-    .await;
-    let close_result = remote_file.close().await;
-    let transferred_bytes = match copy_result {
-        Ok(transferred_bytes) => {
-            if let Err(error) = close_result {
-                let _ = sftp.remove_file(&temporary).await;
-                return Err(TransferFailure::Failed(format!(
-                    "远程文件写入未能完成：{error}"
-                )));
-            }
-            transferred_bytes
-        }
-        Err(error) => {
-            let _ = sftp.remove_file(&temporary).await;
-            return Err(error);
-        }
-    };
-    if let Err(error) =
+    let prepared = until_transfer_cancelled(runtime.cancelled, async {
+        let transferred_bytes = copy_stream(
+            &mut local_file,
+            &mut remote_file,
+            Some(total_bytes),
+            runtime.progress,
+        )
+        .await?;
+        remote_file
+            .close()
+            .await
+            .map_err(|error| TransferFailure::Failed(format!("远程文件写入未能完成：{error}")))?;
         ensure_transfer_size_matches(Some(total_bytes), transferred_bytes, "本地源文件")
-    {
-        let _ = sftp.remove_file(&temporary).await;
-        return Err(TransferFailure::Failed(error));
-    }
-    let source_size = match local_file.metadata().await {
-        Ok(metadata) => metadata.len(),
-        Err(error) => {
-            let _ = sftp.remove_file(&temporary).await;
-            return Err(TransferFailure::Failed(format!(
-                "无法复核本地源文件属性：{error}"
-            )));
-        }
-    };
-    if let Err(error) = ensure_transfer_size_matches(Some(total_bytes), source_size, "本地源文件")
-    {
-        let _ = sftp.remove_file(&temporary).await;
-        return Err(TransferFailure::Failed(error));
-    }
-    let stored_size = match sftp.metadata(&temporary).await {
-        Ok(metadata) => metadata.size,
-        Err(error) => {
-            let _ = sftp.remove_file(&temporary).await;
-            return Err(TransferFailure::Failed(format!(
-                "无法复核远程临时文件属性：{error}"
-            )));
-        }
-    };
-    if let Some(stored_bytes) = stored_size
-        && let Err(error) =
-            ensure_transfer_size_matches(Some(transferred_bytes), stored_bytes, "远程临时文件")
-    {
-        let _ = sftp.remove_file(&temporary).await;
-        return Err(TransferFailure::Failed(error));
-    }
-
-    if is_cancelled(runtime.cancelled) {
-        let _ = sftp.remove_file(&temporary).await;
-        return Err(TransferFailure::Cancelled);
-    }
-    if !runtime.control.begin_commit() {
-        let _ = sftp.remove_file(&temporary).await;
-        return Err(TransferFailure::Cancelled);
-    }
-    commit_remote_file(sftp, &temporary, &remote_target, existing, overwrite).await?;
-    Ok(())
+            .map_err(TransferFailure::Failed)?;
+        let source_size = local_file
+            .metadata()
+            .await
+            .map_err(|error| TransferFailure::Failed(format!("无法复核本地文件属性：{error}")))?
+            .len();
+        ensure_transfer_size_matches(Some(total_bytes), source_size, "本地源文件")
+            .map_err(TransferFailure::Failed)?;
+        check_remote_transfer_size(sftp, &temporary, transferred_bytes).await
+    })
+    .await;
+    finish_remote_transfer(
+        sftp,
+        &temporary,
+        &remote_target,
+        existing,
+        overwrite,
+        runtime.control,
+        prepared,
+    )
+    .await
 }
 
 async fn copy_remote_file(
@@ -3639,28 +3658,42 @@ async fn copy_remote_file(
     overwrite: bool,
     runtime: &mut TransferRuntime<'_>,
 ) -> std::result::Result<(), TransferFailure> {
-    let (source_directory, source_name) = resolve_remote_target(sftp, source_path).await?;
-    let remote_source = join_remote_path(&source_directory, &source_name);
-    let source_metadata = remote_metadata(sftp, &remote_source)
-        .await?
-        .ok_or_else(|| TransferFailure::Failed("远程复制源文件不存在".to_owned()))?;
-    if source_metadata.file_type() != SftpFileType::File {
-        return Err(TransferFailure::Failed(
-            "只支持复制普通文件，符号链接和特殊文件不支持".to_owned(),
-        ));
-    }
-    let total_bytes = source_metadata.size;
-    let (target_directory, target_name) = resolve_remote_target(sftp, target_path).await?;
-    let remote_target = join_remote_path(&target_directory, &target_name);
-    if remote_source == remote_target {
-        return Err(TransferFailure::Failed("源文件与目标文件相同".to_owned()));
-    }
-    let existing = remote_metadata(sftp, &remote_target).await?;
-    ensure_remote_target_is_file(existing.as_ref(), overwrite, &remote_target)?;
-    let mut remote_source_file = sftp
-        .open(&remote_source)
-        .await
-        .map_err(|error| TransferFailure::Failed(format!("无法打开远程源文件：{error}")))?;
+    let (remote_source, total_bytes) = until_transfer_cancelled(runtime.cancelled, async {
+        let (source_directory, source_name) = resolve_remote_target(sftp, source_path).await?;
+        let remote_source = join_remote_path(&source_directory, &source_name);
+        let source_metadata = remote_metadata(sftp, &remote_source)
+            .await?
+            .ok_or_else(|| TransferFailure::Failed("远程复制源文件不存在".to_owned()))?;
+        if source_metadata.file_type() != SftpFileType::File {
+            return Err(TransferFailure::Failed(
+                "只支持复制普通文件，符号链接和特殊文件不支持".to_owned(),
+            ));
+        }
+        let total_bytes = source_metadata.size;
+        Ok((remote_source, total_bytes))
+    })
+    .await?;
+    let (mut remote_source_file, target_directory, remote_target, existing) =
+        until_transfer_cancelled(runtime.cancelled, async {
+            let (target_directory, target_name) = resolve_remote_target(sftp, target_path).await?;
+            let remote_target = join_remote_path(&target_directory, &target_name);
+            if remote_source == remote_target {
+                return Err(TransferFailure::Failed("源文件与目标文件相同".to_owned()));
+            }
+            let existing = remote_metadata(sftp, &remote_target).await?;
+            ensure_remote_target_is_file(existing.as_ref(), overwrite, &remote_target)?;
+            let remote_source_file = sftp
+                .open(&remote_source)
+                .await
+                .map_err(|error| TransferFailure::Failed(format!("无法打开远程源文件：{error}")))?;
+            Ok((
+                remote_source_file,
+                target_directory,
+                remote_target,
+                existing,
+            ))
+        })
+        .await?;
     let temporary = unique_remote_path(&target_directory);
     let mut remote_target_file = sftp
         .open_with_flags(
@@ -3669,99 +3702,44 @@ async fn copy_remote_file(
         )
         .await
         .map_err(|error| TransferFailure::Failed(format!("无法创建远程临时文件：{error}")))?;
-    if runtime
-        .progress
-        .send(SftpTransferProgress {
-            transferred_bytes: 0,
+    let prepared = until_transfer_cancelled(runtime.cancelled, async {
+        let transferred_bytes = copy_stream(
+            &mut remote_source_file,
+            &mut remote_target_file,
             total_bytes,
-        })
-        .await
-        .is_err()
-    {
-        let _ = remote_target_file.close().await;
-        let _ = remote_source_file.close().await;
-        let _ = sftp.remove_file(&temporary).await;
-        return Err(TransferFailure::Cancelled);
-    }
-
-    let copy_result = copy_stream(
-        &mut remote_source_file,
-        &mut remote_target_file,
-        total_bytes,
-        runtime.cancelled,
-        runtime.progress,
-    )
+            runtime.progress,
+        )
+        .await?;
+        remote_source_file
+            .close()
+            .await
+            .map_err(|error| TransferFailure::Failed(format!("远程源文件读取未能完成：{error}")))?;
+        remote_target_file.close().await.map_err(|error| {
+            TransferFailure::Failed(format!("远程复制目标写入未能完成：{error}"))
+        })?;
+        ensure_transfer_size_matches(total_bytes, transferred_bytes, "远程源文件")
+            .map_err(TransferFailure::Failed)?;
+        let current_source = remote_metadata(sftp, &remote_source).await?;
+        if current_source.as_ref().is_none_or(|metadata| {
+            metadata.file_type() != SftpFileType::File || metadata.size != total_bytes
+        }) {
+            return Err(TransferFailure::Failed(
+                "复制期间远程源文件发生变化，目标文件未保存".to_owned(),
+            ));
+        }
+        check_remote_transfer_size(sftp, &temporary, transferred_bytes).await
+    })
     .await;
-    let source_close_result = remote_source_file.close().await;
-    let target_close_result = remote_target_file.close().await;
-    let transferred_bytes = match copy_result {
-        Ok(transferred_bytes) => {
-            if let Err(error) = source_close_result {
-                let _ = sftp.remove_file(&temporary).await;
-                return Err(TransferFailure::Failed(format!(
-                    "远程源文件读取未能完成：{error}"
-                )));
-            }
-            if let Err(error) = target_close_result {
-                let _ = sftp.remove_file(&temporary).await;
-                return Err(TransferFailure::Failed(format!(
-                    "远程复制目标写入未能完成：{error}"
-                )));
-            }
-            transferred_bytes
-        }
-        Err(error) => {
-            let _ = sftp.remove_file(&temporary).await;
-            return Err(error);
-        }
-    };
-    if let Err(error) = ensure_transfer_size_matches(total_bytes, transferred_bytes, "远程源文件")
-    {
-        let _ = sftp.remove_file(&temporary).await;
-        return Err(TransferFailure::Failed(error));
-    }
-    let current_source = match remote_metadata(sftp, &remote_source).await {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            let _ = sftp.remove_file(&temporary).await;
-            return Err(error);
-        }
-    };
-    if current_source.as_ref().is_none_or(|metadata| {
-        metadata.file_type() != SftpFileType::File || metadata.size != total_bytes
-    }) {
-        let _ = sftp.remove_file(&temporary).await;
-        return Err(TransferFailure::Failed(
-            "复制期间远程源文件发生变化，目标文件未保存".to_owned(),
-        ));
-    }
-    let stored_size = match sftp.metadata(&temporary).await {
-        Ok(metadata) => metadata.size,
-        Err(error) => {
-            let _ = sftp.remove_file(&temporary).await;
-            return Err(TransferFailure::Failed(format!(
-                "无法复核远程临时文件属性：{error}"
-            )));
-        }
-    };
-    if let Some(stored_bytes) = stored_size
-        && let Err(error) =
-            ensure_transfer_size_matches(Some(transferred_bytes), stored_bytes, "远程临时文件")
-    {
-        let _ = sftp.remove_file(&temporary).await;
-        return Err(TransferFailure::Failed(error));
-    }
-
-    if is_cancelled(runtime.cancelled) {
-        let _ = sftp.remove_file(&temporary).await;
-        return Err(TransferFailure::Cancelled);
-    }
-    if !runtime.control.begin_commit() {
-        let _ = sftp.remove_file(&temporary).await;
-        return Err(TransferFailure::Cancelled);
-    }
-    commit_remote_file(sftp, &temporary, &remote_target, existing, overwrite).await?;
-    Ok(())
+    finish_remote_transfer(
+        sftp,
+        &temporary,
+        &remote_target,
+        existing,
+        overwrite,
+        runtime.control,
+        prepared,
+    )
+    .await
 }
 
 async fn download_file(
@@ -3771,24 +3749,28 @@ async fn download_file(
     overwrite: bool,
     runtime: &mut TransferRuntime<'_>,
 ) -> std::result::Result<(), TransferFailure> {
-    let (remote_directory, remote_name) = resolve_remote_target(sftp, remote_path).await?;
-    let remote_source = join_remote_path(&remote_directory, &remote_name);
-    let remote_metadata = sftp
-        .symlink_metadata(&remote_source)
-        .await
-        .map_err(|error| TransferFailure::Failed(format!("无法读取远程文件属性：{error}")))?;
-    if remote_metadata.file_type() != SftpFileType::File {
-        return Err(TransferFailure::Failed(
-            "只能下载普通文件，符号链接和特殊文件不支持".to_owned(),
-        ));
-    }
-    let total_bytes = remote_metadata.size;
-    let existing = local_metadata(local_target).await?;
-    ensure_local_target_is_file(existing.as_ref(), overwrite, local_target)?;
-    let remote_file = sftp
-        .open(&remote_source)
-        .await
-        .map_err(|error| TransferFailure::Failed(format!("无法打开远程文件：{error}")))?;
+    let (remote_file, total_bytes, existing) = until_transfer_cancelled(runtime.cancelled, async {
+        let (remote_directory, remote_name) = resolve_remote_target(sftp, remote_path).await?;
+        let remote_source = join_remote_path(&remote_directory, &remote_name);
+        let remote_metadata = sftp
+            .symlink_metadata(&remote_source)
+            .await
+            .map_err(|error| TransferFailure::Failed(format!("无法读取远程文件属性：{error}")))?;
+        if remote_metadata.file_type() != SftpFileType::File {
+            return Err(TransferFailure::Failed(
+                "只能下载普通文件，符号链接和特殊文件不支持".to_owned(),
+            ));
+        }
+        let total_bytes = remote_metadata.size;
+        let existing = local_metadata(local_target).await?;
+        ensure_local_target_is_file(existing.as_ref(), overwrite, local_target)?;
+        let remote_file = sftp
+            .open(&remote_source)
+            .await
+            .map_err(|error| TransferFailure::Failed(format!("无法打开远程文件：{error}")))?;
+        Ok((remote_file, total_bytes, existing))
+    })
+    .await?;
     let temporary = unique_local_path(local_target, "part");
     let mut local_file = async_fs::OpenOptions::new()
         .write(true)
@@ -3796,95 +3778,56 @@ async fn download_file(
         .open(&temporary)
         .await
         .map_err(|error| TransferFailure::Failed(format!("无法创建本地临时文件：{error}")))?;
-    if runtime
-        .progress
-        .send(SftpTransferProgress {
-            transferred_bytes: 0,
+    let prepared = until_transfer_cancelled(runtime.cancelled, async {
+        let mut remote_file = remote_file;
+        let transferred_bytes = copy_stream(
+            &mut remote_file,
+            &mut local_file,
             total_bytes,
-        })
-        .await
-        .is_err()
-    {
+            runtime.progress,
+        )
+        .await?;
+        remote_file
+            .close()
+            .await
+            .map_err(|error| TransferFailure::Failed(format!("远程文件读取未能完成：{error}")))?;
+        ensure_transfer_size_matches(total_bytes, transferred_bytes, "远程源文件")
+            .map_err(TransferFailure::Failed)?;
+        local_file
+            .sync_all()
+            .await
+            .map_err(|error| TransferFailure::Failed(format!("本地文件写入未能完成：{error}")))?;
         drop(local_file);
-        let _ = remote_file.close().await;
-        let _ = async_fs::remove_file(&temporary).await;
-        return Err(TransferFailure::Cancelled);
-    }
-
-    let mut remote_file = remote_file;
-    let copy_result = copy_stream(
-        &mut remote_file,
-        &mut local_file,
-        total_bytes,
-        runtime.cancelled,
-        runtime.progress,
-    )
+        let temporary_size = async_fs::metadata(&temporary)
+            .await
+            .map_err(|error| TransferFailure::Failed(format!("无法复核本地临时文件属性：{error}")))?
+            .len();
+        ensure_transfer_size_matches(Some(transferred_bytes), temporary_size, "本地临时文件")
+            .map_err(TransferFailure::Failed)
+    })
     .await;
-    let close_result = remote_file.close().await;
-    let transferred_bytes = match copy_result {
-        Ok(transferred_bytes) => {
-            if let Err(error) = close_result {
-                drop(local_file);
-                let _ = async_fs::remove_file(&temporary).await;
-                return Err(TransferFailure::Failed(format!(
-                    "远程文件读取未能完成：{error}"
-                )));
-            }
-            transferred_bytes
+    let error = match prepared {
+        Ok(()) if runtime.control.begin_commit() => {
+            return commit_local_file(&temporary, local_target, existing, overwrite).await;
         }
-        Err(error) => {
-            drop(local_file);
-            let _ = async_fs::remove_file(&temporary).await;
-            return Err(error);
-        }
+        Ok(()) => TransferFailure::Cancelled,
+        Err(error) => error,
     };
-    if let Err(error) = ensure_transfer_size_matches(total_bytes, transferred_bytes, "远程源文件")
+    if let Err(cleanup) = async_fs::remove_file(&temporary).await
+        && cleanup.kind() != std::io::ErrorKind::NotFound
     {
-        drop(local_file);
-        let _ = async_fs::remove_file(&temporary).await;
-        return Err(TransferFailure::Failed(error));
-    }
-    if let Err(error) = local_file.sync_all().await {
-        drop(local_file);
-        let _ = async_fs::remove_file(&temporary).await;
-        return Err(TransferFailure::Failed(format!(
-            "本地文件写入未能完成：{error}"
+        return Err(error.with_cleanup_error(format!(
+            "本地临时文件未能清理：{}（{cleanup}）",
+            temporary.display()
         )));
     }
-    drop(local_file);
-    let temporary_size = match async_fs::metadata(&temporary).await {
-        Ok(metadata) => metadata.len(),
-        Err(error) => {
-            let _ = async_fs::remove_file(&temporary).await;
-            return Err(TransferFailure::Failed(format!(
-                "无法复核本地临时文件属性：{error}"
-            )));
-        }
-    };
-    if let Err(error) =
-        ensure_transfer_size_matches(Some(transferred_bytes), temporary_size, "本地临时文件")
-    {
-        let _ = async_fs::remove_file(&temporary).await;
-        return Err(TransferFailure::Failed(error));
-    }
-
-    if is_cancelled(runtime.cancelled) {
-        let _ = async_fs::remove_file(&temporary).await;
-        return Err(TransferFailure::Cancelled);
-    }
-    if !runtime.control.begin_commit() {
-        let _ = async_fs::remove_file(&temporary).await;
-        return Err(TransferFailure::Cancelled);
-    }
-    commit_local_file(&temporary, local_target, existing, overwrite).await?;
-    Ok(())
+    Err(error)
 }
 
 async fn copy_stream<R, W>(
     reader: &mut R,
     writer: &mut W,
     total_bytes: Option<u64>,
-    cancelled: &mut watch::Receiver<bool>,
     progress: &mpsc::Sender<SftpTransferProgress>,
 ) -> std::result::Result<u64, TransferFailure>
 where
@@ -3894,23 +3837,6 @@ where
     let mut buffer = vec![0u8; 64 * 1024];
     let mut transferred_bytes = 0u64;
     loop {
-        if is_cancelled(cancelled) {
-            return Err(TransferFailure::Cancelled);
-        }
-        let read = tokio::select! {
-            _ = cancelled.changed() => return Err(TransferFailure::Cancelled),
-            result = reader.read(&mut buffer) => result
-                .map_err(|error| TransferFailure::Failed(format!("读取传输数据失败：{error}")))?,
-        };
-        if read == 0 {
-            break;
-        }
-        tokio::select! {
-            _ = cancelled.changed() => return Err(TransferFailure::Cancelled),
-            result = writer.write_all(&buffer[..read]) => result
-                .map_err(|error| TransferFailure::Failed(format!("写入传输数据失败：{error}")))?,
-        }
-        transferred_bytes = transferred_bytes.saturating_add(read as u64);
         progress
             .send(SftpTransferProgress {
                 transferred_bytes,
@@ -3918,12 +3844,23 @@ where
             })
             .await
             .map_err(|_| TransferFailure::Cancelled)?;
+        let read = reader
+            .read(&mut buffer)
+            .await
+            .map_err(|error| TransferFailure::Failed(format!("读取传输数据失败：{error}")))?;
+        if read == 0 {
+            break;
+        }
+        writer
+            .write_all(&buffer[..read])
+            .await
+            .map_err(|error| TransferFailure::Failed(format!("写入传输数据失败：{error}")))?;
+        transferred_bytes = transferred_bytes.saturating_add(read as u64);
     }
-    tokio::select! {
-        _ = cancelled.changed() => return Err(TransferFailure::Cancelled),
-        result = writer.flush() => result
-            .map_err(|error| TransferFailure::Failed(format!("刷新传输数据失败：{error}")))?,
-    }
+    writer
+        .flush()
+        .await
+        .map_err(|error| TransferFailure::Failed(format!("刷新传输数据失败：{error}")))?;
     Ok(transferred_bytes)
 }
 
@@ -3940,10 +3877,6 @@ fn ensure_transfer_size_matches(
         ));
     }
     Ok(())
-}
-
-fn is_cancelled(cancelled: &watch::Receiver<bool>) -> bool {
-    *cancelled.borrow()
 }
 
 async fn prepare_local_source(path: &Path) -> Result<(PathBuf, async_fs::File), String> {
@@ -6446,6 +6379,59 @@ mod tests {
             ensure_transfer_size_matches(Some(16), 15, "远程源文件"),
             Err("远程源文件在传输期间大小发生变化：预期 16 字节，实际 15 字节".to_owned())
         );
+    }
+
+    #[tokio::test]
+    async fn transfer_cancellation_interrupts_a_full_progress_channel() {
+        let control = SftpTransferControl::new();
+        let mut cancelled = control.subscribe();
+        let (progress, receiver) = mpsc::channel(1);
+        let mut output = Vec::new();
+        let mut input = b"file content".as_slice();
+        let transfer = until_transfer_cancelled(
+            &mut cancelled,
+            copy_stream(&mut input, &mut output, None, &progress),
+        );
+        tokio::pin!(transfer);
+        tokio::select! {
+            biased;
+            _ = &mut transfer => panic!("progress should be blocked until cancellation"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert_eq!(receiver.len(), 1);
+        assert!(control.cancel());
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(1), transfer).await,
+            Ok(Err(TransferFailure::Cancelled))
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancelled_remote_transfer_never_commits_and_reports_cleanup_failure() {
+        for fail_remove in [false, true] {
+            let temporary = "/copy.part";
+            let target = "/destination.bin";
+            let (sftp, files) = hardlink_test_session(
+                HashMap::from([(temporary.to_owned(), b"uploaded content".to_vec())]),
+                true,
+                fail_remove,
+            )
+            .await;
+            let control = SftpTransferControl::new();
+            assert!(control.cancel());
+            let result =
+                finish_remote_transfer(&sftp, temporary, target, None, false, &control, Ok(()))
+                    .await;
+            if fail_remove {
+                assert!(matches!(result, Err(TransferFailure::Failed(message))
+                    if message.contains("传输已取消") && message.contains(temporary)));
+            } else {
+                assert!(matches!(result, Err(TransferFailure::Cancelled)));
+            }
+            let files = files.lock().expect("read hardlink test files");
+            assert!(!files.contains_key(target));
+            assert_eq!(files.contains_key(temporary), fail_remove);
+        }
     }
 
     #[tokio::test]

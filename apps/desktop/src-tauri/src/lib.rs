@@ -22,6 +22,7 @@ use termarc_ssh::TerminalOutputEvent;
 use termarc_storage::{Store, default_database_path};
 
 mod runtime_logs;
+mod transfer_progress;
 
 use runtime_logs::{
     RuntimeLogEntry, RuntimeLogIssue, RuntimeLogState, record_application_event,
@@ -850,21 +851,19 @@ async fn transfer_remote_file(
     request: RemoteFileTransferRequest,
     progress_channel: Channel<FileTransferStreamMessage>,
 ) -> Result<FileTransferResult, String> {
-    let (progress_sender, mut progress_receiver) =
+    let (progress_sender, progress_receiver) =
         tokio::sync::mpsc::channel::<termarc_ssh::SftpTransferProgress>(8);
-    let relay = tauri::async_runtime::spawn(async move {
-        while let Some(progress) = progress_receiver.recv().await {
-            if progress_channel
+    let relay = tauri::async_runtime::spawn(transfer_progress::relay(
+        progress_receiver,
+        move |progress| {
+            progress_channel
                 .send(FileTransferStreamMessage::Progress {
                     transferred_bytes: progress.transferred_bytes,
                     total_bytes: progress.total_bytes,
                 })
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
+                .is_ok()
+        },
+    ));
     let result = core.transfer_remote_file(request, progress_sender).await;
     let _ = relay.await;
     let result = command_result("transfer_remote_file", result)?;

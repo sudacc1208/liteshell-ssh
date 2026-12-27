@@ -1,5 +1,6 @@
 import { CircleCheck, CircleX, Copy, Download, LoaderCircle, RotateCcw, Upload, X } from "lucide-react";
 import { useRef, type MouseEvent } from "react";
+import { transferErrorText } from "./transferNotices";
 import { canCancelFileTransfer, canRetryFileTransfer, fileTransferProgress, isFinishedFileTransfer, type FileTransferQueueItem, type FileTransferStatus } from "./transferTypes";
 import { useLocaleText } from "../../lib/localization";
 
@@ -64,14 +65,18 @@ export function TransferQueuePane({ items, connected, onCancel, onRetry, onClear
           const hasDeterminateProgress = (item.totalBytes !== null && item.totalBytes > 0) || item.status === "completed";
           const isActive = item.status === "running" || item.status === "cancelling";
           const hasIndeterminateProgress = isActive && item.totalBytes === null;
-          const transferSpeed = item.status === "running" && item.speedBytesPerSecond && item.speedBytesPerSecond > 0
+          const confirming = item.status === "running" && item.totalBytes !== null && item.transferredBytes >= item.totalBytes;
+          const transferSpeed = item.status === "running" && !confirming && item.speedBytesPerSecond && item.speedBytesPerSecond > 0
             ? item.speedBytesPerSecond
             : null;
           const remainingSeconds = transferSpeed && item.totalBytes !== null
             ? Math.max(0, Math.ceil((item.totalBytes - item.transferredBytes) / transferSpeed))
             : null;
           const retryable = canRetryFileTransfer(item.status, item.retryable);
-          const statusLabel = retryable && !connected ? "重连后重试" : transferStatusLabels[item.status];
+          let statusLabel = transferStatusLabels[item.status];
+          if (retryable && !connected) statusLabel = "重连后重试";
+          if (item.status === "running" && item.waitingForData) statusLabel = "等待响应";
+          if (confirming) statusLabel = "正在确认结果";
           const displayedTransferredBytes = item.status === "completed" ? item.totalBytes ?? item.transferredBytes : item.transferredBytes;
           const [fileNameLead, fileNameTail] = splitFileName(item.fileName);
           return (
@@ -111,7 +116,7 @@ export function TransferQueuePane({ items, connected, onCancel, onRetry, onClear
               <div className="transfer-queue-meta">
                 <span>{formatSize(displayedTransferredBytes)}{item.totalBytes === null ? "" : ` / ${formatSize(item.totalBytes)}`}</span>
                 {transferSpeed !== null && <span className="transfer-queue-rate">{t("速度")} {formatSize(transferSpeed)}/s{remainingSeconds === null ? "" : ` · ${t("剩余")} ${formatDuration(remainingSeconds)}`}</span>}
-                {item.error && <span className="transfer-queue-error" role="alert">{t(item.error)}</span>}
+                {item.error && <span className="transfer-queue-error" role="alert" title={item.error}>{t(transferErrorText(item.error))}</span>}
               </div>
             </article>
           );

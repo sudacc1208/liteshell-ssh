@@ -35,6 +35,7 @@ export type FileTransferQueueItem = {
   transferredBytes: number;
   totalBytes: number | null;
   speedBytesPerSecond?: number | null;
+  waitingForData?: boolean;
   error: string;
   retryable?: boolean;
 };

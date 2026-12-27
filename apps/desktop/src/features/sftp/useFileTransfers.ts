@@ -30,6 +30,7 @@ type TransferSelection = {
 };
 
 const expiredSession = "原连接已断开，已停止本次传输。";
+const progressIdleMs = 3000;
 
 /** 按入队顺序调度跨标签传输，进度、取消和重试始终对应当前一次请求 */
 export function useFileTransfers({
@@ -65,29 +66,47 @@ export function useFileTransfers({
   }
 
   function finish(task: QueuedFileTransfer, status: "completed" | "cancelled" | "failed", error = "", retryable = true) {
-    update(task.id, { status, error, retryable, speedBytesPerSecond: null });
+    update(task.id, { status, error, retryable, speedBytesPerSecond: null, waitingForData: false });
     record(task, status === "completed" ? "success" : status === "failed" ? "failure" : "cancelled");
   }
 
   function progressChannel(task: QueuedFileTransfer) {
     const channel = new Channel<FileTransferStreamMessage>();
     let bytes = 0;
-    let sampledAt = performance.now();
+    let sampledAt: number | null = null;
     let speed: number | null = null;
+    function waitForData() {
+      if (active.current !== task) return;
+      speed = null;
+      sampledAt = null;
+      update(task.id, { speedBytesPerSecond: null, waitingForData: true });
+    }
+    let idleTimer = window.setTimeout(waitForData, progressIdleMs);
     channel.onmessage = (message) => {
       if (message.type !== "progress" || active.current !== task) return;
+      window.clearTimeout(idleTimer);
+      if (message.totalBytes === null || message.transferredBytes < message.totalBytes) {
+        idleTimer = window.setTimeout(waitForData, progressIdleMs);
+      }
+      // 握手和停顿不计入速度，恢复数据后重新采样
       const now = performance.now();
-      if (now - sampledAt >= 500) {
+      if (sampledAt === null) {
+        sampledAt = now;
+        bytes = message.transferredBytes;
+      } else if (now - sampledAt >= 500) {
         const sample = Math.max(0, message.transferredBytes - bytes) * 1000 / (now - sampledAt);
         speed = speed === null ? sample : speed * 0.65 + sample * 0.35;
         sampledAt = now;
         bytes = message.transferredBytes;
       }
       update(task.id, {
-        transferredBytes: message.transferredBytes, totalBytes: message.totalBytes, speedBytesPerSecond: speed,
+        transferredBytes: message.transferredBytes,
+        totalBytes: message.totalBytes,
+        speedBytesPerSecond: speed,
+        waitingForData: false,
       });
     };
-    return channel;
+    return { channel, stop: () => window.clearTimeout(idleTimer) };
   }
 
   function resumeAfterHostKey(id: string, resolution?: { status: "cancelled" | "failed"; error: string }) {
@@ -111,13 +130,15 @@ export function useFileTransfers({
       return;
     }
     active.current = task;
-    update(task.id, { status: "running", error: "", speedBytesPerSecond: null });
+    update(task.id, { status: "running", error: "", speedBytesPerSecond: null, waitingForData: false });
     let result: FileTransferResult;
+    const progress = progressChannel(task);
     try {
       result = await invoke<FileTransferResult>("transfer_remote_file", {
-        request: task.request, progressChannel: progressChannel(task),
+        request: task.request, progressChannel: progress.channel,
       });
     } finally {
+      progress.stop();
       active.current = null;
     }
     switch (result.status) {

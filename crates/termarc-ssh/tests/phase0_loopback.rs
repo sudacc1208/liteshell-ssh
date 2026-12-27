@@ -48,6 +48,7 @@ struct TestServer {
     authorized_key: Option<PublicKey>,
     disconnect_on_next_data: Arc<AtomicBool>,
     sftp_fail_first_read: Arc<AtomicBool>,
+    sftp_pause: Option<Arc<SftpPause>>,
     command_stdout: Vec<u8>,
     command_stderr: Vec<u8>,
     command_exit_status: u32,
@@ -94,6 +95,7 @@ impl server::Server for TestServer {
             authorized_key: self.authorized_key.clone(),
             disconnect_on_next_data: self.disconnect_on_next_data.clone(),
             sftp_fail_first_read: self.sftp_fail_first_read.clone(),
+            sftp_pause: self.sftp_pause.clone(),
             command_stdout: self.command_stdout.clone(),
             command_stderr: self.command_stderr.clone(),
             command_exit_status: self.command_exit_status,
@@ -116,6 +118,7 @@ struct TestSession {
     authorized_key: Option<PublicKey>,
     disconnect_on_next_data: Arc<AtomicBool>,
     sftp_fail_first_read: Arc<AtomicBool>,
+    sftp_pause: Option<Arc<SftpPause>>,
     command_stdout: Vec<u8>,
     command_stderr: Vec<u8>,
     command_exit_status: u32,
@@ -390,12 +393,13 @@ impl server::Handler for TestSession {
         };
         session.channel_success(channel)?;
         let sftp_stream = channel_stream.into_stream();
-        let sftp_probe = SftpProbe::with_configuration(
+        let mut sftp_probe = SftpProbe::with_configuration(
             self.sftp_fail_first_read.clone(),
             self.monitor_fixture,
             self.sftp_directory_fixture,
             self.sftp_readdir_calls.clone(),
         );
+        sftp_probe.pause = self.sftp_pause.clone();
         if let Some(delay) = self.sftp_response_delay.filter(|delay| !delay.is_zero()) {
             russh_sftp::server::run(BatchedResponseDelay::new(sftp_stream, delay), sftp_probe)
                 .await;
@@ -471,7 +475,20 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for BatchedResponseDelay<S> {
 
 const MAX_LOOPBACK_SFTP_FILE_BYTES: usize = 64 * 1024 * 1024;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PauseAt {
+    Read,
+    Close,
+}
+
+struct SftpPause {
+    at: PauseAt,
+    reached: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
 struct SftpProbe {
+    pause: Option<Arc<SftpPause>>,
     root_position: usize,
     root_entry_count: usize,
     root_entries_per_response: usize,
@@ -485,6 +502,7 @@ struct SftpProbe {
 impl Default for SftpProbe {
     fn default() -> Self {
         Self {
+            pause: None,
             root_position: 0,
             root_entry_count: 2,
             root_entries_per_response: 2,
@@ -518,6 +536,13 @@ impl Default for SftpProbe {
 }
 
 impl SftpProbe {
+    async fn pause_once(&mut self, at: PauseAt) {
+        if let Some(pause) = self.pause.take_if(|pause| pause.at == at) {
+            pause.reached.notify_one();
+            pause.release.notified().await;
+        }
+    }
+
     fn with_configuration(
         fail_first_read: Arc<AtomicBool>,
         monitor_fixture: bool,
@@ -599,6 +624,7 @@ impl russh_sftp::server::Handler for SftpProbe {
     }
 
     async fn close(&mut self, id: u32, _handle: String) -> Result<Status, Self::Error> {
+        self.pause_once(PauseAt::Close).await;
         Ok(Status {
             id,
             status_code: StatusCode::Ok,
@@ -633,6 +659,7 @@ impl russh_sftp::server::Handler for SftpProbe {
         offset: u64,
         len: u32,
     ) -> Result<Data, Self::Error> {
+        self.pause_once(PauseAt::Read).await;
         if self.fail_first_read.swap(false, Ordering::AcqRel) {
             return Err(StatusCode::Failure);
         }
@@ -1586,6 +1613,60 @@ async fn loopback_sftp_retry_fixture_fails_once_then_serves_the_file() -> anyhow
 
     server.abort();
     let _ = server.await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_download_while_waiting_for_remote_read() -> anyhow::Result<()> {
+    cancel_paused_download(PauseAt::Read).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_download_while_waiting_for_remote_close() -> anyhow::Result<()> {
+    cancel_paused_download(PauseAt::Close).await
+}
+
+async fn cancel_paused_download(at: PauseAt) -> anyhow::Result<()> {
+    let pause = Arc::new(SftpPause {
+        at,
+        reached: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let (address, fingerprint, server) = spawn_loopback_ssh_server_with(TestServer {
+        sftp_pause: Some(pause.clone()),
+        ..Default::default()
+    })
+    .await?;
+    let directory = std::env::temp_dir().join(format!(
+        "termarc-cancel-{}-{}",
+        std::process::id(),
+        address.port()
+    ));
+    std::fs::create_dir(&directory)?;
+    let target = directory.join("existing.txt");
+    std::fs::write(&target, b"original")?;
+    let mut request = loopback_download_request(address, &fingerprint, &target);
+    request.overwrite = true;
+    let (progress, _receiver) = tokio::sync::mpsc::channel(16);
+    let control = SftpTransferControl::new();
+    let mut transfer = tokio::spawn(transfer_file(request, control.clone(), progress));
+    timeout(Duration::from_secs(5), pause.reached.notified()).await?;
+    anyhow::ensure!(control.cancel());
+    // 必须在服务端恢复前取消，超时后也要释放测试服务以便清理
+    let result = timeout(Duration::from_secs(2), &mut transfer).await;
+    pause.release.notify_one();
+    if result.is_err() {
+        let _ = transfer.await;
+    }
+    server.abort();
+    let _ = server.await;
+    anyhow::ensure!(std::fs::read(&target)? == b"original");
+    std::fs::remove_file(&target)?;
+    std::fs::remove_dir(&directory).context("cancelled download left a temporary file")?;
+    anyhow::ensure!(matches!(
+        result.context("cancellation waited for the stalled SFTP server")??,
+        Ok(SftpTransferOutcome::Cancelled)
+    ));
     Ok(())
 }
 

@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dismissTransferFailures, transferFailureNotice } from "./transferNotices.ts";
+import { dismissTransferFailures, transferErrorText, transferFailureNotice } from "./transferNotices.ts";
 
 const t = (text: string) => text;
 const first = { id: "a", fileName: "test.txt" };
 const second = { id: "b", fileName: "$&.txt" };
+
+test("解释传输中断和超时，保留临时文件清理失败的具体信息", () => {
+  assert.equal(transferErrorText("读取传输数据失败：Timeout"), "传输超时，请检查网络后重试。");
+  assert.equal(transferErrorText("写入传输数据失败：session closed"), "文件传输连接已断开，请重试。");
+  const cleanup = "刷新传输数据失败：Timeout；远程临时文件未能清理：/tmp/backup";
+  assert.equal(transferErrorText(cleanup), cleanup);
+});
 
 test("只重试一项时，混合结果改为提示原批次剩余的失败文件", () => {
   const batch = { ...transferFailureNotice(t, [first, second], 1), id: 1 };

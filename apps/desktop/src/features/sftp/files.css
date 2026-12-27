@@ -282,7 +282,8 @@
 .transfer-direction-icon.remote-copy { color: var(--violet); }
 .transfer-cancel-button { width: 29px; height: 29px; flex-shrink: 0; }
 .transfer-queue-progress { height: 5px; margin: 10px 39px 0 28px; overflow: hidden; border-radius: 999px; background: var(--app-surface-hover); }
-.transfer-queue-progress span { display: block; height: 100%; background: var(--blue); transition: width 160ms linear; }
+.transfer-queue-progress span { display: block; height: 100%; background: var(--blue); transition: width 100ms linear; }
+.transfer-queue-progress:is(.completed, .failed, .cancelled) span { transition: none; }
 .transfer-queue-progress.indeterminate span { width: 34%; animation: transfer-progress-indeterminate 1.1s ease-in-out infinite alternate; }
 .transfer-queue-progress.completed span { background: var(--success); }
 .transfer-queue-progress.failed span { background: var(--danger); }

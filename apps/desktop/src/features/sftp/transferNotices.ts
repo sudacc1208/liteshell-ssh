@@ -6,6 +6,15 @@ type FailedFile = Pick<FileTransferQueueItem, "id" | "fileName">;
 export type TransferNoticeInput = ToastNoticeInput & { failedTransfers?: readonly FailedFile[] };
 export type TransferNotice = TransferNoticeInput & { id: number };
 
+/** 只替换完整匹配的常见错误，保留路径和临时文件清理失败等附加信息 */
+export function transferErrorText(error: string): string {
+  const match = /^(?:读取|写入|刷新)传输数据失败：(Timeout|session closed)$/.exec(error);
+  if (!match) return error;
+  return match[1] === "Timeout"
+    ? "传输超时，请检查网络后重试。"
+    : "文件传输连接已断开，请重试。";
+}
+
 export function transferFailureNotice(
   t: Translate, failed: readonly FailedFile[], completed = 0,
 ): TransferNoticeInput {
