@@ -34,7 +34,7 @@ import {
 import { ForwardPane, type PortForwardInfo } from "./features/forwarding/ForwardPane";
 import { useSavedForwardRules, type PortForwardDraft } from "./features/forwarding/savedForwardRules";
 import { defaultApplicationPreferences, resolveLoadedApplicationPreferences, type ApplicationPreferences } from "./lib/applicationPreferences";
-import { isCompositionKey } from "./lib/keyboard";
+import { isCompositionKey, preserveInputFocus } from "./lib/keyboard";
 import { LocaleContext, translateText, type AppLocale } from "./lib/localization";
 import { AppToolbar } from "./components/AppToolbar";
 import { TooltipLayer } from "./components/TooltipLayer";
@@ -2325,10 +2325,12 @@ function App() {
           <div className="monitor-close">
             <Server size={17} aria-hidden="true" />
             <strong title={selectedHost.name}>{selectedHost.name}</strong>
-            <button className="icon-button" type="button" aria-label={t("关闭服务器状态")} onClick={() => {
-              setMonitorDetailsOpen(false);
-              monitorToggleRef.current?.focus();
-            }}><X size={16} aria-hidden="true" /></button>
+            <button className="icon-button" type="button" aria-label={t("关闭服务器状态")}
+              onPointerDown={preserveInputFocus}
+              onClick={(event) => {
+                if (document.activeElement === event.currentTarget) monitorToggleRef.current?.focus();
+                setMonitorDetailsOpen(false);
+              }}><X size={16} aria-hidden="true" /></button>
           </div>
           <Monitor
             key={selectedHostMonitorCacheKey}
@@ -2393,7 +2395,7 @@ function App() {
                     cancelTerminalRename();
                   }
                 }} />
-                : <button id={`session-${session.clientKey}`} role="tab" className="session-tab-select" aria-selected={!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey} aria-controls="session-panel" tabIndex={!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey ? 0 : -1} onClick={(event) => selectTerminalSession(session.clientKey, event.detail > 0)} onDoubleClick={() => beginTerminalRename(session)} onKeyDown={handleSessionTabKeyDown}><ConnectionState status={session.status} /><span className="session-tab-label" title={getTerminalLabel(session)}>{getTerminalLabel(session)}</span></button>}
+                : <button id={`session-${session.clientKey}`} role="tab" className="session-tab-select" aria-selected={!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey} aria-controls="session-panel" tabIndex={!settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey ? 0 : -1} onClick={() => selectTerminalSession(session.clientKey)} onDoubleClick={() => beginTerminalRename(session)} onKeyDown={handleSessionTabKeyDown}><ConnectionState status={session.status} /><span className="session-tab-label" title={getTerminalLabel(session)}>{getTerminalLabel(session)}</span></button>}
               <button className="session-tab-close" aria-label={`${t("关闭")} ${getTerminalLabel(session)} ${t("终端会话")}`} onClick={(event) => void closeTerminal(session.clientKey, event.currentTarget)}><X size={13} /></button>
             </div>)}
             {settingsOpen && <div className="session-tab session-tab-settings active">
@@ -2406,7 +2408,8 @@ function App() {
         <div className="session-strip-spacer" />
         {terminalSessions.length > 0 && <div className="session-bar" hidden={settingsOpen || !hasActiveServer}>
           {!settingsOpen && activeTerminal && !sessionPickerOpen && <button className="icon-button terminal-search-trigger" aria-label={t("查找终端输出")} data-tooltip={!terminalSearchOpenByClient[activeTerminal.clientKey] ? t("查找终端输出（Ctrl+F）") : undefined} onClick={() => requestTerminalSearch(activeTerminal.clientKey)}><Search size={16} aria-hidden="true" /></button>}
-          {!settingsOpen && hasActiveServer && <button ref={monitorToggleRef} className="icon-button session-monitor-toggle" type="button" aria-label={monitorToggleLabel} data-tooltip={monitorToggleLabel} aria-expanded={showMonitor} aria-controls="monitor-details" onClick={() => setMonitorDetailsOpen(!showMonitor)}><Activity size={16} aria-hidden="true" /></button>}
+          {!settingsOpen && hasActiveServer && <button ref={monitorToggleRef} className="icon-button session-monitor-toggle" type="button" aria-label={monitorToggleLabel} data-tooltip={monitorToggleLabel} aria-expanded={showMonitor} aria-controls="monitor-details"
+            onPointerDown={preserveInputFocus} onClick={() => setMonitorDetailsOpen(!showMonitor)}><Activity size={16} aria-hidden="true" /></button>}
           {terminalExpanded && activeTerminal && commandHistory && <CommandHistoryButton history={commandHistory} onInsert={(command) => {
             const requestId = ++terminalTextInsertRequestIdRef.current;
             setTerminalTextInsertRequest({ requestId, clientKey: activeTerminal.clientKey, text: command });
@@ -2443,12 +2446,14 @@ function App() {
             ><RotateCcw size={15} aria-hidden="true" />{t("重连")}</button>}
           {!settingsOpen && terminalSessions.length > 0 && !sessionPickerOpen && selectedHost && !selectedHostConnected && <button className="toolbar-button" aria-label={t("连接到所选服务器")} disabled={Boolean(hostKeyPrompt) || terminalSessions.some((session) => session.host.id === selectedHost.id && session.status === "connecting")} onClick={() => openTerminal(selectedHost)}><SquareTerminal size={15} aria-hidden="true" />{t("连接")}</button>}
           {!settingsOpen && !showSessionPicker && <button className="icon-button" aria-label={terminalExpanded ? t("还原终端") : t("展开终端")} data-tooltip={terminalExpanded ? t("还原终端") : t("展开终端")}
-            onPointerDown={(event) => {
-              if (event.isPrimary && event.button === 0 && document.activeElement?.closest(".terminal-session-slot:not([hidden]) .terminal-session-screen")) {
-                event.preventDefault();
+            onPointerDown={preserveInputFocus}
+            onClick={() => {
+              // 展开后命令栏会隐藏，草稿留在原会话，输入焦点转回终端
+              if (!terminalExpanded && activeTerminal && document.activeElement?.matches(".terminal-command-bar > input")) {
+                requestTerminalFocus(activeTerminal.clientKey);
               }
-            }}
-            onClick={() => setWorkspaceLayoutEdits((current) => ({ ...current, terminalExpanded: !(current.terminalExpanded ?? terminalExpanded) }))}>{terminalExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>}
+              setWorkspaceLayoutEdits((current) => ({ ...current, terminalExpanded: !(current.terminalExpanded ?? terminalExpanded) }));
+            }}>{terminalExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>}
         </div>}
       </div>}
       <section ref={workbenchRef} className={`workbench${terminalExpanded ? " terminal-expanded" : ""}`} aria-label={t("服务器工作区")} style={{ gridTemplateRows: workbenchRows }}>

@@ -213,7 +213,7 @@ export function TerminalSession({
       allowProposedApi: true,
       cursorBlink: cursorBlinkRef.current,
       cursorStyle: cursorStyleRef.current,
-      cursorInactiveStyle: cursorStyleRef.current,
+      cursorInactiveStyle: "outline",
       convertEol: false,
       fontFamily: fontFamilyRef.current,
       fontSize: 14,
@@ -592,7 +592,13 @@ export function TerminalSession({
   }, [attempt, clientKey, fitAndResize, host.id, onDirectoryChange, reconnectScheduler, resizeQueue]);
 
   const warning = inputError || resizeError;
-  const view = <div className="terminal-session-view">
+  const view = <div className="terminal-session-view" onPointerDown={(event) => {
+    // xterm 只接管字符网格，外边距和末行下方也应能点回终端
+    if (!event.isPrimary || event.button !== 0) return;
+    if (event.target !== event.currentTarget && event.target !== containerRef.current) return;
+    event.preventDefault();
+    terminalRef.current?.focus();
+  }}>
     <div ref={containerRef} className="terminal-session-screen" aria-label={t("SSH 交互终端")} />
     {searchOpen && <div className="terminal-search-bar" role="search" aria-label={t("搜索终端输出")} onKeyDown={(event) => {
       if (event.key !== "Escape" || isCompositionKey(event.nativeEvent)) return;
@@ -683,6 +689,5 @@ function terminalTheme(theme: "light" | "dark") {
 
 function applyTerminalCursorPreferences(terminal: Terminal, style: NonNullable<Terminal["options"]["cursorStyle"]>, blink: boolean) {
   terminal.options.cursorStyle = style;
-  terminal.options.cursorInactiveStyle = style;
   terminal.options.cursorBlink = blink;
 }

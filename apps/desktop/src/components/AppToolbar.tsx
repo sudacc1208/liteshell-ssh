@@ -2,6 +2,7 @@ import { useEffect, useState, type Ref } from "react";
 import { FileInput, FolderPlus, Moon, Plus, Search, Settings2, Sun } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { preserveInputFocus } from "../lib/keyboard";
 import { useLocaleText } from "../lib/localization";
 
 type AppToolbarProps = {
@@ -44,7 +45,7 @@ export function AppToolbar({
       </button>
     </nav>
     <div className="app-toolbar-spacer" data-tauri-drag-region="" />
-    <button type="button" className="icon-button" aria-label={themeLabel} data-tooltip={themeLabel} onClick={onToggleTheme}>
+    <button type="button" className="icon-button" aria-label={themeLabel} data-tooltip={themeLabel} onPointerDown={preserveInputFocus} onClick={onToggleTheme}>
       {dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
     </button>
     {isTauri() && <WindowControls />}

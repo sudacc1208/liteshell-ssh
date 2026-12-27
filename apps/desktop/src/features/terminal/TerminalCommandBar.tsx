@@ -32,7 +32,12 @@ export function TerminalCommandBar({ history, onSend, onFocusTerminal }: Props) 
     input.current?.focus();
   };
 
-  return <div className="terminal-command-bar">
+  return <div className="terminal-command-bar" onPointerDown={(event) => {
+    if (event.isPrimary && event.button === 0 && event.target === event.currentTarget) {
+      event.preventDefault();
+      input.current?.focus();
+    }
+  }}>
     <Terminal size={17} aria-hidden="true" />
     <input ref={input} value={value} aria-label={t("命令输入栏")} placeholder={t("输入命令，按 Enter 发送")}
       autoComplete="off" spellCheck={false} autoCapitalize="off" onChange={(event) => updateDraft(event.target.value)}
