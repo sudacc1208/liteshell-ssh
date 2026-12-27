@@ -7,6 +7,8 @@ import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
 import { MAX_AUTO_RECONNECT_ATTEMPTS, ReconnectScheduler } from "./reconnectPolicy";
 import { deferTerminalStart, resetTerminalDisplayForReconnect, terminalNormalScreenSequence } from "./terminalStartLifecycle";
 import { consumeTerminalCommandHistoryInput } from "./terminalCommandHistory";
+import { TerminalCommandBar } from "./TerminalCommandBar";
+import type { CommandHistory } from "./CommandHistoryDialog";
 import { isRecognizedShellPrompt, refreshTerminalCursor, terminalInputLine, TerminalOutput } from "./terminalOutput";
 import { fitTerminalToPty, TerminalResizeQueue } from "./terminalResize";
 import { insertTerminalText } from "./terminalTextInsertion";
@@ -39,7 +41,8 @@ export function TerminalSession({
   attempt,
   autoReconnect,
   active,
-  connected,
+  sessionId,
+  commandBarHistory,
   focusRequest,
   fontSize,
   fontFamily,
@@ -62,7 +65,8 @@ export function TerminalSession({
   attempt: number;
   autoReconnect: boolean;
   active: boolean;
-  connected: boolean;
+  sessionId: string | null;
+  commandBarHistory: CommandHistory | null;
   focusRequest: number;
   fontSize: number;
   fontFamily: string;
@@ -81,6 +85,7 @@ export function TerminalSession({
   onCommandExecuted: (clientKey: string, command: string) => void;
 }) {
   const t = useLocaleText();
+  const connected = sessionId !== null;
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -531,7 +536,7 @@ export function TerminalSession({
   }, [attempt, clientKey, fitAndResize, host.id, reconnectScheduler, resizeQueue]);
 
   const warning = inputError || resizeError;
-  return <div className="terminal-session-view">
+  const view = <div className="terminal-session-view">
     <div ref={containerRef} className="terminal-session-screen" aria-label={t("SSH 交互终端")} />
     {searchOpen && <div className="terminal-search-bar" role="search" aria-label={t("搜索终端输出")} onKeyDown={(event) => {
       if (event.key !== "Escape" || isCompositionKey(event.nativeEvent)) return;
@@ -560,6 +565,19 @@ export function TerminalSession({
     {message && <div className="terminal-session-message" role="status"><span>{t(message)}</span></div>}
     {!message && warning && <div className="terminal-session-warning" role="alert">{t(warning)}</div>}
   </div>;
+  return <>
+    {view}
+    {connected && <TerminalCommandBar key={sessionId} history={commandBarHistory}
+      onFocusTerminal={() => terminalRef.current?.focus()}
+      onSend={(command) => {
+        const terminal = terminalRef.current;
+        if (!active || !terminal || !sessionId || sessionIdRef.current !== sessionId) return t("已断开");
+        if (commandHistoryDraftRef.current) return t("终端中已有输入，请先处理后再发送");
+        // 与键盘共用 xterm 输入队列、会话校验与历史记录
+        terminal.input(command + "\r", true);
+        return "";
+      }} />}
+  </>;
 }
 
 function terminalSearchOptions(theme: "light" | "dark") {

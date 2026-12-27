@@ -1,14 +1,16 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, ArrowLeftRight, ArrowRight, Bookmark, ChevronUp, ClipboardPaste, Copy, Download, Eye, FolderOpen, FolderPlus, Pencil, RefreshCw, Scissors, Search, Trash2, Upload, X } from "lucide-react";
+import { isCompositionKey } from "../../lib/keyboard";
 import { LocaleContext, useLocaleText } from "../../lib/localization";
 import { useMessageDialogs } from "../../components/messageDialogContext";
 import { FileEntryIcon } from "./FileEntryIcon";
+import { formatRemotePermissions, remotePathSegments, remotePermissionBits } from "./remoteDirectoryDisplay";
 import { RemoteDirectoryTree } from "./RemoteDirectoryTree";
 import { DirectorySyncDialog } from "./DirectorySyncDialog";
 import { buildRemoteTextFilePreviewUrl } from "./remoteTextFilePreviewUrl";
@@ -98,8 +100,10 @@ const remoteDirectoryColumns = [
   { key: "name", label: "文件名" },
   { key: "size", label: "大小", width: 80 },
   { key: "kind", label: "类型", width: 88 },
+  { key: "permissions", label: "权限", width: 112 },
   { key: "modifiedAt", label: "修改时间", width: 160 },
 ] as const;
+type RemoteDirectorySortColumn = typeof remoteDirectoryColumns[number]["key"];
 const remoteDirectoryFixedColumnWidth = remoteDirectoryColumns.reduce((width, column) => width + ("width" in column ? column.width : 0), 0);
 const remoteDirectoryNameColumnMinWidth = 180;
 const remoteDirectoryNameColumnMaxWidth = 1600;
@@ -126,6 +130,9 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
   }), [locale]);
   const [requestedPath, setRequestedPath] = useState(".");
   const [pathDraft, setPathDraft] = useState<string | null>(null);
+  const pathEditorRef = useRef<HTMLInputElement>(null);
+  const pathEditButtonRef = useRef<HTMLButtonElement>(null);
+  const pathSegmentsRef = useRef<HTMLDivElement>(null);
   const [directoryView, setDirectoryView] = useState<RemoteDirectoryView | null>(null);
   const [pageLoadingRequest, setPageLoadingRequest] = useState<{ requestKey: string; generation: number } | null>(null);
   const [pageError, setPageError] = useState("");
@@ -140,7 +147,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
   const [operationLoading, setOperationLoading] = useState(false);
   const [fileDropTarget, setFileDropTarget] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
-  const [sortColumn, setSortColumn] = useState<"name" | "kind" | "size" | "modifiedAt">("name");
+  const [sortColumn, setSortColumn] = useState<RemoteDirectorySortColumn>("name");
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
   const [nameColumnWidth, setNameColumnWidth] = useState<number | null>(null);
   const [isResizingNameColumn, setIsResizingNameColumn] = useState(false);
@@ -233,6 +240,12 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
   const visibleDirectory = view?.status === "cached" ? view.listing : directory;
   const currentPath = directory?.path ?? "";
   const pathInput = pathDraft ?? visibleDirectory?.path ?? requestedPath;
+  const breadcrumbPath = pathDraft === null ? visibleDirectory?.path ?? "" : "";
+  const pathSegments = useMemo(() => remotePathSegments(breadcrumbPath), [breadcrumbPath]);
+  useLayoutEffect(() => {
+    const container = pathSegmentsRef.current;
+    if (container) container.scrollLeft = container.scrollWidth;
+  }, [pathSegments]);
   const entries = visibleDirectory?.entries ?? emptyRemoteDirectoryEntries;
   const nextOffset = directory?.nextOffset ?? null;
   const error = view?.status === "failed" ? view.error : "";
@@ -366,7 +379,9 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
         ? left.name.localeCompare(right.name, undefined, { sensitivity: "base" })
         : sortColumn === "kind"
           ? left.kind.localeCompare(right.kind)
-          : compareOptionalNumber(left[sortColumn], right[sortColumn]);
+          : sortColumn === "permissions"
+            ? compareOptionalNumber(remotePermissionBits(left.permissions), remotePermissionBits(right.permissions))
+            : compareOptionalNumber(left[sortColumn], right[sortColumn]);
       return comparison * direction || left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
     }), [entries, searchQuery, sortColumn, sortDirection]);
   const selectedPathSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
@@ -462,14 +477,14 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
     if (files.length > 0) onClipboardChange({ connectionId: hostId, files, mode });
   };
 
-  const sortBy = (column: "name" | "kind" | "size" | "modifiedAt") => {
+  const sortBy = (column: RemoteDirectorySortColumn) => {
     if (column === sortColumn) setSortDirection((direction) => direction === "asc" ? "desc" : "asc");
     else {
       setSortColumn(column);
       setSortDirection("asc");
     }
   };
-  const sortIndicator = (column: "name" | "kind" | "size" | "modifiedAt") => column === sortColumn ? (sortDirection === "asc" ? "↑" : "↓") : "";
+  const sortIndicator = (column: RemoteDirectorySortColumn) => column === sortColumn ? (sortDirection === "asc" ? "↑" : "↓") : "";
   const setBoundedNameColumnWidth = (width: number) => {
     setNameColumnWidth(Math.round(Math.min(remoteDirectoryNameColumnMaxWidth, Math.max(remoteDirectoryNameColumnMinWidth, width))));
   };
@@ -1303,8 +1318,27 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
             <button type="button" className="remote-directory-button" data-tooltip={t("刷新目录（F5）")} aria-label={t("刷新目录")} aria-keyshortcuts="F5" disabled={reading || operationLoading} onClick={() => setRefreshVersion((version) => version + 1)}><RefreshCw size={15} /></button>
           </div>
           <form className="remote-directory-path-form" onSubmit={(event) => { event.preventDefault(); openPath(pathInput); }}>
-            <input aria-label={t("远程目录路径")} title={pathInput} value={pathInput} onChange={(event) => setPathDraft(event.target.value)} />
-            <button type="submit" className="remote-directory-button">{t("前往")}</button>
+            {pathSegments.length > 0 ? <div className="remote-breadcrumbs" role="group" aria-label={t("远程目录路径")}>
+              <div className="remote-path-segments" ref={pathSegmentsRef}>
+                {pathSegments.map((segment, index) => (
+                  <button key={segment.path} type="button" title={segment.path} aria-current={index === pathSegments.length - 1 ? "location" : undefined}
+                    onClick={() => openPath(segment.path)}>{segment.label}</button>
+                ))}
+              </div>
+              <button type="button" ref={pathEditButtonRef} className="remote-path-edit" title={pathInput} aria-label={t("编辑远程目录路径")} onClick={() => {
+                flushSync(() => setPathDraft(pathInput));
+                pathEditorRef.current?.select();
+              }}><Pencil size={13} aria-hidden="true" /></button>
+            </div> : <>
+              <input ref={pathEditorRef} aria-label={t("远程目录路径")} title={pathInput} value={pathInput}
+                onChange={(event) => setPathDraft(event.target.value)} onKeyDown={(event) => {
+                  if (event.key !== "Escape" || isCompositionKey(event.nativeEvent)) return;
+                  event.preventDefault();
+                  flushSync(() => setPathDraft(null));
+                  pathEditButtonRef.current?.focus();
+                }} />
+              <button type="submit" className="remote-directory-button">{t("前往")}</button>
+            </>}
           </form>
           <div className="remote-directory-saved-paths">
             <button ref={savedRemotePathsTriggerRef} type="button" className={`remote-directory-button remote-directory-saved-paths-trigger${currentRemotePathIsSaved ? " is-saved" : ""}`} aria-label={t("常用目录")} aria-expanded={savedRemotePathsOpen} aria-haspopup="dialog" data-tooltip={!savedRemotePathsOpen ? t("常用目录") : undefined} disabled={!currentPath && hostSavedRemotePaths.length === 0} onClick={() => { setSavedRemotePathsError(""); setFileContextMenu(null); setSavedRemotePathsOpen((open) => !open); }}><Bookmark size={15} fill={currentRemotePathIsSaved ? "currentColor" : "none"} /></button>
@@ -1325,10 +1359,10 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
           <label className="remote-directory-search"><Search size={15} aria-hidden="true" /><input ref={searchInputRef} aria-label={t("筛选已加载文件")} aria-keyshortcuts="Control+F" placeholder={t("筛选已加载文件")} value={search} onChange={(event) => changeSearch(event.target.value)} /></label>
           <div className="remote-directory-actions" role="group" aria-label={t("文件操作")}>
             <button type="button" className="remote-directory-button remote-create-button" data-tooltip={t("新建文件夹")} aria-label={t("新建远程文件夹")} disabled={fileActionsDisabled} onClick={createDirectory}><FolderPlus size={15} /></button>
-            <button type="button" className="remote-directory-button remote-download-button" aria-label={t("下载")} data-tooltip={t("下载")} disabled={fileActionsDisabled || !hasSelectedFiles} onClick={() => void downloadSelectedRemoteFiles()}><Download size={15} /><span>{t("下载")}</span></button>
             <button type="button" className="remote-directory-button directory-sync-start-button" aria-label={t("比较")} data-tooltip={t("比较")} disabled={fileActionsDisabled} onClick={() => { setDirectorySyncInitialItems(null); setDirectorySyncInitialRoot(null); setDirectorySyncDirectionOnly(null); setDirectorySyncRemotePath(currentPath); setDirectorySyncOpen(true); }}><ArrowLeftRight size={15} /><span>{t("比较")}</span></button>
             {remoteClipboard && <button type="button" className="remote-directory-button" aria-label={t("粘贴到当前目录")} data-tooltip={t("粘贴到当前目录")} disabled={fileActionsDisabled} onClick={() => void pasteRemoteClipboard(currentPath)}><ClipboardPaste size={15} /><span>{t("粘贴")}{remoteClipboard.files.length > 1 ? ` (${remoteClipboard.files.length})` : ""}</span></button>}
-            <button type="button" className="remote-directory-button remote-upload-button transfer-start-button" disabled={fileActionsDisabled} onClick={() => void uploadSelectedLocalFiles()}><Upload size={15} /><span>{t("上传")}</span></button>
+            <button type="button" className="remote-directory-button remote-upload-button transfer-start-button" aria-label={t("上传")} data-tooltip={t("上传")} disabled={fileActionsDisabled} onClick={() => void uploadSelectedLocalFiles()}><Upload size={15} /><span>{t("上传")}</span></button>
+            <button type="button" className="remote-directory-button remote-download-button" aria-label={t("下载")} data-tooltip={t("下载")} disabled={fileActionsDisabled || !hasSelectedFiles} onClick={() => void downloadSelectedRemoteFiles()}><Download size={15} /><span>{t("下载")}</span></button>
           </div>
         </div>
       </div>
@@ -1443,7 +1477,7 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
                     </th>
                   ))}</tr></thead>
                   <tbody>
-                    {firstVisibleRow > 0 && <tr className="remote-directory-virtual-spacer" aria-hidden="true"><td colSpan={4} style={{ height: firstVisibleRow * remoteDirectoryRowHeight }} /></tr>}
+                    {firstVisibleRow > 0 && <tr className="remote-directory-virtual-spacer" aria-hidden="true"><td colSpan={remoteDirectoryColumns.length} style={{ height: firstVisibleRow * remoteDirectoryRowHeight }} /></tr>}
                     {visibleEntries.slice(firstVisibleRow, lastVisibleRow).map((entry, index) => (
                       <tr
                         key={entry.path}
@@ -1481,10 +1515,11 @@ export function RemoteDirectoryPane({ host, sessionClientKey, appTheme, connecti
                         </td>
                         <td>{entry.kind === "directory" ? "—" : formatSize(entry.size)}</td>
                         <td>{t(entryKindLabel(entry, locale))}</td>
+                        <td className="remote-permissions">{formatRemotePermissions(entry.permissions)}</td>
                         <td>{formatModifiedTime(entry.modifiedAt, modifiedTimeFormatter)}</td>
                       </tr>
                     ))}
-                    {lastVisibleRow < visibleEntries.length && <tr className="remote-directory-virtual-spacer" aria-hidden="true"><td colSpan={4} style={{ height: (visibleEntries.length - lastVisibleRow) * remoteDirectoryRowHeight }} /></tr>}
+                    {lastVisibleRow < visibleEntries.length && <tr className="remote-directory-virtual-spacer" aria-hidden="true"><td colSpan={remoteDirectoryColumns.length} style={{ height: (visibleEntries.length - lastVisibleRow) * remoteDirectoryRowHeight }} /></tr>}
                   </tbody>
                 </table>
               </div>

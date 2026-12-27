@@ -8,7 +8,24 @@ type Props = {
   onInsert: (command: string) => void;
 };
 
-export function CommandHistoryDialog({ commands, onClose, onInsert }: Props) {
+export type CommandHistory = {
+  commands: string[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+};
+
+export function CommandHistoryButton({ history, onInsert }: { history: CommandHistory; onInsert: Props["onInsert"] }) {
+  const t = useLocaleText();
+  const { commands, open, onOpenChange } = history;
+  return <div className="terminal-history-anchor">
+    <button type="button" className="icon-button terminal-history-trigger" aria-label={t("历史命令")} aria-expanded={open}
+      aria-controls={open ? "command-history-popover" : undefined} data-tooltip={!open ? t("历史命令") : undefined}
+      onClick={() => onOpenChange(!open)}><Clock3 size={16} aria-hidden="true" /></button>
+    {open && <CommandHistoryDialog commands={commands} onClose={() => onOpenChange(false)} onInsert={onInsert} />}
+  </div>;
+}
+
+function CommandHistoryDialog({ commands, onClose, onInsert }: Props) {
   const t = useLocaleText();
   const dialogRef = useRef<HTMLElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -31,7 +48,6 @@ export function CommandHistoryDialog({ commands, onClose, onInsert }: Props) {
 
   useEffect(() => {
     const handlePointerDown = (event: PointerEvent) => {
-      if (dialogRef.current?.closest(".terminal-history-anchor[hidden]")) return;
       const target = event.target;
       if (!(target instanceof Node) || dialogRef.current?.contains(target)) return;
       if (target instanceof Element && target.closest(".terminal-history-anchor")) return;

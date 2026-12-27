@@ -68,15 +68,14 @@ export function MonitorNetworkTrend({ samples, interfaceName, t, formatRate }: {
   const hasTrend = Boolean(receivePath || sendPath);
   const emptyTrendLabel = t("趋势数据积累中");
   return <div className="monitor-live-network">
-    <div className="monitor-history-legend network"><span className="receive"><i />{t("接收")}</span><span className="send"><i />{t("发送")}</span><small>{formatRate(maximum)}</small></div>
-    <svg className="monitor-history-chart network" viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label={hasTrend ? t("最近一分钟网络趋势") : emptyTrendLabel}>
+    <svg className="monitor-history-chart network" preserveAspectRatio={hasTrend ? "none" : undefined} viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label={hasTrend ? t("最近一分钟网络趋势") : emptyTrendLabel}>
       <path className="monitor-history-grid" d={`M0 5H${chartWidth} M0 ${chartHeight / 2}H${chartWidth} M0 ${chartHeight - 5}H${chartWidth}`} />
       {hasTrend ? <>
         {receivePath && <path className="receive" d={receivePath} />}
         {sendPath && <path className="send" d={sendPath} />}
       </> : <text className="monitor-history-empty" x={chartWidth / 2} y={chartHeight / 2 + 4} textAnchor="middle">{emptyTrendLabel}</text>}
     </svg>
-    <div className="monitor-history-time-axis"><span>{t("60 秒前")}</span><span>{t("现在")}</span></div>
+    <div className="monitor-history-time-axis"><span>{t("60 秒前")}</span>{hasTrend && <span>0 – {formatRate(maximum)}</span>}<span>{t("现在")}</span></div>
   </div>;
 }
 

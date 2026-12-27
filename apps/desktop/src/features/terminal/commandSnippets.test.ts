@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { maximumCommandLength, validateCommandSnippetDraft } from "./commandSnippets.ts";
+import { maximumCommandLength, validateCommandLine, validateCommandSnippetDraft } from "./commandSnippets.ts";
 
 const translate = (text: string) => text;
 
@@ -19,4 +19,16 @@ test("拒绝空名称、空命令、超长命令和多行命令", () => {
 test("拒绝命令中的控制字符", () => {
   assert.equal(validateCommandSnippetDraft({ name: "控制字符", command: "pwd\u0007" }, translate), "命令不能包含控制字符");
   assert.equal(validateCommandSnippetDraft({ name: "删除符", command: "pwd\u007f" }, translate), "命令不能包含控制字符");
+});
+
+test("命令栏仅接受有效的单行输入", () => {
+  assert.equal(validateCommandLine("  echo 测试  ", translate), "");
+  assert.equal(validateCommandLine(" ", translate), "请填写命令内容");
+  assert.equal(validateCommandLine("x".repeat(4097), translate), "命令长度不能超过 4096 字符");
+  for (const separator of ["\r", "\n", "\r\n", "\u2028", "\u2029"]) {
+    assert.equal(validateCommandLine("first" + separator + "second", translate), "一次只能发送一行命令");
+  }
+  for (const control of ["\t", "\u001b", "\u007f", "\u0085"]) {
+    assert.equal(validateCommandLine("echo " + control, translate), "命令不能包含控制字符");
+  }
 });

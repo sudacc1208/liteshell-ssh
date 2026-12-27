@@ -7,7 +7,7 @@ import type { TerminalSessionResult } from "./features/terminal/TerminalSession"
 import { shouldSampleSelectedHostMetrics, type MonitorSessionStatus } from "./features/monitor/monitorSampling";
 import { MonitorNetworkTrend, MonitorTrend } from "./features/monitor/MonitorTrend";
 import { CommandSnippetDialog } from "./features/terminal/CommandSnippetDialog";
-import { CommandHistoryDialog } from "./features/terminal/CommandHistoryDialog";
+import { CommandHistoryButton } from "./features/terminal/CommandHistoryDialog";
 import { SshConfigImportDialog } from "./features/connections/SshConfigImportDialog";
 import { WorkspaceSwitcher, type SwitcherTarget } from "./features/connections/WorkspaceSwitcher";
 import { HomeDashboard } from "./features/connections/HomeDashboard";
@@ -29,7 +29,7 @@ import { MessageDialogHost } from "./components/MessageDialogProvider";
 import { useMessageDialogs } from "./components/messageDialogContext";
 import { ToastViewport, type ToastNotice, type ToastNoticeInput } from "./components/ToastViewport";
 import {
-  Activity, ChevronDown, ChevronRight, Clock3, Copy, Eye, EyeOff, Folder, FolderOpen, FolderPlus, History, House, Maximize2, Minimize2,
+  Activity, ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Folder, FolderOpen, FolderPlus, History, House, Maximize2, Minimize2,
   Moon, MoreHorizontal, Pencil, Plus, RotateCcw, Search, Server,
   Settings2, ShieldCheck, SquareTerminal, Star, Sun, Trash2, X, Zap,
 } from "lucide-react";
@@ -606,6 +606,11 @@ function App() {
     ? `minmax(140px, 1fr) 5px minmax(180px, ${fileShare}%)`
     : "minmax(0, 1fr)";
   const commandSnippetsVisible = hasActiveServer && selectedHostConnected && !settingsOpen;
+  const commandHistory = activeTerminal && commandSnippetsVisible ? {
+    commands: terminalCommandHistory[activeTerminal.clientKey] ?? [],
+    open: commandHistoryDialogOpen,
+    onOpenChange: setCommandHistoryDialogOpen,
+  } : null;
   const showMonitor = hasActiveServer && !settingsOpen && (compactWorkspace ? compactMonitorOpen : monitorOpen);
   const monitorToggleLabel = t(showMonitor ? "隐藏服务器状态" : "显示服务器状态");
   const setMonitorDetailsOpen = (open: boolean) => {
@@ -2007,6 +2012,7 @@ function App() {
   const selectTerminalSession = useCallback((clientKey: string, focusTerminal = true) => {
     setSettingsOpen(false);
     setSessionPickerOpen(false);
+    setCommandHistoryDialogOpen(false);
     setActiveTerminalKey(clientKey);
     requestTerminalFocus(focusTerminal ? clientKey : "");
     if ((activePaneBySession[clientKey] ?? defaultActivePane) === "文件") {
@@ -2460,20 +2466,10 @@ function App() {
         {terminalSessions.length > 0 && <div className="session-bar" hidden={settingsOpen || !hasActiveServer}>
           {!settingsOpen && activeTerminal && !sessionPickerOpen && <button className="icon-button terminal-search-trigger" aria-label={t("查找终端输出")} data-tooltip={!terminalSearchOpenByClient[activeTerminal.clientKey] ? t("查找终端输出（Ctrl+F）") : undefined} onClick={() => requestTerminalSearch(activeTerminal.clientKey)}><Search size={16} aria-hidden="true" /></button>}
           {!settingsOpen && hasActiveServer && <button ref={monitorToggleRef} className="icon-button session-monitor-toggle" type="button" aria-label={monitorToggleLabel} data-tooltip={monitorToggleLabel} aria-expanded={showMonitor} aria-controls="monitor-details" onClick={() => setMonitorDetailsOpen(!showMonitor)}><Activity size={16} aria-hidden="true" /></button>}
-          {activeTerminal && <div className="terminal-history-anchor" hidden={settingsOpen || sessionPickerOpen || activeTerminal.status !== "connected"}>
-            {!settingsOpen && !sessionPickerOpen && activeTerminal.status === "connected" && <button type="button" className="icon-button terminal-history-trigger" aria-label={t("历史命令")} aria-expanded={commandHistoryDialogOpen} aria-controls={commandHistoryDialogOpen ? "command-history-popover" : undefined} data-tooltip={!commandHistoryDialogOpen ? t("历史命令") : undefined} onClick={() => {
-              setCommandHistoryDialogOpen((open) => !open);
-            }}><Clock3 size={16} aria-hidden="true" /></button>}
-            {commandHistoryDialogOpen && <CommandHistoryDialog
-              commands={terminalCommandHistory[activeTerminal.clientKey] ?? []}
-              onClose={closeCommandHistoryDialog}
-              onInsert={(command) => {
-                const requestId = terminalTextInsertRequestIdRef.current + 1;
-                terminalTextInsertRequestIdRef.current = requestId;
-                setTerminalTextInsertRequest({ requestId, clientKey: activeTerminal.clientKey, text: command });
-              }}
-            />}
-          </div>}
+          {terminalExpanded && activeTerminal && commandHistory && <CommandHistoryButton history={commandHistory} onInsert={(command) => {
+            const requestId = ++terminalTextInsertRequestIdRef.current;
+            setTerminalTextInsertRequest({ requestId, clientKey: activeTerminal.clientKey, text: command });
+          }} />}
           <div className="terminal-snippet-anchor" hidden={!commandSnippetsVisible}>
             {commandSnippetsVisible && <button type="button" className="icon-button terminal-snippet-trigger" aria-label={t("快捷命令")} aria-expanded={commandSnippetDialogOpen} aria-controls={commandSnippetDialogOpen ? "command-snippet-popover" : undefined} data-tooltip={!commandSnippetDialogOpen ? t("快捷命令") : undefined} onClick={() => {
               setCommandHistoryDialogOpen(false);
@@ -2558,7 +2554,8 @@ function App() {
         />}
         {hasActiveServer && selectedHost && activeTerminal && <section id="monitor-details" className="monitor-details" aria-label={t("服务器状态")} hidden={!showMonitor}>
           <div className="monitor-close">
-            <span>{t("服务器状态")}</span>
+            <Server size={17} aria-hidden="true" />
+            <strong title={selectedHost.name}>{selectedHost.name}</strong>
             <button className="icon-button" type="button" aria-label={t("关闭服务器状态")} onClick={() => {
               setMonitorDetailsOpen(false);
               monitorToggleRef.current?.focus();
@@ -2595,7 +2592,8 @@ function App() {
                       attempt={session.attempt}
                       autoReconnect={session.host.autoReconnect}
                       active={isVisible}
-                      connected={session.status === "connected"}
+                      sessionId={session.status === "connected" ? session.sessionId : null}
+                      commandBarHistory={isVisible && !terminalExpanded ? commandHistory : null}
                       focusRequest={terminalFocusRequest.clientKey === session.clientKey ? terminalFocusRequest.requestId : 0}
                       fontSize={terminalPreferences.fontSize}
                       fontFamily={terminalFontFamilies[terminalPreferences.fontFamily].css}
@@ -3110,6 +3108,7 @@ function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample,
       ? right.cpuUsagePercent - left.cpuUsagePercent
       : right.memoryUsedBytes - left.memoryUsedBytes) || left.pid - right.pid)
     .slice(0, 5);
+  const address = connectionAddress(host);
   const copyAddress = async () => {
     setCopyError("");
     try {
@@ -3127,8 +3126,14 @@ function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample,
             : metrics ? { label: t("采集正常"), state: "online" }
             : { label: t("等待采集"), state: "offline" };
   return <aside className="monitor" aria-label={t("服务器监控")}>
-    <div className="monitor-host"><strong>{host.name}</strong>
-      <div className="monitor-address"><span>{t("地址")}</span><b>{host.hostname}</b><button type="button" onClick={() => void copyAddress()} aria-label={t("复制服务器地址")}>{copiedAddress === host.hostname ? t("已复制") : t("复制")}</button></div>
+    <div className="monitor-host">
+      <div className="monitor-address">
+        <b title={address}>{address}</b>
+        <button type="button" onClick={() => void copyAddress()} aria-label={t("复制服务器地址")} data-tooltip={t("复制服务器地址")}>
+          {copiedAddress === host.hostname ? t("已复制") : <Copy size={13} aria-hidden="true" />}
+        </button>
+      </div>
+      {metrics?.osName && <span title={metrics.osName}>{metrics.osName}</span>}
     </div>
     {copyError && <div className="monitor-error" role="alert">{copyError}</div>}
     {!isTauri()
@@ -3142,9 +3147,32 @@ function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample,
           {cachedSample && metrics && <>
             <details className="monitor-block" open>
               <summary>{t("资源占用")}</summary>
-              <MonitorMeter label={t("CPU 使用率")} percent={metrics.cpuUsagePercent} threshold={preferences.cpuAlertPercent} tone="cpu" />
+              <MonitorMeter label="CPU" percent={metrics.cpuUsagePercent} threshold={preferences.cpuAlertPercent} tone="cpu" />
               <MonitorMeter label={t("内存")} percent={metrics.memoryUsagePercent} threshold={preferences.memoryAlertPercent} tone="memory" detail={`${formatMetricBytes(metrics.memoryUsedBytes)} / ${formatMetricBytes(metrics.memoryTotalBytes)}`} />
               <MonitorMeter label="Swap" percent={metrics.swapUsagePercent} tone="swap" detail={metrics.swapTotalBytes === 0 ? t("未启用") : `${formatMetricBytes(metrics.swapUsedBytes)} / ${formatMetricBytes(metrics.swapTotalBytes)}`} emptyLabel={metrics.swapTotalBytes === 0 ? "—" : t("不可用")} />
+            </details>
+            <details className="monitor-block" open>
+              <summary>{t("网络流量")}</summary>
+              <div className="monitor-block-controls"><select aria-label={t("选择网卡")} value={activeInterfaceName} onChange={(event) => setNetworkInterface(event.target.value)}><option value="">{t("全部网卡")}</option>{metrics.networkInterfaces.map((network) => <option key={network.name} value={network.name}>{network.name}</option>)}</select></div>
+              <div className="monitor-network-row">
+                <strong className="receive" title={t("接收")}><ArrowDown size={15} aria-label={t("接收")} />{formatMetricRate(receiveRate, t)}</strong>
+                <strong className="send" title={t("发送")}><ArrowUp size={15} aria-label={t("发送")} />{formatMetricRate(transmitRate, t)}</strong>
+              </div>
+              <MonitorNetworkTrend samples={cachedSample.recentSamples ?? [cachedSample]} interfaceName={activeInterfaceName} t={t} formatRate={(value) => formatMetricRate(value, t)} />
+            </details>
+            <details className="monitor-block monitor-processes" open>
+              <summary>{t("进程排行")}</summary>
+              <div className="monitor-block-controls">
+                <select aria-label={t("进程排序")} value={processSort} onChange={(event) => setProcessSort(event.target.value === "memory" ? "memory" : "cpu")}><option value="cpu">{t("CPU 占用")}</option><option value="memory">{t("内存占用")}</option></select>
+                <button type="button" className="icon-button" aria-label={t("刷新进程")} data-tooltip={t("刷新进程")} disabled={loading || !samplingEnabled} onClick={() => setRefreshCount((value) => value + 1)}><RotateCcw size={13} /></button>
+              </div>
+              {processes.length > 0 ? <table className="monitor-process-table"><thead><tr><th scope="col">{t("进程")}</th><th scope="col">PID</th><th scope="col">CPU</th><th scope="col">{t("内存")}</th></tr></thead><tbody>
+                {processes.map((process) => <tr key={process.pid}><td title={process.name}>{process.name}</td><td title={String(process.pid)}>{process.pid}</td><td>{process.cpuUsagePercent.toFixed(1)}%</td><td>{formatMetricBytes(process.memoryUsedBytes)}</td></tr>)}
+              </tbody></table> : <p className="monitor-empty">{t("进程信息不可用")}</p>}
+            </details>
+            <details className="monitor-block" open>
+              <summary>{t("磁盘空间")}</summary>
+              {metrics.disks.length > 0 ? metrics.disks.map((disk) => <MonitorMeter key={disk.mountPoint} label={disk.mountPoint} percent={disk.usagePercent} threshold={preferences.diskAlertPercent} tone="disk" detail={`${formatMetricBytes(disk.usedBytes)} / ${formatMetricBytes(disk.totalBytes)}`} />) : <p className="monitor-empty">{t("磁盘信息不可用")}</p>}
             </details>
             <details className="monitor-block monitor-system">
               <summary>{t("系统信息")}</summary>
@@ -3157,27 +3185,6 @@ function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample,
                 <div><dt>{t("负载")}</dt><dd>{metrics.loadAverage?.map((value) => value.toFixed(2)).join(" / ") ?? "—"}</dd></div>
               </dl>
             </details>
-            <details className="monitor-block monitor-processes" open>
-              <summary>{t("进程排行")}</summary>
-              <div className="monitor-block-controls">
-                <select aria-label={t("进程排序")} value={processSort} onChange={(event) => setProcessSort(event.target.value === "memory" ? "memory" : "cpu")}><option value="cpu">{t("CPU 占用")}</option><option value="memory">{t("内存占用")}</option></select>
-                <button type="button" className="icon-button" aria-label={t("刷新进程")} data-tooltip={t("刷新进程")} disabled={loading || !samplingEnabled} onClick={() => setRefreshCount((value) => value + 1)}><RotateCcw size={13} /></button>
-              </div>
-              {processes.length > 0 ? <table className="monitor-process-table"><thead><tr><th scope="col">CPU</th><th scope="col">{t("内存")}</th><th scope="col">PID</th><th scope="col">{t("进程")}</th></tr></thead><tbody>
-                {processes.map((process) => <tr key={process.pid}><td>{process.cpuUsagePercent.toFixed(1)}%</td><td>{formatMetricBytes(process.memoryUsedBytes)}</td><td>{process.pid}</td><td>{process.name}</td></tr>)}
-              </tbody></table> : <p className="monitor-empty">{t("进程信息不可用")}</p>}
-            </details>
-            <details className="monitor-block" open>
-              <summary>{t("网络流量")}</summary>
-              <div className="monitor-block-controls"><select aria-label={t("选择网卡")} value={activeInterfaceName} onChange={(event) => setNetworkInterface(event.target.value)}><option value="">{t("全部网卡")}</option>{metrics.networkInterfaces.map((network) => <option key={network.name} value={network.name}>{network.name}</option>)}</select></div>
-              <div className="monitor-network-row receive"><span>{t("接收")}</span><strong>{formatMetricRate(receiveRate, t)}</strong></div>
-              <div className="monitor-network-row send"><span>{t("发送")}</span><strong>{formatMetricRate(transmitRate, t)}</strong></div>
-              <MonitorNetworkTrend samples={cachedSample.recentSamples ?? [cachedSample]} interfaceName={activeInterfaceName} t={t} formatRate={(value) => formatMetricRate(value, t)} />
-            </details>
-            <details className="monitor-block" open>
-              <summary>{t("磁盘空间")}</summary>
-              {metrics.disks.length > 0 ? metrics.disks.map((disk) => <MonitorMeter key={disk.mountPoint} label={disk.mountPoint} percent={disk.usagePercent} threshold={preferences.diskAlertPercent} tone="disk" detail={`${formatMetricBytes(disk.usedBytes)} / ${formatMetricBytes(disk.totalBytes)}`} />) : <p className="monitor-empty">{t("磁盘信息不可用")}</p>}
-            </details>
           </>}
           {sessionStatus === "connected" && !metrics && !isLoading && !error && <div className="monitor-loading">{t("等待服务器指标")}</div>}
           <details className="monitor-block monitor-history-disclosure" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}>
@@ -3186,8 +3193,9 @@ function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample,
           </details>
         </div>}
     <div className="monitor-updated" role="status">
-      <div><span className={`state-dot ${monitorStatus.state}`} /><span>{monitorStatus.label}</span>{samplingEnabled && <span className="monitor-refresh-interval">{t("每 {seconds} 秒刷新").replace("{seconds}", String(preferences.refreshIntervalSecs))}</span>}</div>
-      {(updatedAt || samplingEnabled) && <span>{updatedAt ? `${t("更新于")} ${updatedAt.toLocaleTimeString(locale === "en_us" ? "en-US" : "zh-CN")}` : t("等待首次采样")}</span>}
+      <div><span className={`state-dot ${monitorStatus.state}`} /><span>{monitorStatus.label}</span></div>
+      {samplingEnabled && <span className="monitor-refresh-interval">{t("每 {seconds} 秒刷新").replace("{seconds}", String(preferences.refreshIntervalSecs))}</span>}
+      {updatedAt && <time title={t("更新于")}>{updatedAt.toLocaleTimeString(locale === "en_us" ? "en-US" : "zh-CN", { hour12: false })}</time>}
     </div>
   </aside>;
 }
@@ -3203,9 +3211,12 @@ function MonitorMeter({ label, percent, detail, threshold = 90, tone, emptyLabel
   const t = useLocaleText();
   const value = percent !== null && Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : null;
   return <div className={`monitor-resource ${tone}${value !== null && value >= threshold ? " is-alert" : ""}`}>
-    <div className="monitor-resource-label"><span>{label}</span><strong>{value === null ? emptyLabel ?? t("采集中") : `${value.toFixed(1)}%`}</strong></div>
+    <div className="monitor-resource-label">
+      <span title={label}>{label}</span>
+      {detail && <small title={detail}>{detail}</small>}
+      <strong>{value === null ? emptyLabel ?? t("采集中") : `${value.toFixed(1)}%`}</strong>
+    </div>
     <div className="monitor-meter" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={value ?? undefined}><span style={{ width: `${value ?? 0}%` }} /></div>
-    {detail && <div className="monitor-resource-capacity">{detail}</div>}
   </div>;
 }
 
