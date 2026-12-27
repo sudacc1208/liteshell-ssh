@@ -1,0 +1,275 @@
+/* 注册主题颜色变量，让所有面板共享同一段插值 */
+@property --amber { syntax: "<color>"; inherits: true; initial-value: #b66a0e; }
+@property --amber-soft { syntax: "<color>"; inherits: true; initial-value: #fff6e5; }
+@property --app-archive { syntax: "<color>"; inherits: true; initial-value: #c2410c; }
+@property --app-backdrop { syntax: "<color>"; inherits: true; initial-value: rgb(23 44 65 / 30%); }
+@property --app-canvas { syntax: "<color>"; inherits: true; initial-value: #f3f5f8; }
+@property --app-danger-border { syntax: "<color>"; inherits: true; initial-value: #e1b9b9; }
+@property --app-danger-hover { syntax: "<color>"; inherits: true; initial-value: #ffe4e4; }
+@property --app-danger-surface { syntax: "<color>"; inherits: true; initial-value: #fff7f7; }
+@property --app-disabled { syntax: "<color>"; inherits: true; initial-value: #7f8c9c; }
+@property --app-editor-active-gutter { syntax: "<color>"; inherits: true; initial-value: #edf4ff; }
+@property --app-editor-active-gutter-text { syntax: "<color>"; inherits: true; initial-value: #174ea6; }
+@property --app-editor-active-line { syntax: "<color>"; inherits: true; initial-value: #f3f7ff; }
+@property --app-editor-gutter { syntax: "<color>"; inherits: true; initial-value: #f7f9fc; }
+@property --app-editor-gutter-text { syntax: "<color>"; inherits: true; initial-value: #687385; }
+@property --app-editor-selection { syntax: "<color>"; inherits: true; initial-value: #d7e7ff; }
+@property --app-icon-muted { syntax: "<color>"; inherits: true; initial-value: #8491a6; }
+@property --app-meter-good { syntax: "<color>"; inherits: true; initial-value: #c0d9cd; }
+@property --app-meter-warn { syntax: "<color>"; inherits: true; initial-value: #ead5b8; }
+@property --app-success-border { syntax: "<color>"; inherits: true; initial-value: #bdcdbf; }
+@property --app-success-surface { syntax: "<color>"; inherits: true; initial-value: #f3faf4; }
+@property --app-surface { syntax: "<color>"; inherits: true; initial-value: #fff; }
+@property --app-surface-hover { syntax: "<color>"; inherits: true; initial-value: #e9edf4; }
+@property --app-surface-selected { syntax: "<color>"; inherits: true; initial-value: #e9f1ff; }
+@property --app-surface-subtle { syntax: "<color>"; inherits: true; initial-value: #f6f8fb; }
+@property --app-text-muted { syntax: "<color>"; inherits: true; initial-value: #637188; }
+@property --app-text-primary { syntax: "<color>"; inherits: true; initial-value: #1b2639; }
+@property --app-text-secondary { syntax: "<color>"; inherits: true; initial-value: #48576c; }
+@property --text-muted { syntax: "<color>"; inherits: true; initial-value: #627288; }
+@property --text-secondary { syntax: "<color>"; inherits: true; initial-value: #3f4f63; }
+@property --app-tooltip-border { syntax: "<color>"; inherits: true; initial-value: #314355; }
+@property --app-tooltip-surface { syntax: "<color>"; inherits: true; initial-value: #17212b; }
+@property --app-tooltip-text { syntax: "<color>"; inherits: true; initial-value: #fff; }
+@property --app-warning-border { syntax: "<color>"; inherits: true; initial-value: #d7bf88; }
+@property --app-warning-surface { syntax: "<color>"; inherits: true; initial-value: #fffaf0; }
+@property --blue { syntax: "<color>"; inherits: true; initial-value: #2563eb; }
+@property --blue-border { syntax: "<color>"; inherits: true; initial-value: #a4bff4; }
+@property --blue-hover { syntax: "<color>"; inherits: true; initial-value: #e3ecff; }
+@property --blue-soft { syntax: "<color>"; inherits: true; initial-value: #eef4ff; }
+@property --blue-strong { syntax: "<color>"; inherits: true; initial-value: #1d54ce; }
+@property --danger { syntax: "<color>"; inherits: true; initial-value: #b42318; }
+@property --danger-soft { syntax: "<color>"; inherits: true; initial-value: #fff1f1; }
+@property --line { syntax: "<color>"; inherits: true; initial-value: #dfe4eb; }
+@property --line-strong { syntax: "<color>"; inherits: true; initial-value: #bdc7d5; }
+@property --selection { syntax: "<color>"; inherits: true; initial-value: #dceaff; }
+@property --success { syntax: "<color>"; inherits: true; initial-value: #12805f; }
+@property --success-soft { syntax: "<color>"; inherits: true; initial-value: #eaf7ee; }
+@property --switch-active-surface { syntax: "<color>"; inherits: true; initial-value: #202428; }
+@property --switch-active-thumb { syntax: "<color>"; inherits: true; initial-value: #fff; }
+@property --syntax-comment { syntax: "<color>"; inherits: true; initial-value: #687385; }
+@property --syntax-function { syntax: "<color>"; inherits: true; initial-value: #6d28d9; }
+@property --syntax-keyword { syntax: "<color>"; inherits: true; initial-value: #1d4ed8; }
+@property --syntax-number { syntax: "<color>"; inherits: true; initial-value: #a85c00; }
+@property --syntax-property { syntax: "<color>"; inherits: true; initial-value: #145b70; }
+@property --syntax-punctuation { syntax: "<color>"; inherits: true; initial-value: #40536a; }
+@property --syntax-string { syntax: "<color>"; inherits: true; initial-value: #167244; }
+@property --syntax-type { syntax: "<color>"; inherits: true; initial-value: #0f766e; }
+@property --teal { syntax: "<color>"; inherits: true; initial-value: #0f766e; }
+@property --teal-soft { syntax: "<color>"; inherits: true; initial-value: #e8f6f3; }
+@property --terminal-background { syntax: "<color>"; inherits: true; initial-value: #fff; }
+@property --terminal-color { syntax: "<color>"; inherits: true; initial-value: #000; }
+@property --terminal-cursor { syntax: "<color>"; inherits: true; initial-value: #000; }
+@property --terminal-dim { syntax: "<color>"; inherits: true; initial-value: #000; }
+@property --terminal-offline { syntax: "<color>"; inherits: true; initial-value: #000; }
+@property --terminal-offline-strong { syntax: "<color>"; inherits: true; initial-value: #000; }
+@property --terminal-path { syntax: "<color>"; inherits: true; initial-value: #000; }
+@property --terminal-prompt { syntax: "<color>"; inherits: true; initial-value: #000; }
+@property --terminal-scrollbar { syntax: "<color>"; inherits: true; initial-value: #cbd5e1; }
+@property --terminal-success { syntax: "<color>"; inherits: true; initial-value: #000; }
+@property --terminal-symbol { syntax: "<color>"; inherits: true; initial-value: #000; }
+@property --violet { syntax: "<color>"; inherits: true; initial-value: #775bce; }
+:root {
+  --workspace-sidebar-width: 300px;
+  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  color-scheme: light;
+  color: var(--app-text-primary);
+  background: var(--app-surface);
+  font-size: 15px;
+  --line: #dfe4eb;
+  --line-strong: #bdc7d5;
+  --row-line: color-mix(in srgb, var(--line) 62%, transparent);
+  --radius-control: 6px;
+  --favorite-color: #d79021;
+  --radius-dialog: 12px;
+  --radius-menu: 6px;
+  --control-height: 36px;
+  --app-backdrop: rgb(23 44 65 / 30%);
+  --app-dialog-shadow: 0 18px 48px rgb(18 46 69 / 22%), 0 3px 10px rgb(18 46 69 / 9%);
+  --app-popover-shadow: 0 8px 24px rgb(18 33 46 / 16%);
+  --app-tooltip-surface: #17212b;
+  --app-tooltip-text: #fff;
+  --app-tooltip-border: #314355;
+  --switch-active-surface: #202428;
+  --switch-active-thumb: #fff;
+  --motion-fast: 120ms;
+  --motion-interactive: 160ms;
+  --motion-panel: 190ms;
+  --app-canvas: #f3f5f8;
+  --app-surface: #fff;
+  --app-surface-subtle: #f6f8fb;
+  --app-surface-hover: #e9edf4;
+  --app-surface-selected: #e9f1ff;
+  --app-text-primary: #1b2639;
+  --app-text-secondary: #48576c;
+  --app-text-muted: #637188;
+  --app-icon-muted: #8491a6;
+  --app-disabled: #7f8c9c;
+  --app-archive: #c2410c;
+  --app-danger-surface: #fff7f7;
+  --app-danger-hover: #ffe4e4;
+  --app-danger-border: #e1b9b9;
+  --app-warning-surface: #fffaf0;
+  --app-warning-border: #d7bf88;
+  --app-success-surface: #f3faf4;
+  --app-success-border: #bdcdbf;
+  --app-meter-good: #c0d9cd;
+  --app-meter-warn: #ead5b8;
+  --blue-hover: #e3ecff;
+  --app-editor-gutter: #f7f9fc;
+  --app-editor-gutter-text: #687385;
+  --app-editor-active-line: #f3f7ff;
+  --app-editor-active-gutter: #edf4ff;
+  --app-editor-active-gutter-text: #174ea6;
+  --app-editor-selection: #d7e7ff;
+  --motion-ease: cubic-bezier(.2, .75, .25, 1);
+  --blue: #2563eb;
+  --blue-strong: #1d54ce;
+  --blue-soft: #eef4ff;
+  --blue-border: #a4bff4;
+  --selection: #dceaff;
+  --success: #12805f;
+  --success-soft: #eaf7ee;
+  --teal: #0f766e;
+  --teal-soft: #e8f6f3;
+  --amber: #b66a0e;
+  --amber-soft: #fff6e5;
+  --danger: #b42318;
+  --danger-soft: #fff1f1;
+  --violet: #775bce;
+  --syntax-keyword: #1d4ed8;
+  --syntax-string: #167244;
+  --syntax-number: #a85c00;
+  --syntax-comment: #687385;
+  --syntax-function: #6d28d9;
+  --syntax-type: #0f766e;
+  --syntax-property: #145b70;
+  --syntax-punctuation: #40536a;
+  --text-secondary: var(--app-text-secondary);
+  --text-muted: var(--app-text-muted);
+  --terminal-background: #fff;
+  --terminal-color: #000;
+  --terminal-dim: #000;
+  --terminal-prompt: #000;
+  --terminal-success: #000;
+  --terminal-path: #000;
+  --terminal-symbol: #000;
+  --terminal-cursor: #000;
+  --terminal-offline: #000;
+  --terminal-offline-strong: #000;
+  --terminal-scrollbar: #cbd5e1;
+  --mono: "Cascadia Mono", Consolas, monospace;
+}
+.app-theme-dark {
+  color-scheme: dark;
+  --app-canvas: #141a22;
+  --line: #3b4654;
+  --row-line: color-mix(in srgb, var(--line) 66%, transparent);
+  --favorite-color: #f1b650;
+  --line-strong: #586575;
+  --app-backdrop: rgb(0 0 0 / 62%);
+  --app-dialog-shadow: 0 22px 56px rgb(0 0 0 / 48%), 0 3px 12px rgb(0 0 0 / 28%);
+  --app-popover-shadow: 0 10px 28px rgb(0 0 0 / 36%);
+  --app-tooltip-surface: #f4f6f8;
+  --app-tooltip-text: #17212b;
+  --app-tooltip-border: #c9d1dc;
+  --switch-active-surface: #dce2e9;
+  --switch-active-thumb: #1b2027;
+  --app-surface: #1b2027;
+  --app-surface-subtle: #232a33;
+  --app-surface-hover: #303a47;
+  --app-surface-selected: #213c5c;
+  --app-text-primary: #f4f6f8;
+  --app-text-secondary: #dce2e9;
+  --app-text-muted: #adb8c5;
+  --app-icon-muted: #8d9aaa;
+  --app-disabled: #778596;
+  --app-archive: #fb923c;
+  --app-danger-surface: #3d282e;
+  --app-danger-hover: #553039;
+  --app-danger-border: #70434c;
+  --app-warning-surface: #3e331f;
+  --app-warning-border: #695833;
+  --app-success-surface: #233a2e;
+  --app-success-border: #3e6b4d;
+  --app-meter-good: #326448;
+  --app-meter-warn: #77582f;
+  --blue: #60a5fa;
+  --blue-strong: #93c5fd;
+  --blue-soft: #1d344e;
+  --blue-border: #42648c;
+  --blue-hover: #284565;
+  --selection: #29486c;
+  --success: #4ade80;
+  --success-soft: #21392c;
+  --teal: #2dd4bf;
+  --teal-soft: #173b39;
+  --amber: #fbbf24;
+  --amber-soft: #3b301e;
+  --danger: #fb7185;
+  --danger-soft: #3b252c;
+  --violet: #c4b5fd;
+  --syntax-keyword: #93c5fd;
+  --syntax-string: #86efac;
+  --syntax-number: #fbbf24;
+  --syntax-comment: #9aa7b7;
+  --syntax-function: #c4b5fd;
+  --syntax-type: #5eead4;
+  --syntax-property: #7dd3fc;
+  --syntax-punctuation: #c2ccd8;
+  --text-secondary: var(--app-text-secondary);
+  --text-muted: var(--app-text-muted);
+  --app-editor-gutter: #202731;
+  --app-editor-gutter-text: #aeb9c6;
+  --app-editor-active-line: #263241;
+  --app-editor-active-gutter: #2c3d50;
+  --app-editor-active-gutter-text: #bfdbfe;
+  --app-editor-selection: #2a496d;
+  background: var(--app-surface);
+  color: var(--app-text-primary);
+  scrollbar-color: #495565 var(--app-surface);
+}
+.app-shell { background: var(--app-surface); color: var(--app-text-primary); }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #c6ccd3 transparent; }
+.app-theme-dark * { scrollbar-color: #495565 var(--app-surface); }
+html, body, #root { width: 100%; height: 100%; margin: 0; }
+body { min-width: 360px; overflow: hidden; }
+button, input { font: inherit; }
+button { color: inherit; cursor: pointer; transition: color var(--motion-interactive) var(--motion-ease), background-color var(--motion-interactive) var(--motion-ease), border-color var(--motion-interactive) var(--motion-ease), box-shadow var(--motion-interactive) var(--motion-ease), transform var(--motion-fast) var(--motion-ease); }
+input, select { transition: border-color var(--motion-interactive) var(--motion-ease), box-shadow var(--motion-interactive) var(--motion-ease); }
+.app-shell.app-theme-transitioning *,
+.app-shell.app-theme-transitioning *::before,
+.app-shell.app-theme-transitioning *::after {
+  transition: none !important;
+}
+.app-shell.app-theme-transitioning {
+  transition-property:
+    --amber, --amber-soft, --app-archive, --app-backdrop, --app-canvas, --app-danger-border,
+    --app-danger-hover, --app-danger-surface, --app-disabled, --app-editor-active-gutter,
+    --app-editor-active-gutter-text, --app-editor-active-line, --app-editor-gutter, --app-editor-gutter-text,
+    --app-editor-selection, --app-icon-muted, --app-meter-good, --app-meter-warn, --app-success-border,
+    --app-success-surface, --app-surface, --app-surface-hover, --app-surface-selected, --app-surface-subtle,
+    --app-text-muted, --app-text-primary, --app-text-secondary, --text-muted, --text-secondary,
+    --app-tooltip-border, --app-tooltip-surface, --app-tooltip-text, --app-warning-border,
+    --app-warning-surface, --blue, --blue-border, --blue-hover,
+    --blue-soft, --blue-strong, --danger, --danger-soft, --line, --line-strong, --selection, --success,
+    --success-soft, --switch-active-surface, --switch-active-thumb, --syntax-comment, --syntax-function,
+    --syntax-keyword, --syntax-number, --syntax-property, --syntax-punctuation, --syntax-string, --syntax-type,
+    --teal, --teal-soft, --terminal-background, --terminal-color, --terminal-cursor, --terminal-dim,
+    --terminal-offline, --terminal-offline-strong, --terminal-path, --terminal-prompt, --terminal-scrollbar,
+    --terminal-success, --terminal-symbol, --violet;
+  transition-duration: 180ms;
+  transition-timing-function: var(--motion-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell.app-theme-transitioning { transition-duration: 0ms !important; }
+}
+button:disabled { color: var(--app-disabled); cursor: not-allowed; }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--blue-strong); outline-offset: -2px; }
+svg { flex-shrink: 0; }
+svg.lucide { stroke-width: 1.8; }
+button { -webkit-tap-highlight-color: transparent; }
+::selection { color: #fff; background: var(--blue-strong); }

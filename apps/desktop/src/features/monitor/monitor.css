@@ -1,0 +1,101 @@
+.monitor-details { display: flex; min-width: 0; min-height: 0; flex-direction: column; border-right: 1px solid var(--line); background: var(--app-surface); }
+.monitor-close { display: flex; min-height: 42px; align-items: center; gap: 8px; padding: 0 9px 0 14px; font-size: 15px; }
+.monitor-close > svg, .monitor-close > button { flex: none; }
+.monitor-close strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+
+.monitor { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; flex: 1; padding: 0 14px; container: monitor-sidebar / inline-size; }
+.monitor-host { display: flex; flex-direction: column; gap: 4px; padding-bottom: 8px; }
+.monitor-host > span { overflow: hidden; color: var(--app-text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.monitor-offline { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 15px; min-height: 180px; color: var(--app-text-secondary); font-size: 15px; text-align: center; }
+.monitor-content { display: flex; flex-direction: column; color: var(--app-text-primary); }
+.monitor-error { margin: 8px 0; padding: 10px 11px; border: 1px solid var(--app-danger-border); border-radius: 6px; background: var(--danger-soft); color: var(--app-text-primary); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.monitor-alert { margin: 8px 0; padding: 10px 11px; border: 1px solid var(--app-warning-border); border-radius: 6px; background: var(--app-warning-surface); color: var(--app-text-primary); font-size: 13px; line-height: 1.45; }
+.monitor-alert ul { margin: 6px 0 0; padding-left: 18px; }
+.monitor-alert li + li { margin-top: 4px; }
+.monitor-loading { padding: 14px 0; color: var(--app-text-muted); font-size: 14px; }
+.monitor-meter { height: 5px; overflow: hidden; border-radius: 999px; background: var(--app-surface-hover); }
+.monitor-meter span { display: block; height: 100%; border-radius: inherit; background: var(--blue); transition: width 180ms ease-out; }
+.monitor-network-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; padding: 1px 0; }
+.monitor-network-row strong { display: flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.monitor-network-row .receive { color: var(--teal); }
+.monitor-network-row .send { color: var(--blue-strong); }
+.monitor-updated { position: sticky; z-index: 2; bottom: 0; display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px; margin-top: auto; padding: 8px 0; border-top: 1px solid var(--line); background: var(--app-surface); color: var(--app-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.monitor-updated > div { display: flex; align-items: center; gap: 6px; color: var(--app-text-primary); }
+.monitor-updated .state-dot { width: 5px; height: 5px; flex-basis: 5px; }
+.monitor-updated .state-dot.warning { background: var(--amber); }
+.monitor-history { padding: 11px 0 7px; border-top: 1px solid var(--line); }
+.monitor-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--app-text-primary); font-size: 14px; }
+.monitor-history-heading > strong { font-weight: 600; }
+.monitor-history-heading .monitor-history-refresh { width: 28px; height: 28px; min-height: 28px; flex: 0 0 28px; }
+.monitor-history-refresh[aria-disabled="true"] { cursor: wait; opacity: .65; }
+.monitor-history-ranges { display: flex; align-items: center; gap: 3px; }
+.monitor-history-ranges button { min-height: 28px; padding: 3px 7px; border: 1px solid transparent; border-radius: 3px; background: transparent; color: var(--app-text-muted); font-size: 12px; white-space: nowrap; transition: background-color 140ms var(--motion-ease), border-color 140ms var(--motion-ease), color 140ms var(--motion-ease); }
+.monitor-history-ranges button:hover { border-color: var(--line); background: var(--app-surface-hover); }
+.monitor-history-ranges button.active { border-color: var(--blue-border); background: var(--blue-soft); color: var(--blue-strong); }
+.monitor-history-legend { display: flex; align-items: center; gap: 14px; margin-top: 8px; color: var(--app-text-primary); font-size: 13px; }
+.monitor-history-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.monitor-history-legend i { width: 9px; height: 3px; border-radius: 3px; background: var(--blue-strong); }
+.monitor-history-legend .memory i { background: var(--violet); }
+.monitor-history-legend.network { margin-top: 4px; }
+.monitor-history-legend .receive i { background: var(--teal); }
+.monitor-history-legend .send i { background: var(--blue-strong); }
+.monitor-history-chart { display: block; width: 100%; height: 58px; overflow: visible; }
+.monitor-history-chart.network { height: 52px; }
+.monitor-history-empty { fill: var(--app-text-muted); font-size: 12px; }
+.monitor-history-chart path { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.monitor-history-chart .monitor-history-grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 4; }
+.monitor-history-chart .cpu { stroke: var(--blue-strong); }
+.monitor-history-chart .memory { stroke: var(--violet); }
+.monitor-history-chart .receive { stroke: var(--teal); }
+.monitor-history-chart .send { stroke: var(--blue-strong); }
+.monitor-history-time-axis { display: flex; justify-content: space-between; padding: 0 2px; color: var(--app-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.monitor-history-error { margin-top: 5px; color: var(--danger); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.monitor-address { display: flex; align-items: center; gap: 6px; }
+.monitor-address b { min-width: 0; color: var(--app-text-secondary); overflow: hidden; font: 13px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.monitor-address button { display: grid; place-items: center; flex: none; min-width: 22px; height: 22px; padding: 0 4px; border: 0; border-radius: 4px; background: transparent; color: var(--app-text-muted); font-size: 12px; }
+.monitor-address button:hover { background: var(--app-surface-hover); color: var(--blue-strong); }
+.monitor-system dl { margin: 0; padding: 2px 0 9px; }
+.monitor-system dl > div { display: grid; min-width: 0; min-height: 22px; grid-template-columns: 44px minmax(0, 1fr); align-items: baseline; gap: 7px; font-size: 12px; }
+.monitor-system dt { color: var(--app-text-muted); }
+.monitor-system dd { overflow: hidden; margin: 0; color: var(--app-text-primary); text-align: right; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.monitor-system .monitor-cpu-info { display: flex; min-width: 0; justify-content: flex-end; gap: 6px; }
+.monitor-cpu-info > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.monitor-cpu-info > b { flex: 0 0 auto; color: var(--app-text-muted); font-size: 12px; font-weight: 400; }
+.monitor-block { position: relative; min-width: 0; border-top: 1px solid var(--row-line); }
+.monitor-block[open] { padding-bottom: 5px; }
+.monitor-block > summary { min-height: 32px; padding: 7px 0 5px; color: var(--app-text-primary); font-size: 13px; font-weight: 600; cursor: pointer; }
+.monitor-block > summary::marker { color: var(--app-icon-muted); font-size: 10px; }
+.monitor-block-controls { display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin: -27px 0 6px auto; padding-left: 4px; width: fit-content; max-width: 65%; }
+.monitor-block-controls select { min-width: 0; max-width: 130px; height: 24px; padding: 1px 4px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--app-text-secondary); font-size: 12px; }
+.monitor-block-controls select:hover { border-color: var(--line); background: var(--app-surface-subtle); }
+.monitor-block-controls .icon-button { width: 24px; height: 24px; min-height: 24px; }
+.monitor-block-controls .icon-button > svg { width: 14px; height: 14px; }
+.monitor-resource { padding: 2px 0 5px; }
+.monitor-resource-label { display: flex; min-width: 0; align-items: baseline; gap: 8px; margin-bottom: 4px; color: var(--app-text-primary); font-size: 12px; }
+.monitor-resource-label > span { min-width: 25%; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.monitor-resource-label > strong { flex: 0 0 auto; font: 500 12px var(--mono); }
+.monitor-resource.memory .monitor-meter span { background: var(--violet); }
+.monitor-resource.swap .monitor-meter span { background: var(--amber); }
+.monitor-resource.disk .monitor-meter span { background: var(--teal); }
+.monitor-resource.is-alert .monitor-meter span { background: var(--danger); }
+.monitor-resource.is-alert .monitor-resource-label > strong { color: var(--danger); }
+.monitor-resource-label > small { overflow: hidden; color: var(--app-text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.monitor-process-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; font-variant-numeric: tabular-nums; }
+.monitor-process-table th, .monitor-process-table td { height: 24px; overflow: hidden; padding: 0 4px; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.monitor-process-table th { background: var(--app-surface-subtle); color: var(--app-text-secondary); font-weight: 500; }
+.monitor-process-table td { color: var(--app-text-primary); }
+.monitor-process-table tr:hover td { background: var(--app-surface-subtle); }
+.monitor-process-table th:first-child, .monitor-process-table td:first-child { text-align: left; }
+.monitor-process-table th:nth-child(2) { width: 20%; }
+.monitor-process-table th:nth-child(3) { width: 22%; }
+.monitor-process-table th:nth-child(4) { width: 30%; }
+.monitor-empty { margin: 3px 0 7px; color: var(--app-text-muted); font-size: 12px; }
+.monitor-history-disclosure .monitor-history { padding-top: 2px; border-top: 0; }
+.monitor-history-disclosure .monitor-history-heading { justify-content: flex-end; }
+.monitor-history-disclosure .monitor-history-heading > strong { display: none; }
+.monitor-history-disclosure .monitor-history-ranges { flex-wrap: wrap; justify-content: flex-end; }
+@container monitor-sidebar (max-width: 245px) {
+  .monitor-refresh-interval { display: none; }
+  .monitor-process-table th, .monitor-process-table td { padding: 0 2px; }
+  .monitor-block-controls { max-width: 100%; margin: 0 0 6px auto; }
+}

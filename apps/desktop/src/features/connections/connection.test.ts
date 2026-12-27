@@ -1,7 +1,64 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { normalizeSqliteTime } from "../../lib/sqliteTime.ts";
-import { connectionAddress, homeConnections, matchesAddress, parseQuickConnect, type Connection } from "./connection.ts";
+import {
+  connectionAddress, groupConnections, homeConnections, isValidConnectionTimeout, matchesAddress, parseQuickConnect,
+  preferredSessionsByHost, type Connection, type SessionStatus,
+} from "./connection.ts";
+
+const example: Connection = {
+  id: "a", name: "订单", hostname: "host", username: "dev", port: 22,
+  groupId: "ops", groupName: "运维", jumpHostId: null, authKind: "password",
+  connectTimeoutSecs: 15, autoReconnect: false, favorite: false, lastConnectedAt: null,
+};
+
+test("新建连接和默认设置允许相同的超时范围", () => {
+  for (const seconds of [1, 15, 120]) assert.ok(isValidConnectionTimeout(seconds));
+  for (const seconds of [0, 121, 1.5, NaN, Infinity]) assert.equal(isValidConnectionTimeout(seconds), false);
+});
+
+test("同一主机优先切回在线终端，其次连接中，状态相同时保留当前标签", () => {
+  const session = (clientKey: string, status: SessionStatus, id = "a") => ({ clientKey, status, host: { id } });
+  const offline = session("copy", "disconnected");
+  const pending = session("retry", "connecting");
+  const online = session("first", "connected");
+  const another = session("second", "connected");
+  const otherHost = session("other", "disconnected", "b");
+  const sessions = [offline, pending, online, another, otherHost];
+  assert.equal(preferredSessionsByHost(sessions, "copy").get("a"), online);
+  assert.equal(preferredSessionsByHost(sessions, "second").get("a"), another);
+  assert.equal(preferredSessionsByHost(sessions, "second").get("b"), otherHost);
+  assert.equal(preferredSessionsByHost([pending, offline], "copy").get("a"), pending);
+  assert.equal(preferredSessionsByHost([], null).size, 0);
+});
+
+test("侧栏能搜完整登录地址、IPv6、自定义端口以及分组，保留空组与失去分组记录的主机", () => {
+  const groups = [
+    { id: "empty", name: "空", sortOrder: 0, connectionCount: 0 },
+    { id: "ops", name: "运维", sortOrder: 1, connectionCount: 1 },
+  ];
+  const ipv6 = { ...example, id: "b", groupId: null, groupName: null, hostname: "2001:db8::2", port: 2222 };
+  const orphan = { ...example, id: "c", hostname: "other", groupId: "missing", groupName: "归档" };
+  const search = (term: string) => groupConnections([orphan, example, ipv6], groups, term);
+  assert.deepEqual(search("").sections.map(({ id }) => id), ["empty", "ops", "missing"]);
+  assert.equal(search("").visibleCount, 3);
+  assert.equal(search("dev@host").visibleCount, 1);
+  assert.equal(search("no results").visibleCount, 0);
+  assert.deepEqual(search("").sections[2]?.hosts, [orphan]);
+  assert.equal(search("").sections[2]?.group, null);
+  for (const input of [" DEV@HOST ", "dev@host:22", "ssh://dev@host", "运维", "hos"]) {
+    assert.deepEqual(search(input).sections.map(({ hosts }) => hosts), [[example]], input);
+  }
+  assert.deepEqual(search("dev@[2001:db8::2]:2222").unassigned, [ipv6]);
+  assert.equal(search("no results").sections.length, 0);
+});
+
+test("最近连接对 SQLite 和带时区的时间按同一时间线排序", () => {
+  const earlier = { ...example, lastConnectedAt: "2026-12-12T16:00:00+08:00" };
+  const later = { ...example, id: "b", lastConnectedAt: "2026-12-12 09:00:00" };
+  const invalid = { ...example, id: "c", lastConnectedAt: "invalid" };
+  assert.deepEqual(homeConnections([invalid, earlier, later], false), [later, earlier, invalid]);
+});
 
 test("快速连接保留用户名、主机和 SSH 端口", () => {
   assert.deepEqual(parseQuickConnect("  demo.example  "), { hostname: "demo.example", username: "", port: 22 });

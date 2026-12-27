@@ -1,13 +1,19 @@
 import { memo, useCallback, useContext, useMemo, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, FileInput, History, Plus, Server, SquareTerminal, Star } from "lucide-react";
+import { ArrowRight, FileInput, Plus, SquareTerminal, Star } from "lucide-react";
 import { isCompositionKey } from "../../lib/keyboard";
 import { LocaleContext, useLocaleText } from "../../lib/localization";
 import { normalizeSqliteTime } from "../../lib/sqliteTime";
-import { connectionAddress, homeConnections, matchesAddress, parseQuickConnect, type Connection, type SshAddress } from "./connection";
+import { ConnectionState } from "./ConnectionState";
+import {
+  connectionAddress, homeConnections, matchesAddress, parseQuickConnect,
+  type Connection, type HostSessions, type SessionStatus, type SshAddress,
+} from "./connection";
 
 type HomeDashboardProps = {
   hosts: Connection[];
-  sessions: { host: Connection; status: string }[];
+  sessionsByHost: HostSessions;
+  sessionCount: number;
+  connectedCount: number;
   loading: boolean;
   error: string;
   favoriteError: { hostId: string; message: string } | null;
@@ -18,7 +24,10 @@ type HomeDashboardProps = {
   onRetryLoad: () => void;
 };
 
-export function HomeDashboard({ hosts, sessions, loading, error, favoriteError, onConnect, onCreate, onImport, onToggleFavorite, onRetryLoad }: HomeDashboardProps) {
+export function HomeDashboard({
+  hosts, sessionsByHost, sessionCount, connectedCount, loading, error, favoriteError,
+  onConnect, onCreate, onImport, onToggleFavorite, onRetryLoad,
+}: HomeDashboardProps) {
   const t = useLocaleText();
   const locale = useContext(LocaleContext);
   const [input, setInput] = useState("");
@@ -31,12 +40,13 @@ export function HomeDashboard({ hosts, sessions, loading, error, favoriteError, 
   const invalid = submitted && !address;
   const entries = useMemo(() => homeConnections(hosts, favorites), [hosts, favorites]);
   const showSaved = !favorites && entries.length === 0 && hosts.length > 0;
-  const rows = address ? hosts.filter((host) => matchesAddress(host, address)) : showSaved ? hosts : entries;
+  const matches = address ? hosts.filter((host) => matchesAddress(host, address)) : [];
+  const choosing = matches.length > 1;
+  const rows = choosing ? matches : showSaved ? hosts : entries;
   const dateFormat = useMemo(() => new Intl.DateTimeFormat(locale === "en_us" ? "en-US" : "zh-CN", {
     month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   }), [locale]);
-  const openHostIds = new Set(sessions.map((session) => session.host.id));
-  const showingFavorites = favorites && !address;
+  const showingFavorites = favorites && !choosing;
   const toggleFavorite = useCallback((host: Connection) => {
     if (showingFavorites) favoritesRef.current?.focus();
     onToggleFavorite(host);
@@ -82,15 +92,15 @@ export function HomeDashboard({ hosts, sessions, loading, error, favoriteError, 
           onChange={(event) => { setInput(event.target.value); setSubmitted(false); }}
           onKeyDown={(event) => { if (event.key === "Escape" && !isCompositionKey(event.nativeEvent)) { setSubmitted(false); setInput(""); } }} />
       </label>
-      <button className="primary-button" type="submit" disabled={loading || Boolean(error)}><ArrowRight size={17} />{t("连接")}</button>
+      <button className="primary-button" type="submit" disabled={loading || Boolean(error)}>{t("连接")}<ArrowRight size={16} /></button>
     </form>
     {invalid && <p className="home-dashboard-error" id="quick-connect-error" role="alert">{t("请输入主机地址，或使用 用户名@主机地址:端口")}</p>}
     <div className="home-filters">
-      <button type="button" aria-pressed={!address && !favorites} onClick={() => showList(false)}>{t(showSaved ? "已保存的服务器" : "最近连接")}</button>
-      <button type="button" ref={favoritesRef} aria-pressed={!address && favorites} onClick={() => showList(true)}>{t("我的收藏")}</button>
-      {sessions.length > 0 && <span>{t("打开的终端")} {sessions.length} · {t("已连接")} {sessions.filter((session) => session.status === "connected").length}</span>}
+      <button type="button" aria-pressed={!choosing && !favorites} onClick={() => showList(false)}>{t(showSaved ? "已保存的服务器" : "最近连接")}</button>
+      <button type="button" ref={favoritesRef} aria-pressed={showingFavorites} onClick={() => showList(true)}>{t("我的收藏")}</button>
+      {sessionCount > 0 && <span>{t("打开的终端")} {sessionCount} · {t("已连接")} {connectedCount}</span>}
     </div>
-    {address && <p className="home-dashboard-message" role="status">{t("匹配到多个连接，请选择一个")}</p>}
+    {choosing && <p className="home-dashboard-message" role="status">{t("匹配到多个连接，请选择一个")}</p>}
     <div className="home-dashboard-list" ref={listRef}>
       {loading && hosts.length === 0 && <p className="home-dashboard-message" role="status">{t("正在读取已保存的服务器…")}</p>}
       {error && <>
@@ -98,9 +108,9 @@ export function HomeDashboard({ hosts, sessions, loading, error, favoriteError, 
         <button className="secondary-button connection-list-retry" type="button" aria-disabled={loading || undefined} onClick={onRetryLoad}>{t("重新读取连接列表")}</button>
       </>}
       {!error && !loading && rows.length === 0 && <div className="home-dashboard-empty">
-        {favorites ? <Star size={24} /> : <History size={24} />}
-        <strong>{t(favorites ? "还没有收藏的服务器" : "还没有最近连接的服务器")}</strong>
-        <p>{t(favorites ? "选择服务器名称旁的星标，即可加入收藏。" : "连接过的服务器会按上次连接时间排列。")}</p>
+        {favorites ? <Star size={28} /> : <SquareTerminal size={32} />}
+        <strong>{t(favorites ? "还没有收藏的服务器" : "连接第一台服务器")}</strong>
+        <p>{t(favorites ? "选择服务器名称旁的星标，即可加入收藏。" : "在上方输入 SSH 地址，或新建连接并保存登录信息。")}</p>
       </div>}
       {!error && rows.length > 0 && <>
         <div className="home-columns home-list-heading" aria-hidden="true">
@@ -110,7 +120,7 @@ export function HomeDashboard({ hosts, sessions, loading, error, favoriteError, 
         {rows.map((host) => <HomeConnectionRow
           key={host.id}
           host={host}
-          open={openHostIds.has(host.id)}
+          status={sessionsByHost.get(host.id)?.status}
           dateFormat={dateFormat}
           error={favoriteError?.hostId === host.id ? favoriteError.message : undefined}
           onConnect={onConnect}
@@ -123,12 +133,12 @@ export function HomeDashboard({ hosts, sessions, loading, error, favoriteError, 
 
 type HomeConnectionRowProps = Pick<HomeDashboardProps, "onConnect" | "onToggleFavorite"> & {
   host: Connection;
-  open: boolean;
+  status?: SessionStatus;
   dateFormat: Intl.DateTimeFormat;
   error?: string;
 };
 
-const HomeConnectionRow = memo(function HomeConnectionRow({ host, open, dateFormat, error, onConnect, onToggleFavorite }: HomeConnectionRowProps) {
+const HomeConnectionRow = memo(function HomeConnectionRow({ host, status, dateFormat, error, onConnect, onToggleFavorite }: HomeConnectionRowProps) {
   const t = useLocaleText();
   const locale = useContext(LocaleContext);
   const endpoint = connectionAddress(host);
@@ -141,12 +151,12 @@ const HomeConnectionRow = memo(function HomeConnectionRow({ host, open, dateForm
       <Star size={16} fill={host.favorite ? "currentColor" : "none"} />
     </button>
     <button type="button" className="home-columns home-dashboard-host" onClick={() => onConnect(host)} title={`${host.name}\n${endpoint} · ${group}`}>
-      <span className="home-name"><Server size={15} /><span>{host.name}</span></span>
-      <span>{endpoint}</span><span className="home-group">{group}</span>
+      <span className="home-name">{host.name}</span>
+      <span className="home-endpoint">{endpoint}</span><span className="home-group">{group}</span>
       {date && !Number.isNaN(date.getTime())
         ? <time className="home-time" dateTime={date.toISOString()} title={date.toLocaleString(locale === "en_us" ? "en-US" : "zh-CN")}>{dateFormat.format(date)}</time>
         : <span className="home-time">—</span>}
-      <span className="home-action"><SquareTerminal size={15} />{t(open ? "切换" : "连接")}</span>
+      <span className="home-action"><ConnectionState status={status} />{t(status ? "切换" : "连接")}</span>
     </button>
     {error && <p className="home-dashboard-error" role="alert">{t(error)}</p>}
   </div>;
