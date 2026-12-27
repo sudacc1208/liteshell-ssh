@@ -4,6 +4,42 @@ export type AppLocale = "zh_cn" | "en_us";
 
 export const LocaleContext = createContext<AppLocale>("zh_cn");
 
+// 确认提示使用内部名称，两种语言都需要完整模板才能填入操作对象和数量
+const prompts = new Map<string, Record<AppLocale, string>>([
+  ["快捷命令删除确认", {
+    zh_cn: "确定删除快捷命令「{name}」吗？",
+    en_us: "Delete quick command “{name}”?",
+  }],
+  ["同步确认摘要", {
+    zh_cn: "将传输 {files} 个文件，新建 {directories} 个文件夹，覆盖 {overwrites} 个文件。不会删除文件。确定继续吗？",
+    en_us: "Transfer {files} files and create {directories} folders, overwriting {overwrites} files? No files will be deleted.",
+  }],
+  ["连接删除确认", {
+    zh_cn: "确定删除连接「{name}」吗？该连接的端口转发将停止，已保存的凭据也会删除。",
+    en_us: "Delete connection “{name}”? This also stops its port forwards and removes its saved credentials.",
+  }],
+  ["分组删除确认", {
+    zh_cn: "确定删除分组「{name}」吗？组内 {count} 个连接将移至「未分组」。",
+    en_us: "Delete group “{name}”? Its {count} connection(s) will move to Ungrouped.",
+  }],
+  ["覆盖冲突确认", {
+    zh_cn: "{location}已有 {count} 个同名文件，确认覆盖吗？",
+    en_us: "There are {count} files with the same name in {location}. Overwrite?",
+  }],
+  ["删除所选项目确认", {
+    zh_cn: "确定删除选中的 {count} 项吗？",
+    en_us: "Delete {count} selected items?",
+  }],
+  ["主机密钥变更警告", {
+    zh_cn: "「{name}」的主机密钥已变化。请通过可信渠道核实新指纹，确认无误后再替换已保存的密钥。",
+    en_us: "The host key provided by \"{name}\" differs from the saved key. Verify the server change through a trusted channel before confirming.",
+  }],
+  ["首次连接主机密钥警告", {
+    zh_cn: "首次连接「{name}」。请通过可信渠道核对下方指纹，确认连接的是目标服务器。",
+    en_us: "First connection to \"{name}\". Verify the fingerprint below through a trusted channel to confirm it belongs to the intended server.",
+  }],
+]);
+
 const englishText: Record<string, string> = {
   "应用操作": "App actions",
   "窗口控制": "Window controls",
@@ -844,7 +880,6 @@ const englishText: Record<string, string> = {
   "最多保存 100 条快捷命令": "You can save up to 100 quick commands.",
   "无法保存快捷命令": "Could not save quick commands on this device.",
   "无法访问剪贴板，快捷命令未复制": "Could not access the clipboard; the quick command was not copied.",
-  "快捷命令删除确认": "Delete quick command “{name}”?",
   "确认后将命令插入当前终端。终端程序可能会立即处理输入：": "Review the command before inserting it into the terminal. A running terminal program may process it immediately:",
   "确认插入快捷命令": "Confirm quick command insertion",
   "插入终端": "Insert into terminal",
@@ -884,7 +919,6 @@ const englishText: Record<string, string> = {
   "按相对路径比较文件名、大小和修改时间；不读取文件内容，同步也不会删除文件。": "Compares relative paths, file sizes, and modification times. File contents are not read. Synchronization never deletes files.",
   "确认上传同步": "Confirm upload sync",
   "确认下载同步": "Confirm download sync",
-  "同步确认摘要": "Transfer {files} files and create {directories} folders, overwriting {overwrites} files? No files will be deleted.",
   "个文件": "files",
   "个文件夹": "folders",
   "操作已取消": "Operation cancelled",
@@ -949,12 +983,8 @@ const englishText: Record<string, string> = {
   "目标文件已存在，确认覆盖吗？": "The destination file already exists. Overwrite?",
   "确认覆盖远程文件吗？": "Overwrite the remote file?",
   "确认删除": "Confirm deletion",
-  "连接删除确认": "Delete connection \"{name}\"? This also removes the saved system credentials.",
-  "分组删除确认": "Delete group \"{name}\"? {count} connections will be removed from the group.",
-  "覆盖冲突确认": "There are {count} files with the same name in {location}. Overwrite?",
   "本地": "the local folder",
   "远程": "the remote folder",
-  "删除所选项目确认": "Delete {count} selected items?",
   "还有 {count} 项": "{count} more items",
   "已删除 {count} 项，后续操作已停止：": "Deleted {count} items. Remaining operations stopped: ",
   "正在删除第 {current}/{total} 项：": "Deleting item {current}/{total}: ",
@@ -980,11 +1010,11 @@ const englishText: Record<string, string> = {
   "切换到 {name}": "Switch to {name}",
   "管理连接 {name}": "Manage connection {name}",
   "管理分组 {name}": "Manage group {name}",
-  "主机密钥变更警告": "The host key provided by \"{name}\" differs from the saved key. Verify the server change through a trusted channel before confirming.",
-  "首次连接主机密钥警告": "First connection to \"{name}\". Verify the fingerprint below through a trusted channel to confirm it belongs to the intended server.",
 };
 
 export function translateText(locale: AppLocale, text: string): string {
+  const prompt = prompts.get(text);
+  if (prompt) return prompt[locale];
   if (locale !== "en_us") return text;
   const jumpHostKey = text.match(/^跳板机「(.+)」的主机密钥未确认或已变化(?:（已确认指纹：(.+)）)?，当前指纹为 (.+)。请先直接连接该跳板机并核对指纹$/);
   if (jumpHostKey) {

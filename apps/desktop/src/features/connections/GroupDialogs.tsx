@@ -119,7 +119,10 @@ export function GroupDialog({ group, onClose, onSaved, onNotify }: {
   };
 
   const remove = async () => {
-    if (!group || !(await confirm({ title: t("删除分组"), message: t("分组删除确认").replace("{name}", group.name).replace("{count}", String(group.connectionCount)), kind: "warning" }))) return;
+    if (!group) return;
+    // 最后填入分组名，保留名称中的占位符和特殊字符
+    const message = t("分组删除确认").replace("{count}", String(group.connectionCount)).replace("{name}", () => group.name);
+    if (!(await confirm({ title: t("删除分组"), message, kind: "warning" }))) return;
     setSaving(true);
     setError('');
     setNameError('');

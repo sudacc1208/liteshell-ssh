@@ -35,7 +35,7 @@ export function useWorkspaceClose<S extends CloseSession>({
           title,
           kind: "warning",
           message: clientKey
-            ? t("关闭「{name}」可能中断正在运行的命令。确定关闭吗？").replace("{name}", getLabel(running[0]!))
+            ? t("关闭「{name}」可能中断正在运行的命令。确定关闭吗？").replace("{name}", () => getLabel(running[0]!))
             : t("退出可能中断 {count} 个会话中正在运行的命令。确定退出吗？").replace("{count}", String(running.length)),
         }),
       }, clientKey);

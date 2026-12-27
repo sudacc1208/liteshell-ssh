@@ -1649,7 +1649,7 @@ function App() {
   }, []);
 
   const removeConnection = async (connection: Connection) => {
-    if (!(await confirm({ title: t("删除连接"), message: t("连接删除确认").replace("{name}", connection.name), kind: "warning" }))) return;
+    if (!(await confirm({ title: t("删除连接"), message: t("连接删除确认").replace("{name}", () => connection.name), kind: "warning" }))) return;
     try {
       await invoke("delete_connection", { id: connection.id });
       setConnectionActionMessage((current) => current?.hostId === connection.id ? null : current);
@@ -2689,8 +2689,8 @@ function App() {
         {hostKeyPrompt && <>
           <div className="dialog-heading"><h2 id="host-key-title">{hostKeyPrompt.previousFingerprint ? t("服务器主机密钥已变更") : t("确认服务器主机密钥")}</h2><button className="icon-button" aria-label={t("关闭")} disabled={confirmingHostKey} onClick={rejectHostKey}><X size={17} /></button></div>
           <p className={`host-key-warning${hostKeyPrompt.previousFingerprint ? " is-changed" : ""}`} role={hostKeyPrompt.previousFingerprint ? "alert" : undefined}>{hostKeyPrompt.previousFingerprint
-            ? t("主机密钥变更警告").replace("{name}", hostKeyPrompt.hostName)
-            : t("首次连接主机密钥警告").replace("{name}", hostKeyPrompt.hostName)}</p>
+            ? t("主机密钥变更警告").replace("{name}", () => hostKeyPrompt.hostName)
+            : t("首次连接主机密钥警告").replace("{name}", () => hostKeyPrompt.hostName)}</p>
           {hostKeyPrompt.previousFingerprint && <div className="host-key-value host-key-value--previous"><strong>{t("已保存的指纹")}</strong><code>{hostKeyPrompt.previousFingerprint}</code></div>}
           <div className={`host-key-value${hostKeyPrompt.previousFingerprint ? " host-key-value--changed" : ""}`}><strong>{hostKeyPrompt.previousFingerprint ? t("新指纹") : t("服务器指纹")} · {hostKeyPrompt.algorithm}</strong><code>{hostKeyPrompt.fingerprint}</code></div>
           <p className="dialog-note">{t("未确认前，LiteShell 不会发送登录凭据。")}{hostKeyPrompt.origin === "terminal" ? t("确认后会重新发起终端连接。") : hostKeyPrompt.origin === "monitor" ? t("确认后会重新读取系统指标。") : hostKeyPrompt.origin === "sftp" ? t("确认后会继续远程文件操作。") : t("确认后会重新启动端口转发。")}</p>

@@ -173,7 +173,7 @@ export function CommandSnippetDialog({ visible, closeRequest, onClose, onInsert 
   };
 
   const deleteSnippet = async () => {
-    if (!editingSnippet || isDirty || !(await askConfirm(t("删除"), t("快捷命令删除确认").replace("{name}", editingSnippet.name)))) return;
+    if (!editingSnippet || isDirty || !(await askConfirm(t("删除"), t("快捷命令删除确认").replace("{name}", () => editingSnippet.name)))) return;
     const next = snippets.filter((snippet) => snippet.id !== editingSnippet.id);
     if (!persistCommandSnippets(next)) {
       setError("无法保存快捷命令");
