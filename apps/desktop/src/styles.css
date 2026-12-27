@@ -887,6 +887,9 @@ button { -webkit-tap-highlight-color: transparent; }
 .remote-directory-toolbar .remote-directory-path-form { min-width: 0; flex: 1 1 0; }
 .remote-directory-toolbar .remote-directory-path-form input, .remote-directory-toolbar .remote-directory-search, .remote-breadcrumbs { height: 32px; border-radius: var(--radius-control); background: var(--app-surface); }
 .remote-directory-toolbar .remote-directory-button { min-width: 32px; height: 32px; }
+.remote-directory-toolbar .remote-follow-toggle { flex: none; }
+.remote-directory-toolbar .remote-follow-toggle[aria-pressed="true"] { border-color: var(--blue-border); background: var(--blue-soft); color: var(--blue-strong); }
+.remote-directory-toolbar .remote-follow-toggle[aria-pressed="false"] svg { color: var(--app-text-muted); }
 .remote-breadcrumbs { display: flex; align-items: center; min-width: 0; flex: 1; padding: 0 3px; border: 1px solid var(--line); }
 .remote-path-segments { display: flex; align-items: center; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .remote-breadcrumbs button { min-width: 24px; height: 24px; padding: 0 6px; border: 0; border-radius: 4px; background: transparent; color: var(--app-text-primary); font-size: 14px; }
@@ -939,7 +942,11 @@ button { -webkit-tap-highlight-color: transparent; }
 .remote-directory-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; }
 .remote-directory-actions .remote-upload-button:not(:disabled) { border-color: var(--blue-border); background: var(--blue-soft); color: var(--blue-strong); }
 .remote-directory-actions .remote-upload-button:hover:not(:disabled) { background: var(--blue-hover); }
-@container remote-directory-toolbar (max-width: 895px) {
+@container remote-directory-toolbar (max-width: 1040px) {
+  .remote-directory-actions .directory-sync-start-button:lang(en) > span { display: none; }
+}
+@container remote-directory-toolbar (max-width: 920px) {
+  .remote-follow-toggle > span { display: none; }
   .remote-directory-actions .directory-sync-start-button > span { display: none; }
 }
 @container remote-directory-toolbar (max-width: 780px) {

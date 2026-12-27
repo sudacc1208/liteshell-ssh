@@ -8,6 +8,7 @@ import { MAX_AUTO_RECONNECT_ATTEMPTS, ReconnectScheduler } from "./reconnectPoli
 import { deferTerminalStart, resetTerminalDisplayForReconnect, terminalNormalScreenSequence } from "./terminalStartLifecycle";
 import { consumeTerminalCommandHistoryInput } from "./terminalCommandHistory";
 import { TerminalCommandBar } from "./TerminalCommandBar";
+import { watchTerminalDirectory, type TerminalDirectory } from "./terminalDirectory";
 import type { CommandHistory } from "./CommandHistoryDialog";
 import { isRecognizedShellPrompt, refreshTerminalCursor, terminalInputLine, TerminalOutput } from "./terminalOutput";
 import { fitTerminalToPty, TerminalResizeQueue } from "./terminalResize";
@@ -58,6 +59,7 @@ export function TerminalSession({
   onClosed,
   onReconnect,
   onTaskActivityChange,
+  onDirectoryChange,
   onCommandExecuted,
 }: {
   clientKey: string;
@@ -82,6 +84,7 @@ export function TerminalSession({
   onClosed: (clientKey: string, reason: string | null) => void;
   onReconnect: (clientKey: string) => void;
   onTaskActivityChange: (clientKey: string, hasRunningTask: boolean) => void;
+  onDirectoryChange: (clientKey: string, sessionId: string, directory: TerminalDirectory | null) => void;
   onCommandExecuted: (clientKey: string, command: string) => void;
 }) {
   const t = useLocaleText();
@@ -439,10 +442,12 @@ export function TerminalSession({
     let channelClosed = false;
     let startupOutput: Uint8Array[] | undefined = [];
     const output = new Channel<TerminalStreamMessage>();
-    const terminalOutput = new TerminalOutput(terminal, () => themeRef.current, () => {
+    let directoryWatcher: ReturnType<typeof watchTerminalDirectory> | undefined;
+    const terminalOutput = new TerminalOutput(terminal, () => themeRef.current, (prompt) => {
       shellPromptDetectedRef.current = true;
-        commandHistoryDraftRef.current = "";
-        commandHistoryCaptureRef.current = true;
+      commandHistoryDraftRef.current = "";
+      commandHistoryCaptureRef.current = true;
+      directoryWatcher?.onPrompt(prompt);
       onTaskActivityChangeRef.current(clientKey, false);
     });
     terminalOutputRef.current = terminalOutput;
@@ -461,6 +466,8 @@ export function TerminalSession({
         flushStartupOutput();
         terminalOutput.dispose();
         channelClosed = true;
+        directoryWatcher?.dispose();
+        directoryWatcher = undefined;
         resizeQueue.disconnect();
         shellPromptDetectedRef.current = false;
         commandHistoryDraftRef.current = "";
@@ -494,6 +501,9 @@ export function TerminalSession({
             return;
           }
           sessionIdRef.current = result.sessionId;
+          directoryWatcher = watchTerminalDirectory(terminal, (directory) => {
+            if (!disposed && !channelClosed) onDirectoryChange(clientKey, result.sessionId, directory);
+          });
           resizeQueue.connect(result.sessionId, size);
           flushStartupOutput();
           setResizeError("");
@@ -530,10 +540,11 @@ export function TerminalSession({
       cancelScheduledStart();
       reconnectScheduler.cancelRetry(false);
       startupOutput = undefined;
+      directoryWatcher?.dispose();
       terminalOutput.dispose();
       if (terminalOutputRef.current === terminalOutput) terminalOutputRef.current = null;
     };
-  }, [attempt, clientKey, fitAndResize, host.id, reconnectScheduler, resizeQueue]);
+  }, [attempt, clientKey, fitAndResize, host.id, onDirectoryChange, reconnectScheduler, resizeQueue]);
 
   const warning = inputError || resizeError;
   const view = <div className="terminal-session-view">

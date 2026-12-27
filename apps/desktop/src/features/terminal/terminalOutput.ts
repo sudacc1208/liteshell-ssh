@@ -40,7 +40,7 @@ export class TerminalOutput {
   private pendingSgrSequence = "";
   private readonly terminal: TerminalOutputTarget;
   private readonly getTheme: () => "light" | "dark";
-  private readonly onPromptDetected: () => void;
+  private readonly onPromptDetected: (prompt: string) => void;
 
   private get ansiStyleMayBeActive() {
     return this.activeAnsiStyles.size > 0 || this.pendingSgrSequence.length > 0;
@@ -49,7 +49,7 @@ export class TerminalOutput {
   constructor(
     terminal: TerminalOutputTarget,
     getTheme: () => "light" | "dark",
-    onPromptDetected: () => void,
+    onPromptDetected: (prompt: string) => void,
   ) {
     this.terminal = terminal;
     this.getTheme = getTheme;
@@ -127,7 +127,7 @@ export class TerminalOutput {
     const revision = this.writeRevision + 1;
     this.write(text, () => {
       if (this.closed || this.terminal.buffer.active.type !== "normal" || terminalInputLine(this.terminal) !== prompt) return;
-      this.onPromptDetected();
+      this.onPromptDetected(prompt);
       // 后续远端输出可能已经开始新的控制序列
       if (canRestoreCursor && this.writeRevision === revision) showTerminalCursor(this.terminal);
     });

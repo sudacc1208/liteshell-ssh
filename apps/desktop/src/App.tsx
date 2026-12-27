@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
+import { resolveTerminalDirectory, type TerminalDirectory } from "./features/terminal/terminalDirectory";
 import type { TerminalSessionResult } from "./features/terminal/TerminalSession";
 import { shouldSampleSelectedHostMetrics, type MonitorSessionStatus } from "./features/monitor/monitorSampling";
 import { MonitorNetworkTrend, MonitorTrend } from "./features/monitor/MonitorTrend";
@@ -210,6 +211,7 @@ type TerminalSessionEntry = {
   sessionId: string;
   status: "connecting" | "connected" | "disconnected";
   hasRunningTask: boolean;
+  directory: TerminalDirectory | null;
   message: string;
 };
 type TerminalTextInsertRequest = { requestId: number; clientKey: string; text: string };
@@ -2043,6 +2045,7 @@ function App() {
       sessionId: "",
       status: "connecting",
       hasRunningTask: false,
+      directory: null,
       message: "正在建立 SSH 终端…",
     }]);
     selectTerminalSession(clientKey);
@@ -2155,7 +2158,7 @@ function App() {
       if (session.clientKey !== clientKey) return session;
       switch (result.status) {
         case "connected":
-          return { ...session, sessionId: result.sessionId, status: "connected", hasRunningTask: false, message: "" };
+          return { ...session, sessionId: result.sessionId, status: "connected", hasRunningTask: false, directory: null, message: "" };
         case "authentication_rejected":
           return { ...session, sessionId: "", status: "disconnected", hasRunningTask: false, message: "SSH 服务器拒绝了此认证方式或凭据" };
         case "host_key_confirmation_required":
@@ -2183,9 +2186,19 @@ function App() {
   const onTerminalClosed = (clientKey: string, reason: string | null) => {
     if (activeTerminalKeyRef.current === clientKey) setCommandHistoryDialogOpen(false);
     updateTerminalSessions((sessions) => sessions.map((session) => session.clientKey === clientKey
-      ? { ...session, sessionId: "", status: "disconnected", hasRunningTask: false, message: reason ? `SSH 会话已断开：${reason}` : "SSH 会话已断开" }
+      ? { ...session, sessionId: "", status: "disconnected", hasRunningTask: false, directory: null, message: reason ? `SSH 会话已断开：${reason}` : "SSH 会话已断开" }
       : session));
   };
+
+  const onTerminalDirectoryChange = useCallback((clientKey: string, sessionId: string, directory: TerminalDirectory | null) => {
+    updateTerminalSessions((sessions) => {
+      const session = sessions.find((item) => item.clientKey === clientKey);
+      if (!session || session.status !== "connected" || session.sessionId !== sessionId) return sessions;
+      if (session.directory?.hostname === directory?.hostname && session.directory?.username === directory?.username
+        && session.directory?.path === directory?.path) return sessions;
+      return sessions.map((item) => item === session ? { ...session, directory } : item);
+    });
+  }, [updateTerminalSessions]);
 
   const onTerminalTaskActivityChange = useCallback((clientKey: string, hasRunningTask: boolean) => {
     updateTerminalSessions((sessions) => {
@@ -2609,6 +2622,7 @@ function App() {
                       onClosed={onTerminalClosed}
                       onReconnect={reconnectTerminal}
                       onTaskActivityChange={onTerminalTaskActivityChange}
+                      onDirectoryChange={onTerminalDirectoryChange}
                       onCommandExecuted={onTerminalCommandExecuted}
                     />
                   </Suspense>
@@ -2668,6 +2682,10 @@ function App() {
             const sessionForwardFeedback = localForwardFeedbackBySession[session.clientKey] ?? { error: "", message: "" };
             const sessionForwardListError = forwardListFailure?.sessionKey === session.clientKey ? forwardListFailure.message : "";
             const operationLogEntries = hostOperationLogs[sessionHost.id] ?? [];
+            const monitorKey = getMonitorCacheKey(session.host);
+            const terminalDirectory = sessionIsActive && sessionPane === "文件" && sessionSshSessionId && monitorKey === getMonitorCacheKey(sessionHost)
+              ? resolveTerminalDirectory(session.directory, session.host, monitorSamples[monitorKey]?.metrics.hostname)
+              : null;
             const shouldMountFilePane = sessionIsActive && sessionPane === "文件" || Boolean(visitedFilePaneBySession[session.clientKey]);
             return <section key={session.clientKey} className="utility-panel" style={{ display: sessionIsActive ? undefined : "none" }} aria-label={`${getTerminalLabel(session)} ${t("会话工具")}`}>
               <div className="utility-heading"><div className="utility-tabs" role="tablist" aria-label={`${getTerminalLabel(session)} ${t("工作区面板")}`}>
@@ -2688,7 +2706,7 @@ function App() {
               </div></div>
               <div id={`utility-content-${session.clientKey}`} className="utility-content" role="tabpanel" aria-labelledby={`workspace-tab-${session.clientKey}-${panes.indexOf(sessionPane)}`}>
                 <div className="file-manager-split" hidden={sessionPane !== "文件"}>
-                  {shouldMountFilePane && <RemoteDirectoryPane key={`tab:${session.clientKey}:host:${sessionHost.id}`} host={sessionHost} sessionClientKey={session.clientKey} appTheme={applicationPreferences.theme} connectionKey={sessionConnectionKey} sessionId={sessionSshSessionId} connectionContextVersion={sftpConnectionContextVersionsByHost[sessionHost.id] ?? 0} reloadKey={sftpReloadCountsBySession[session.clientKey] ?? 0} selectedPaths={sessionSelectedPaths} clipboard={sessionClipboard} onSelectEntries={(entries) => {
+                  {shouldMountFilePane && <RemoteDirectoryPane key={`tab:${session.clientKey}:host:${sessionHost.id}`} host={sessionHost} terminalDirectory={terminalDirectory} sessionClientKey={session.clientKey} appTheme={applicationPreferences.theme} connectionKey={sessionConnectionKey} sessionId={sessionSshSessionId} connectionContextVersion={sftpConnectionContextVersionsByHost[sessionHost.id] ?? 0} reloadKey={sftpReloadCountsBySession[session.clientKey] ?? 0} selectedPaths={sessionSelectedPaths} clipboard={sessionClipboard} onSelectEntries={(entries) => {
                     const paths = entries.map((entry) => entry.path);
                     setSelectedRemotePathsBySession((current) => {
                       if (paths.length > 0) return { ...current, [session.clientKey]: paths };
