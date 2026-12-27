@@ -3,7 +3,6 @@ import { createPortal, flushSync } from "react-dom";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, ArrowLeftRight, ArrowRight, Bookmark, ChevronUp, ClipboardPaste, Copy, Download, Eye, FolderOpen, FolderPlus, Link2, Pencil, Pin, RefreshCw, Scissors, Search, Trash2, Upload, X } from "lucide-react";
 import { isCompositionKey } from "../../lib/keyboard";
@@ -13,7 +12,7 @@ import { FileEntryIcon } from "./FileEntryIcon";
 import { formatRemotePermissions, remotePathSegments, remotePermissionBits } from "./remoteDirectoryDisplay";
 import { RemoteDirectoryTree } from "./RemoteDirectoryTree";
 import { DirectorySyncDialog } from "./DirectorySyncDialog";
-import { buildRemoteTextFilePreviewUrl } from "./remoteTextFilePreviewUrl";
+import { openRemoteTextFilePreview } from "./remoteTextFilePreviews";
 import { appendRemoteDirectoryPage, createRemoteDirectoryCacheKey, createRemoteDirectoryPageRequest, createRemoteDirectoryRequestKey, type RemoteDirectoryListing } from "./remoteDirectoryRequest";
 import type { RemoteTextFilePreviewRequest } from "./RemoteTextFileWindow";
 import { isWindowsCompatibleRelativePath, type LocalDirectoryEntry, type SyncDirection } from "./directorySync";
@@ -1294,36 +1293,23 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
     setOperationMessage("");
     const sourceIsCurrent = () => uploadContextRef.current?.cacheKey === cacheKey;
     try {
-      const previewBinding = await invoke<RemoteTextFilePreviewRequest["previewBinding"] | null>(
-        "get_remote_text_file_preview_binding", { id: hostId, sessionId },
-      );
-      if (!sourceIsCurrent()) return;
-      if (previewBinding && previewBinding.clientKey !== sessionClientKey) {
-        setOperationMessage("连接配置已发生变化或终端会话已断开，请重新连接后重试");
-        return;
-      }
-      const request: RemoteTextFilePreviewRequest = {
-        connectionId: hostId,
-        sessionId,
-        ...(previewBinding ? { previewBinding } : {}),
-        entry: { name: entry.name, path: entry.path, kind: "file", size: entry.size },
-        locale,
-        theme: appTheme,
-      };
-      const previewWindow = new WebviewWindow(`file-preview-${sessionClientKey}-${crypto.randomUUID().replaceAll("-", "")}`, {
-        url: buildRemoteTextFilePreviewUrl(request),
-        title: `${entry.name} - LiteShell`,
-        width: 1120,
-        height: 780,
-        minWidth: 640,
-        minHeight: 420,
-        center: true,
-        resizable: true,
-        minimizable: true,
-        maximizable: true,
-      });
-      await previewWindow.once("tauri://error", () => {
-        if (sourceIsCurrent()) setOperationMessage("无法打开文件预览窗口");
+      await openRemoteTextFilePreview(sessionClientKey, async () => {
+        const previewBinding = await invoke<RemoteTextFilePreviewRequest["previewBinding"] | null>(
+          "get_remote_text_file_preview_binding", { id: hostId, sessionId },
+        );
+        if (!sourceIsCurrent()) return null;
+        if (previewBinding && previewBinding.clientKey !== sessionClientKey) {
+          setOperationMessage("连接配置已发生变化或终端会话已断开，请重新连接后重试");
+          return null;
+        }
+        return {
+          connectionId: hostId,
+          sessionId,
+          ...(previewBinding ? { previewBinding } : {}),
+          entry: { name: entry.name, path: entry.path, kind: "file", size: entry.size },
+          locale,
+          theme: appTheme,
+        };
       });
     } catch (reason) {
       if (sourceIsCurrent()) setOperationMessage(`无法预览文件：${String(reason)}`);

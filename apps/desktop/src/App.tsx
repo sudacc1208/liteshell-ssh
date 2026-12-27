@@ -3,7 +3,7 @@ import {
   type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
+import { useWorkspaceClose } from "./features/terminal/useWorkspaceClose";
 import { resolveTerminalDirectory, type TerminalDirectory } from "./features/terminal/terminalDirectory";
 import type { TerminalSessionResult } from "./features/terminal/TerminalSession";
 import { shouldSampleSelectedHostMetrics } from "./features/monitor/monitorSampling";
@@ -27,7 +27,7 @@ import { RemoteDirectoryPane, type RemoteFileClipboard, type SftpHostKeyEvent } 
 import { sftpSessionKeysForHostKeyConfirmation } from "./features/sftp/sftpHostKeyRefresh";
 import { TransferQueuePane } from "./features/sftp/TransferQueuePane";
 import {
-  canCancelFileTransfer, canRetryFileTransfer, isFinishedFileTransfer, pendingTransfersForSession,
+  canCancelFileTransfer, canRetryFileTransfer, isFinishedFileTransfer,
   type FileTransferQueueItem, type FileTransferRequest, type FileTransferResult,
   type FileTransferStreamMessage, type QueuedFileTransfer,
 } from "./features/sftp/transferTypes";
@@ -199,6 +199,13 @@ const mcpClientOptions: Record<McpClientKey, { label: string; target: string }> 
   claudeCode: { label: "Claude Code", target: "项目根目录 .mcp.json" },
   cursor: { label: "Cursor", target: "项目目录 .cursor\\mcp.json" },
 };
+function removeSessionKey<T>(state: Record<string, T>, clientKey: string) {
+  if (!(clientKey in state)) return state;
+  const next = { ...state };
+  delete next[clientKey];
+  return next;
+}
+
 type TerminalSessionEntry = {
   clientKey: string;
   host: Connection;
@@ -297,7 +304,7 @@ function formatAuditTime(value: string, locale: AppLocale) {
 }
 
 function App() {
-  const { alert, confirm } = useMessageDialogs();
+  const { confirm } = useMessageDialogs();
   const [hosts, setHosts] = useState<Connection[]>([]);
   const [groups, setGroups] = useState<ConnectionGroup[]>([]);
   const [storedWorkspaceLayout, setStoredWorkspaceLayout] = useState<WorkspaceLayoutPreferences | null>(null);
@@ -1921,10 +1928,7 @@ function App() {
   const handleTerminalSearchOpenChange = useCallback((clientKey: string, open: boolean) => {
     setTerminalSearchOpenByClient((current) => {
       if (open) return current[clientKey] ? current : { ...current, [clientKey]: true };
-      if (!current[clientKey]) return current;
-      const next = { ...current };
-      delete next[clientKey];
-      return next;
+      return removeSessionKey(current, clientKey);
     });
   }, []);
 
@@ -2091,136 +2095,40 @@ function App() {
     setRenamingTerminalKey("");
   };
 
-  const closeTerminal = useCallback(async (clientKey: string, closeButton: HTMLButtonElement) => {
-    let session = terminalSessionsRef.current.find((item) => item.clientKey === clientKey);
+  const canCloseSession = useWorkspaceClose({
+    sessions: terminalSessionsRef,
+    transfers: fileTransfersRef,
+    getLabel: getTerminalLabel,
+    t,
+    showSession: (clientKey, showTransfers) => {
+      if (!terminalSessionsRef.current.some((session) => session.clientKey === clientKey)) return;
+      selectTerminalSession(clientKey, false);
+      if (showTransfers) {
+        setWorkspaceLayoutEdits((current) => ({ ...current, terminalExpanded: false }));
+        setActivePaneBySession((current) => ({ ...current, [clientKey]: "传输" }));
+      }
+    },
+  });
+
+  const closeTerminal = async (clientKey: string, closeButton: HTMLButtonElement) => {
+    if (!(await canCloseSession(clientKey))) return;
+    const session = terminalSessionsRef.current.find((item) => item.clientKey === clientKey);
     if (!session) return;
-
-    const focusSession = () => {
-      setSettingsOpen(false);
-      setSessionPickerOpen(false);
-      setActiveTerminalKey(clientKey);
-    };
-    const warnPendingTransfers = (currentSession: TerminalSessionEntry) => {
-      const pendingTransfers = pendingTransfersForSession(fileTransfersRef.current, clientKey, currentSession.host.id);
-      if (pendingTransfers.length === 0) return null;
-      focusSession();
-      return alert({
-        title: t("关闭会话"),
-        message: t("此会话仍有 {count} 项未完成文件传输。请先在传输面板等待完成或取消，再关闭会话。")
-          .replace("{count}", String(pendingTransfers.length)),
-        kind: "warning",
-      });
-    };
-    const getOpenPreviewCount = async () => {
-      if (!isTauri()) return 0;
-      try {
-        const previewWindowPrefix = `file-preview-${clientKey}-`;
-        return (await getAllWebviewWindows())
-          .filter((window) => window.label.startsWith(previewWindowPrefix))
-          .length;
-      } catch (reason) {
-        void alert({
-          title: t("关闭会话"),
-          message: `${t("检查远程文件窗口失败：")}${String(reason)}`,
-          kind: "error",
-        });
-        return null;
-      }
-    };
-    const ensureCanClose = async () => {
-      let currentSession = terminalSessionsRef.current.find((item) => item.clientKey === clientKey);
-      if (!currentSession) return false;
-      const initialPendingWarning = warnPendingTransfers(currentSession);
-      if (initialPendingWarning) {
-        await initialPendingWarning;
-        return false;
-      }
-
-      const openPreviewCount = await getOpenPreviewCount();
-      if (openPreviewCount === null) return false;
-
-      currentSession = terminalSessionsRef.current.find((item) => item.clientKey === clientKey);
-      if (!currentSession) return false;
-      const latestPendingWarning = warnPendingTransfers(currentSession);
-      if (latestPendingWarning) {
-        await latestPendingWarning;
-        return false;
-      }
-      if (openPreviewCount > 0) {
-        focusSession();
-        void alert({
-          title: t("关闭会话"),
-          message: t("此会话仍有 {count} 个远程文件窗口打开。请先关闭文件窗口，再关闭会话。")
-            .replace("{count}", String(openPreviewCount)),
-          kind: "warning",
-        });
-        return false;
-      }
-      return true;
-    };
-
-    if (!(await ensureCanClose())) return;
-
-    session = terminalSessionsRef.current.find((item) => item.clientKey === clientKey);
-    if (!session) return;
-    if (session.hasRunningTask) {
-      if (!(await confirm({ title: t("关闭会话"), message: t("会话关闭确认").replace("{name}", getTerminalLabel(session)), kind: "warning" }))) return;
-      if (!(await ensureCanClose())) return;
-    }
-
-    session = terminalSessionsRef.current.find((item) => item.clientKey === clientKey);
-    if (!session) return;
-    const finalPendingWarning = warnPendingTransfers(session);
-    if (finalPendingWarning) {
-      await finalPendingWarning;
-      return;
-    }
     const remaining = terminalSessionsRef.current.filter((item) => item.clientKey !== clientKey);
     if (remaining.length === 0) {
       setCommandSnippetDialogOpen(false);
     }
     if (activeTerminalKeyRef.current === clientKey) setCommandHistoryDialogOpen(false);
-    setActivePaneBySession((current) => {
-      const next = { ...current };
-      delete next[clientKey];
-      return next;
-    });
-    setVisitedFilePaneBySession((current) => {
-      const next = { ...current };
-      delete next[clientKey];
-      return next;
-    });
-    setStartingLocalForwardBySession((current) => {
-      const next = { ...current };
-      delete next[clientKey];
-      return next;
-    });
-    setLocalForwardFeedbackBySession((current) => {
-      const next = { ...current };
-      delete next[clientKey];
-      return next;
-    });
-    setSftpReloadCountsBySession((current) => {
-      const next = { ...current };
-      delete next[clientKey];
-      return next;
-    });
-    setRemoteFileClipboardsBySession((current) => {
-      const next = { ...current };
-      delete next[clientKey];
-      return next;
-    });
-    setSelectedRemotePathsBySession((current) => {
-      const next = { ...current };
-      delete next[clientKey];
-      return next;
-    });
+    setActivePaneBySession((current) => removeSessionKey(current, clientKey));
+    setVisitedFilePaneBySession((current) => removeSessionKey(current, clientKey));
+    setStartingLocalForwardBySession((current) => removeSessionKey(current, clientKey));
+    setLocalForwardFeedbackBySession((current) => removeSessionKey(current, clientKey));
+    setSftpReloadCountsBySession((current) => removeSessionKey(current, clientKey));
+    setRemoteFileClipboardsBySession((current) => removeSessionKey(current, clientKey));
+    setSelectedRemotePathsBySession((current) => removeSessionKey(current, clientKey));
+    setTerminalSearchOpenByClient((current) => removeSessionKey(current, clientKey));
+    setTerminalCommandHistory((current) => removeSessionKey(current, clientKey));
     appendHostOperationLog(session.host.id, { operation: "关闭 SSH 会话", status: "success" });
-    setTerminalCommandHistory((history) => {
-      const next = { ...history };
-      delete next[clientKey];
-      return next;
-    });
     const closeButtonOwnsFocus = document.activeElement === closeButton;
     restoreConnectionFocusAfterCloseRef.current = closeButtonOwnsFocus && remaining.length === 0;
     updateTerminalSessions((sessions) => sessions.filter((item) => item.clientKey !== clientKey));
@@ -2230,7 +2138,7 @@ function App() {
     setActiveTerminalKey((currentKey) => currentKey === clientKey
       ? terminalSessionsRef.current.filter((item) => item.clientKey !== clientKey).at(-1)?.clientKey ?? ""
       : currentKey);
-  }, [alert, appendHostOperationLog, confirm, getTerminalLabel, requestTerminalFocus, sessionPickerOpen, settingsOpen, t, updateTerminalSessions]);
+  };
 
   const mcpClientConfigText = mcpClient === "codex"
     ? mcpClientConfiguration?.codexToml
