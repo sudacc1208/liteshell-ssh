@@ -1,5 +1,6 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
+import type { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -11,7 +12,7 @@ import { TerminalCommandBar } from "./TerminalCommandBar";
 import { watchTerminalDirectory, type TerminalDirectory } from "./terminalDirectory";
 import type { CommandHistory } from "./CommandHistoryDialog";
 import { isRecognizedShellPrompt, refreshTerminalCursor, terminalInputLine, TerminalOutput } from "./terminalOutput";
-import { fitTerminalToPty, TerminalResizeQueue } from "./terminalResize";
+import { fitTerminalToPty, matchesTerminalPixelRatio, TerminalResizeQueue } from "./terminalResize";
 import { insertTerminalText } from "./terminalTextInsertion";
 import { isCompositionKey } from "../../lib/keyboard";
 import { useLocaleText } from "../../lib/localization";
@@ -91,6 +92,8 @@ export function TerminalSession({
   const connected = sessionId !== null;
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
+  const [pixelRatioMatches, setPixelRatioMatches] = useState(false);
+  const webglUnavailableRef = useRef(false);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -214,6 +217,7 @@ export function TerminalSession({
       convertEol: false,
       fontFamily: fontFamilyRef.current,
       fontSize: 14,
+      lineHeight: 1.1,
       scrollback: scrollbackLinesRef.current,
       theme: terminalTheme(themeRef.current),
     });
@@ -308,8 +312,16 @@ export function TerminalSession({
       return true;
     });
 
-    const resizeObserver = new ResizeObserver(fitAndResize);
-    resizeObserver.observe(container);
+    const resizeObserver = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      setPixelRatioMatches(matchesTerminalPixelRatio(
+        entry.contentRect, entry.devicePixelContentBoxSize?.[0], window.devicePixelRatio,
+      ));
+      fitAndResize();
+    });
+    resizeObserver.observe(container, {
+      box: "devicePixelContentBoxSize" in ResizeObserverEntry.prototype ? "device-pixel-content-box" : "content-box",
+    });
     const fitFrame = requestAnimationFrame(fitAndResize);
 
     return () => {
@@ -332,6 +344,39 @@ export function TerminalSession({
       fitAddonRef.current = null;
     };
   }, [clientKey, fitAndResize, openSearch, reconnectScheduler, resizeQueue]);
+
+  useEffect(() => {
+    const terminal = terminalRef.current;
+    if (!active || !terminal || !pixelRatioMatches || webglUnavailableRef.current) return;
+
+    // 仅可见会话使用 GPU，切换或销毁期间到达的异步加载结果直接丢弃
+    let cancelled = false;
+    let renderer: WebglAddon | undefined;
+    const release = () => {
+      if (!renderer) return;
+      renderer.dispose();
+      renderer = undefined;
+      fitAndResize();
+    };
+    const fallback = () => {
+      if (cancelled) return;
+      webglUnavailableRef.current = true;
+      // xterm 卸载插件时恢复 DOM 渲染器，保留原有 PTY、历史和选区
+      release();
+    };
+    void import("@xterm/addon-webgl").then(({ WebglAddon }) => {
+      if (cancelled || terminalRef.current !== terminal) return;
+      renderer = new WebglAddon();
+      renderer.onContextLoss(fallback);
+      terminal.loadAddon(renderer);
+      fitAndResize();
+    }).catch(fallback);
+    return () => {
+      cancelled = true;
+      // 整个会话关闭时终端已统一释放所有插件
+      if (terminalRef.current === terminal) release();
+    };
+  }, [active, fitAndResize, pixelRatioMatches]);
 
   useEffect(() => {
     const request = insertTextRequest;
@@ -616,9 +661,24 @@ function terminalSearchOptions(theme: "light" | "dark") {
 }
 
 function terminalTheme(theme: "light" | "dark") {
-  return theme === "dark"
-    ? { background: "#202a38", foreground: "#ffffff", cursor: "#ffffff", cursorAccent: "#202a38", selectionBackground: "#4979ad", selectionInactiveBackground: "#4979ad" }
-    : { background: "#ffffff", foreground: "#000000", cursor: "#000000", cursorAccent: "#ffffff", selectionBackground: "#6f9fd6", selectionInactiveBackground: "#6f9fd6" };
+  if (theme === "dark") {
+    return {
+      background: "#202a38", foreground: "#e8eff9", cursor: "#e8eff9", cursorAccent: "#202a38",
+      selectionBackground: "#425e86", selectionInactiveBackground: "#394e6b",
+      black: "#101824", red: "#ff828b", green: "#58d9a4", yellow: "#eebd6c",
+      blue: "#83b5ff", magenta: "#c2a3fa", cyan: "#63cedf", white: "#dae3ef",
+      brightBlack: "#96a5bb", brightRed: "#ffa3a8", brightGreen: "#7be6b9", brightYellow: "#ffda8f",
+      brightBlue: "#a3caff", brightMagenta: "#ddbdff", brightCyan: "#80e2ed", brightWhite: "#ffffff",
+    };
+  }
+  return {
+    background: "#ffffff", foreground: "#192638", cursor: "#203044", cursorAccent: "#ffffff",
+    selectionBackground: "#bfd7fa", selectionInactiveBackground: "#dae6f6",
+    black: "#121c2b", red: "#ae2d42", green: "#08664e", yellow: "#88540b",
+    blue: "#1746a0", magenta: "#7637a4", cyan: "#096779", white: "#d6deea",
+    brightBlack: "#62728a", brightRed: "#ce3043", brightGreen: "#007a50", brightYellow: "#a35c00",
+    brightBlue: "#235dd0", brightMagenta: "#9145bc", brightCyan: "#007887", brightWhite: "#ffffff",
+  };
 }
 
 function applyTerminalCursorPreferences(terminal: Terminal, style: NonNullable<Terminal["options"]["cursorStyle"]>, blink: boolean) {

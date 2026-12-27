@@ -152,7 +152,14 @@
 .connection-address-fields > .connection-save-hint { grid-column: 1 / -1; justify-self: end; }
 .connection-advanced { align-items: start; }
 .setting-row.form-checkbox { min-height: var(--control-height); margin-top: 29px; margin-bottom: 17px; }
-.form-checkbox input { width: 16px; height: 16px; accent-color: var(--blue); }
+.form-checkbox { cursor: pointer; }
+#connection-dialog-title svg { color: var(--blue); }
+#group-dialog-title svg, #move-group-title svg { color: var(--amber); }
+#ssh-config-import-title svg { color: var(--teal); }
+.form-field :is(input, select):focus { border-color: var(--blue); outline: 0; box-shadow: 0 0 0 2px var(--blue-soft); }
+@media (max-height: 680px) {
+  .connection-form-grid > .form-field, .connection-address-fields, .connection-advanced .form-field, .setting-row.form-checkbox { margin-bottom: 10px; }
+}
 .field-status { color: var(--app-text-primary); font-size: 13px; line-height: 1.5; }
 .form-error { margin: 6px 0; padding: 8px 10px; border: 1px solid var(--app-danger-border); border-radius: var(--radius-control); background: var(--app-danger-surface); color: var(--app-text-primary); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .connection-form-dialog .form-field > span { color: var(--app-text-primary); }

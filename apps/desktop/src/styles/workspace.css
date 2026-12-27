@@ -1,20 +1,9 @@
 .app-tooltip { position: fixed; z-index: 3000; inset: auto; width: max-content; max-width: min(320px, calc(100vw - 24px)); max-height: calc(100dvh - 16px); overflow: auto; margin: 0; padding: 6px 9px; border: 1px solid var(--app-tooltip-border); border-radius: var(--radius-control); background: var(--app-tooltip-surface); color: var(--app-tooltip-text); box-shadow: var(--app-popover-shadow); font-size: 12px; font-weight: 500; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; pointer-events: none; transform: translateX(-50%); animation: tooltip-enter var(--motion-fast) var(--motion-ease) both; }
 .app-shell { display: grid; position: relative; height: 100dvh; grid-template-rows: 40px minmax(0, 1fr); }
-.app-toolbar { display: flex; min-width: 0; align-items: center; gap: 4px; padding-right: 8px; border-bottom: 1px solid var(--line); background: var(--app-canvas); }
-.app-toolbar-main { display: flex; container: toolbar-start / inline-size; height: 100%; flex: 0 0 var(--workspace-sidebar-width); min-width: 0; align-items: center; justify-content: space-between; gap: 4px; margin-right: -4px; padding: 0 8px 0 14px; border-right: 1px solid var(--line); background: var(--app-surface-subtle); }
-.app-toolbar:has(.session-bar:not([hidden])) .app-toolbar-main { flex-basis: min(300px, var(--workspace-sidebar-width)); }
-.app-brand { display: flex; height: 100%; flex: 1; align-items: center; gap: 8px; font-size: 17px; font-weight: 650; user-select: none; }
-.app-toolbar-main .toolbar-button { min-width: 0; white-space: nowrap; }
-.app-brand img { width: 23px; height: 23px; pointer-events: none; }
-.app-settings[aria-pressed="true"] { background: var(--blue-soft); color: var(--blue-strong); }
-.app-toolbar-spacer { min-width: 30px; flex: 1; align-self: stretch; }
+.app-toolbar { display: flex; min-width: 0; align-items: center; gap: 6px; padding: 0 8px; border-bottom: 1px solid var(--line); background: var(--app-surface); }
+.app-toolbar-main { display: flex; min-width: 0; align-items: center; gap: 3px; }
+.app-toolbar-spacer { min-width: 12px; flex: 1; align-self: stretch; }
 .statusbar-spacer { flex: 1; }
-.app-toolbar .toolbar-button { height: 34px; padding: 0 10px; font-size: 14px; }
-@container toolbar-start (max-width: 230px) {
-  .app-toolbar .toolbar-button { width: 30px; padding: 0; justify-content: center; font-size: 0; gap: 0; }
-}
-.app-toolbar .toolbar-button > svg { color: var(--app-icon-muted); }
-.app-toolbar .toolbar-button:hover > svg { color: var(--blue-strong); }
 .app-toolbar .icon-button { width: 30px; height: 30px; }
 .app-window-controls { display: flex; height: 40px; flex: 0 0 auto; gap: 0; margin-left: 4px; margin-right: -8px; }
 .app-window-control { flex: 0 0 46px; }
@@ -52,22 +41,27 @@
 .desktop-layout.settings-open .workbench { overflow: hidden; }
 .desktop-layout.settings-open .terminal-panel, .monitor-details[hidden] { display: none; }
 
-.workbench { display: grid; min-width: 0; min-height: 0; overflow: auto; background: var(--app-canvas); }
-.session-bar { display: flex; align-items: center; gap: 3px; padding-right: 8px; margin-right: 4px; border-right: 1px solid var(--line); }
+.workspace-main { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--app-surface); }
+.workbench { display: grid; flex: 1; min-width: 0; min-height: 0; overflow: auto; background: var(--app-canvas); }
+.session-strip { display: flex; min-width: 0; height: 40px; flex: none; align-items: center; border-bottom: 1px solid var(--line); background: var(--app-surface-subtle); }
+.session-strip-spacer { min-width: 4px; flex: 1; }
+.session-bar { display: flex; flex: none; align-items: center; gap: 4px; padding: 0 10px; }
 .session-bar[hidden], .terminal-snippet-anchor[hidden] { display: none; }
-.session-monitor-toggle[aria-expanded="true"] { background: var(--blue-soft); color: var(--blue-strong); }
+.session-bar .icon-button { color: var(--app-text-secondary); }
+.session-bar .session-monitor-toggle[aria-expanded="true"] { background: var(--app-surface-selected); color: var(--blue-strong); }
+.session-bar .terminal-snippet-trigger svg { color: var(--violet); }
 .session-tabs { display: flex; height: 100%; min-width: 0; align-items: stretch; }
-.session-tabs-scroll { display: flex; min-width: 0; align-items: stretch; overflow-x: auto; scrollbar-width: thin; }
-.session-tab { display: flex; height: 100%; flex-shrink: 0; align-items: center; min-width: 153px; max-width: 244px; border-right: 1px solid var(--line); border-top: 2px solid transparent; background: transparent; transition: background-color 180ms var(--motion-ease), border-color 180ms var(--motion-ease); }
-.session-tab.active { border-top-color: var(--blue); background: var(--app-surface); }
+.session-tabs-scroll { display: flex; min-width: 0; align-items: stretch; overflow-x: auto; scrollbar-width: none; }
+.session-tab { display: flex; height: 100%; flex-shrink: 0; align-items: center; min-width: 145px; max-width: 244px; border-right: 1px solid var(--line); border-bottom: 2px solid transparent; background: transparent; transition: background-color 180ms var(--motion-ease), border-color 180ms var(--motion-ease); }
+.session-tab.active { border-bottom-color: var(--blue); background: var(--app-surface); }
 .session-tab-home { min-width: 96px; }
 .session-tab-home .session-tab-select { justify-content: center; padding: 0 16px; }
 .session-tab-home.active svg { color: var(--blue-strong); }
 .session-tab-settings { min-width: 128px; }
-.session-tab-settings .session-tab-select > svg { color: var(--blue-strong); }
+.session-tab-settings .session-tab-select > svg { color: var(--violet); }
 .session-tab-select { display: flex; height: 100%; min-width: 0; flex: 1; align-items: center; gap: 8px; overflow: hidden; padding: 0 8px 0 13px; border: 0; background: transparent; color: var(--text-muted); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
 .session-tab.active .session-tab-select { color: var(--app-text-primary); font-weight: 600; }
-.session-tab-add { display: inline-flex; width: 34px; height: 34px; flex: 0 0 34px; align-items: center; justify-content: center; border-radius: var(--radius-control); border: 0; border-top: 2px solid transparent; background: transparent; color: var(--app-text-primary); }
+.session-tab-add { display: inline-flex; width: 34px; height: 34px; flex: 0 0 34px; align-items: center; justify-content: center; border-radius: var(--radius-control); border: 0; margin: 0 4px; background: transparent; color: var(--app-text-secondary); }
 .session-tab-add:hover { background: var(--app-surface-hover); }
 .session-tab-add:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
 .session-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -87,25 +81,24 @@
 .utility-panel { display: grid; min-width: 0; min-height: 0; grid-template-rows: var(--control-height) minmax(0, 1fr); overflow: hidden; background: var(--app-surface); }
 .utility-heading { display: flex; min-width: 0; border-bottom: 1px solid var(--line); background: var(--app-surface); }
 .utility-tabs { display: flex; min-width: 0; align-items: stretch; gap: 2px; overflow-x: auto; padding: 0 8px; }
-.utility-tab { flex: 0 0 auto; min-width: 65px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--app-text-secondary); font-size: 14px; }
+.utility-tab { display: inline-flex; align-items: center; justify-content: center; gap: 7px; flex: none; min-width: 74px; padding: 0 13px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--app-text-secondary); font-size: 14px; }
+.utility-tab .lucide-folder-open { color: var(--amber); }
+.utility-tab .lucide-arrow-left-right { color: var(--teal); }
+.utility-tab .lucide-network { color: var(--violet); }
+.utility-tab .lucide-file-text { color: var(--app-text-muted); }
 .utility-tab:hover { background: var(--app-surface-hover); }
 .utility-tab.active { border-bottom-color: var(--blue-strong); background: var(--app-surface); color: var(--blue-strong); font-weight: 600; }
 .utility-content { min-width: 0; min-height: 0; overflow: auto; }
 .utility-content > [hidden] { display: none; }
 
-.toolbar-button { display: flex; height: 32px; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); font-size: 14px; white-space: nowrap; }
-.toolbar-button > svg { color: var(--text-secondary); }
+.toolbar-button { display: inline-flex; height: 34px; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--app-text-secondary); font-size: 14px; white-space: nowrap; }
 .toolbar-button > svg, .primary-button > svg, .secondary-button > svg, .danger-button > svg, .remote-directory-button > svg { width: 16px; height: 16px; }
-.toolbar-button:hover { background: var(--app-surface-hover); color: var(--app-text-primary); }
-.app-toolbar-main .toolbar-button { border: 0; background: transparent; box-shadow: none; }
-.app-toolbar-main .toolbar-button:hover:not(:disabled):not(.active) { background: var(--app-surface-hover); box-shadow: none; }
-.app-toolbar-main .toolbar-button.active:hover:not(:disabled) { box-shadow: none; }
-.app-toolbar-main .toolbar-button > svg { color: var(--app-icon-muted); }
-.app-toolbar-main .toolbar-button:hover:not(:disabled) > svg { color: var(--blue-strong); }
-.toolbar-button.active { background: var(--blue-soft); color: var(--app-text-primary); }
-.toolbar-button.active > svg { color: var(--blue-strong); }
-.toolbar-button:hover > svg { color: var(--blue-strong); }
+.toolbar-button:hover:not(:disabled) { background: var(--app-surface-hover); color: var(--app-text-primary); }
+.toolbar-button[aria-pressed="true"] { background: var(--blue-soft); color: var(--blue-strong); }
+.toolbar-button svg { color: var(--app-icon-muted); }
+.app-toolbar-action--connect svg, .session-reconnect-button svg { color: var(--blue-strong); }
+.app-toolbar-action--import svg { color: var(--teal); }
+.app-toolbar-action--group svg { color: var(--amber); }
+.app-settings svg { color: var(--violet); }
 .session-reconnect-button[aria-disabled="true"] { background: transparent; color: var(--app-text-muted); cursor: wait; }
 .session-reconnect-button[aria-disabled="true"] > svg { color: inherit; }
-.toolbar-button--monitor > svg { color: var(--teal); }
-.toolbar-button--monitor.active > svg { color: var(--blue-strong); }

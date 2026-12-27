@@ -6,7 +6,7 @@ import { flushSync } from "react-dom";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { isValidConnectionTimeout, type AuthKind, type Connection, type SshAddress, type ConnectionGroup } from "./connection";
 import { useLocaleText } from "../../lib/localization";
-import { Eye, EyeOff, X } from "lucide-react";
+import { Eye, EyeOff, Pencil, Plus, X } from "lucide-react";
 
 export type ConnectionDialogInitialValues = SshAddress & {
   name: string;
@@ -384,7 +384,8 @@ export function ConnectionDialog({ connection, initialValues, groups, defaultCon
 
   return <dialog ref={dialogRef} className="connection-dialog connection-form-dialog" aria-labelledby="connection-dialog-title" onClose={onClose} onCancel={(event) => { if (saving) event.preventDefault(); }}>
     <form noValidate onSubmit={handleSubmit}>
-      <div className="dialog-heading"><h2 id="connection-dialog-title">{connection ? t("编辑连接") : t("新建连接")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} disabled={saving} onClick={onClose}><X size={17} /></button></div>
+      <div className="dialog-heading"><h2 id="connection-dialog-title">
+        {connection ? <Pencil size={17} aria-hidden="true" /> : <Plus size={19} aria-hidden="true" />}{connection ? t("编辑连接") : t("新建连接")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} disabled={saving} onClick={onClose}><X size={17} /></button></div>
       <div className="form-grid connection-form-grid">
         <div className="form-field">
           <label className="form-field-label" htmlFor={`${saveFieldIdPrefix}-name`}>{t("连接名称")}</label>
@@ -432,7 +433,13 @@ export function ConnectionDialog({ connection, initialValues, groups, defaultCon
           <input {...saveFieldAttributes("connectTimeoutSecs")} required type="number" min="1" max="120" value={connectTimeoutSecs} onChange={(event) => { setConnectTimeoutSecs(event.target.value); invalidateDraftTest(); }} />
           {saveFieldHint("connectTimeoutSecs")}
         </div>
-        <label className="setting-row form-checkbox"><span>{t("断线后自动重连")}</span><input type="checkbox" checked={autoReconnect} onChange={(event) => setAutoReconnect(event.target.checked)} /></label>
+        <label className="setting-row form-checkbox">
+          <span>{t("断线后自动重连")}</span>
+          <span className="settings-switch-control">
+            <input className="settings-switch-input" type="checkbox" checked={autoReconnect} onChange={(event) => setAutoReconnect(event.target.checked)} />
+            <span className="settings-switch" aria-hidden="true"><span /></span>
+          </span>
+        </label>
       </div>
       {error && <p className="form-error" role="alert">{t(error)}</p>}
       {!connection && connectionTestMessage && <div ref={testFeedbackRef} className={`connection-test-status ${connectionTestMessage.kind}`} role={connectionTestMessage.kind === 'error' ? 'alert' : 'status'}>

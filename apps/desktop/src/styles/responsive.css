@@ -3,7 +3,6 @@
   .monitor { padding-right: 16px; padding-left: 16px; }
 }
 @media (max-width: 1100px) {
-  .app-toolbar:has(.session-bar:not([hidden])) .app-toolbar-main { flex-basis: 164px; }
   .session-bar .toolbar-button { width: 30px; padding: 0; justify-content: center; font-size: 0; gap: 0; }
   .session-tab { min-width: 125px; max-width: min(180px, 100%); }
   .session-tab-home { min-width: 80px; }
@@ -11,6 +10,10 @@
 @media (max-width: 1000px) {
   .terminal-session-view { padding: 13px; }
   .monitor { padding-right: 7px; padding-left: 7px; }
+}
+@media (max-width: 890px) {
+  .app-toolbar-main { gap: 1px; }
+  .app-toolbar-main .toolbar-button { gap: 4px; padding: 0 6px; }
 }
 @media (max-width: 640px) {
   .directory-sync-backdrop { padding: 8px; }
@@ -24,8 +27,8 @@
   .directory-sync-footer > div { justify-content: flex-end; flex-wrap: wrap; }
   .settings-page { padding: 0 12px 12px; }
   .app-message-dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 20px); padding: 17px; }
-  .settings-page-preferences .setting-row { grid-template-columns: minmax(0, 1fr) max-content; gap: 10px; }
-  .settings-page-preferences .setting-row > :last-child { justify-self: end; }
+  .settings-preferences-content .setting-row { grid-template-columns: minmax(0, 1fr) max-content; gap: 10px; }
+  .settings-preferences-content .setting-row > :last-child { justify-self: end; }
   .connection-form-grid > .form-field { grid-column: 1 / -1; }
   .mcp-settings-tabs button { min-height: 40px; font-size: 14px; }
   .mcp-runtime-card { padding: 11px; }
@@ -35,7 +38,7 @@
   .mcp-client-tabs button { padding: 0 10px; }
   .mcp-client-config-code { min-height: 120px; font-size: 13px; }
   .toolbar-button { width: 29px; padding: 0; justify-content: center; font-size: 0; gap: 0; }
-  .app-toolbar .toolbar-button { width: 29px; padding: 0; font-size: 0; }
+  .app-toolbar-main .toolbar-button { width: 29px; padding: 0; gap: 0; font-size: 0; }
   .monitor { padding-right: 6px; padding-left: 6px; }
   .session-tab { min-width: 140px; padding-right: 10px; padding-left: 10px; font-size: 14px; }
   .terminal-search-bar { top: 8px; right: 8px; width: calc(100% - 16px); gap: 2px; padding-right: 4px; padding-left: 7px; }
@@ -98,10 +101,6 @@
 @media (min-width: 521px) and (max-width: 760px) {
   :root { --workspace-sidebar-width: 222px; }
   .home-dashboard { padding: 22px; }
-}
-@media (max-height: 560px) {
-  body { overflow-y: auto; }
-  .app-shell { min-height: 560px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

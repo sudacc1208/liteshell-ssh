@@ -3,7 +3,7 @@ import { connectionAddress, type Connection, type ConnectionGroup, type HostSess
 import { isCompositionKey } from "../../lib/keyboard";
 import { useLocaleText } from "../../lib/localization";
 import {
-  ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, MoreHorizontal, Pencil, Plus, Search, Server,
+  ChevronDown, ChevronRight, Folder, FolderOpen, MoreHorizontal, Pencil, Search, Server,
   Star, Trash2, X,
 } from "lucide-react";
 import { ConnectionState } from "./ConnectionState";
@@ -20,8 +20,6 @@ export function ConnectionPicker({
   sessionsByHost,
   onSearchChange,
   onConnect,
-  onNewGroup,
-  onNewConnection,
   onManageGroup,
   onToggleGroup,
   onToggleFavorite,
@@ -42,8 +40,6 @@ export function ConnectionPicker({
   searchInputRef: { current: HTMLInputElement | null };
   onSearchChange: (value: string) => void;
   onConnect: (host: Connection) => void;
-  onNewGroup: () => void;
-  onNewConnection: () => void;
   onManageGroup: (group: ConnectionGroup) => void;
   onToggleGroup: (groupId: string) => void;
   onToggleFavorite: (host: Connection) => void;
@@ -111,14 +107,12 @@ export function ConnectionPicker({
   return <aside ref={pickerRef} className="connection-picker">
     <section className="connection-picker-content" aria-label={t("服务器列表")}>
       <header className="connection-picker-heading">
-        <h2>{t("服务器")}</h2>
-        <button type="button" className="icon-button" aria-label={t("新建分组")} data-tooltip={t("新建分组")} onClick={onNewGroup}><FolderPlus /></button>
-        <button type="button" className="icon-button" aria-label={t("新建连接")} data-tooltip={t("新建连接")} onClick={onNewConnection}><Plus /></button>
+        <h2>{t("服务器列表")}</h2>
       </header>
       <div className="connection-picker-toolbar">
         <div className="connection-picker-search">
           <Search size={15} aria-hidden="true" />
-          <input ref={searchInputRef} aria-label={t("搜索服务器")} placeholder={t("搜索服务器")} value={search}
+          <input ref={searchInputRef} aria-label={t("搜索服务器")} placeholder={t("搜索名称、地址或分组…")} value={search}
             onChange={(event) => onSearchChange(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape" && !isCompositionKey(event.nativeEvent) && search) onClearSearch();

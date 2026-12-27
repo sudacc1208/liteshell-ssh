@@ -4,7 +4,7 @@ import type { Connection, ConnectionGroup } from "./connection";
 import { useLocaleText } from "../../lib/localization";
 import { useMessageDialogs } from "../../components/messageDialogContext";
 import type { ToastNoticeInput } from "../../components/ToastViewport";
-import { X } from "lucide-react";
+import { Folder, FolderPlus, X } from "lucide-react";
 
 function isDuplicateGroupNameError(error: unknown) {
   const message = String(error).toLowerCase();
@@ -56,7 +56,7 @@ export function MoveGroupDialog({ connection, groups, onClose, onMove }: {
 
   return <dialog ref={dialogRef} className="connection-dialog move-group-dialog" aria-labelledby="move-group-title" onClose={onClose}>
     <form onSubmit={(event) => void submit(event)}>
-      <div className="dialog-heading"><h2 id="move-group-title">{t("移动到分组")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={onClose}><X size={17} /></button></div>
+      <div className="dialog-heading"><h2 id="move-group-title"><Folder size={18} aria-hidden="true" />{t("移动到分组")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={onClose}><X size={17} /></button></div>
       <p className="dialog-note">{connection.name} · {connection.hostname}:{connection.port}</p>
       <label className="form-field"><span>{t("目标分组")}</span><select value={targetGroupId} onChange={(event) => { setTargetGroupId(event.target.value); setError(""); }}>
         {!connection.groupId && <option value="" disabled>{t("请选择分组")}</option>}
@@ -136,7 +136,7 @@ export function GroupDialog({ group, onClose, onSaved, onNotify }: {
 
   return <dialog ref={dialogRef} className="connection-dialog" aria-labelledby="group-dialog-title" onClose={onClose}>
     <form onSubmit={save}>
-      <div className="dialog-heading"><h2 id="group-dialog-title">{group ? t("管理分组") : t("新建分组")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={onClose}><X size={17} /></button></div>
+      <div className="dialog-heading"><h2 id="group-dialog-title">{group ? <Folder size={18} aria-hidden="true" /> : <FolderPlus size={18} aria-hidden="true" />}{group ? t("管理分组") : t("新建分组")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={onClose}><X size={17} /></button></div>
       <label className="form-field"><span>{t("分组名称")}</span><input required maxLength={64} value={name} aria-invalid={Boolean(nameError)} aria-describedby={nameError ? "group-name-error" : undefined} onChange={(event) => { setName(event.target.value); setNameError(''); setError(''); }} /></label>
       {nameError && <p id="group-name-error" className="form-error group-dialog-field-error" role="alert">{t(nameError)}</p>}
       {error && <p className="form-error" role="alert">{t(error)}</p>}

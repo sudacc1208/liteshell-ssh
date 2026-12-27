@@ -88,7 +88,7 @@ export function SshConfigImportDialog({ open, connections, importedAliases, impo
     && connection.jumpHostId === null) ?? null;
 
   return <dialog ref={dialogRef} className="connection-dialog ssh-config-import-dialog" aria-labelledby="ssh-config-import-title" onClose={() => { if (open) onOpenChange(false); }} onClick={(event) => { if (event.target === event.currentTarget) onOpenChange(false); }}>
-    <div className="dialog-heading"><h2 id="ssh-config-import-title">{t("导入 OpenSSH 配置")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={() => onOpenChange(false)}><X size={17} /></button></div>
+    <div className="dialog-heading"><h2 id="ssh-config-import-title"><FileInput size={18} aria-hidden="true" />{t("导入 OpenSSH 配置")}</h2><button type="button" className="icon-button" aria-label={t("关闭")} onClick={() => onOpenChange(false)}><X size={17} /></button></div>
     <p className="ssh-config-import-note">{t("导入 Host、HostName、User、Port 和 IdentityFile；密码、私钥内容和主机指纹不会导入。IdentityFile 仅用于预选私钥认证。")}</p>
     <div className="ssh-config-import-toolbar">
       <input ref={fileInputRef} className="ssh-config-import-file-input" type="file" aria-label={t("选择 OpenSSH 配置文件")} onChange={(event) => void readConfigFile(event)} />

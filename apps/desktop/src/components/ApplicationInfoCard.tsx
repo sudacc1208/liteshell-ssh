@@ -16,14 +16,14 @@ export function ApplicationInfoCard({ info, error }: ApplicationInfoCardProps) {
 
   return (
     <div className="application-info-grid">
-      <section className="application-info-card" aria-label={t("版本信息")}>
-        <h3>{t("版本信息")}</h3>
-        <div className="application-info-row">
-          <span>{t("版本")}</span>
-          <strong>{info ? `v${info.version}` : isTauri() ? t("读取中") : t("仅桌面版")}</strong>
+      <section className="application-info-brand" aria-label={t("版本信息")}>
+        <img src={new URL("../../src-tauri/icons/icon.svg", import.meta.url).href} alt="" />
+        <div>
+          <h3>LiteShell</h3>
+          <span>{t("版本")} {info ? `v${info.version}` : isTauri() ? t("读取中") : t("仅桌面版")}</span>
         </div>
-        {error && <p className="settings-error application-info-error" role="alert">{t(error)}</p>}
       </section>
+      {error && <p className="settings-error application-info-error" role="alert">{t(error)}</p>}
       <section className="application-info-card" aria-label={t("项目与更新")}>
         <h3>{t("项目与更新")}</h3>
         <div className="application-info-actions">

@@ -8,6 +8,19 @@ type ResizeSession = {
   sending: boolean;
 };
 
+/** 画布与字形网格必须使用相同的像素比例，允许边缘取整相差一个像素 */
+export function matchesTerminalPixelRatio(
+  css: Pick<DOMRectReadOnly, "width" | "height">,
+  pixels: ResizeObserverSize | undefined,
+  ratio: number,
+): boolean {
+  if (css.width <= 0 || css.height <= 0) return false;
+  // 不提供物理像素尺寸时，xterm 直接使用 CSS 尺寸和设备比例
+  if (!pixels) return true;
+  return Math.abs(pixels.inlineSize - css.width * ratio) <= 1
+    && Math.abs(pixels.blockSize - css.height * ratio) <= 1;
+}
+
 /** 以 SSH PTY 支持的尺寸排布终端 */
 export function fitTerminalToPty(
   terminal: Pick<Terminal, "cols" | "rows" | "resize">,

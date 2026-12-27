@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fitTerminalToPty, TerminalResizeQueue } from "./terminalResize.ts";
+import { fitTerminalToPty, matchesTerminalPixelRatio, TerminalResizeQueue } from "./terminalResize.ts";
+
+test("缩放比例与实际画布不匹配时禁用 WebGL，避免终端内容被裁掉", () => {
+  const css = { width: 896, height: 352 };
+  const physical = { inlineSize: 1120, blockSize: 440 };
+  assert.equal(matchesTerminalPixelRatio(css, physical, 1.25), true);
+  assert.equal(matchesTerminalPixelRatio(css, { inlineSize: 1119, blockSize: 441 }, 1.25), true);
+  assert.equal(matchesTerminalPixelRatio(css, { inlineSize: 896, blockSize: 352 }, 1.25), false);
+  assert.equal(matchesTerminalPixelRatio(css, { ...physical, blockSize: 352 }, 1.25), false);
+  assert.equal(matchesTerminalPixelRatio(css, undefined, 1.25), true);
+  assert.equal(matchesTerminalPixelRatio({ width: 0, height: 0 }, undefined, 1.25), false);
+});
 
 test("本地终端和发送给 PTY 的尺寸使用相同边界", () => {
   const sizes: number[][] = [];
