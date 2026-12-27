@@ -1,0 +1,301 @@
+import { useRef, useState, type RefObject } from "react";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { useMessageDialogs } from "../../components/messageDialogContext";
+import type { ServerOperationLogInput, SftpHostKeyEvent } from "./RemoteDirectoryPane";
+import { transferFailureNotice, type TransferNoticeInput } from "./transferNotices";
+import { canConfirmOverwrite, isTransferSessionCurrent, prepareTransferRetry, type TransferSession } from "./transferSession";
+import {
+  canCancelFileTransfer, canRetryFileTransfer, isFinishedFileTransfer,
+  type FileTransferDirection, type FileTransferResult, type FileTransferStreamMessage, type QueuedFileTransfer,
+} from "./transferTypes";
+
+type TransferOptions = {
+  sessions: RefObject<readonly TransferSession[]>;
+  t: (text: string) => string;
+  notifyToast: (notice: TransferNoticeInput) => void;
+  dismissFailures: (ids: string[]) => void;
+  onOperation: (hostId: string, entry: ServerOperationLogInput) => void;
+  onEnqueue: (sessionKey: string) => void;
+  onRemoteChange: (hostIds: ReadonlySet<string>) => void;
+  onHostKeyRequired: (task: QueuedFileTransfer, event: SftpHostKeyEvent) => void;
+  removeHostKeyPrompt: (id: string) => void;
+};
+
+type TransferSelection = {
+  localPath?: string;
+  sourceRemotePath?: string;
+  remotePath: string;
+  fileName: string;
+  overwrite: boolean;
+};
+
+const expiredSession = "原连接已断开，已停止本次传输。";
+
+/** 按入队顺序调度跨标签传输，进度、取消和重试始终对应当前一次请求 */
+export function useFileTransfers({
+  sessions, t, notifyToast, dismissFailures, onOperation, onEnqueue, onRemoteChange, onHostKeyRequired, removeHostKeyPrompt,
+}: TransferOptions) {
+  const { confirm } = useMessageDialogs();
+  const [fileTransfers, setFileTransfers] = useState<QueuedFileTransfer[]>([]);
+  const fileTransfersRef = useRef(fileTransfers);
+  const waiting = useRef<string[]>([]);
+  const running = useRef(false);
+  const pausedFor = useRef<string | null>(null);
+  const active = useRef<QueuedFileTransfer | null>(null);
+
+  function publish(items: QueuedFileTransfer[]) {
+    fileTransfersRef.current = items;
+    setFileTransfers(items);
+  }
+
+  function find(id: string) {
+    return fileTransfersRef.current.find((item) => item.id === id);
+  }
+
+  function update(id: string, changes: Partial<QueuedFileTransfer>) {
+    publish(fileTransfersRef.current.map((item) => item.id === id ? { ...item, ...changes } : item));
+  }
+
+  function record(task: QueuedFileTransfer, status: ServerOperationLogInput["status"]) {
+    onOperation(task.request.connectionId, {
+      operation: task.direction === "upload" ? "上传文件" : task.direction === "download" ? "下载文件" : "远程复制文件",
+      detail: task.fileName,
+      status,
+    });
+  }
+
+  function finish(task: QueuedFileTransfer, status: "completed" | "cancelled" | "failed", error = "", retryable = true) {
+    update(task.id, { status, error, retryable, speedBytesPerSecond: null });
+    record(task, status === "completed" ? "success" : status === "failed" ? "failure" : "cancelled");
+  }
+
+  function progressChannel(task: QueuedFileTransfer) {
+    const channel = new Channel<FileTransferStreamMessage>();
+    let bytes = 0;
+    let sampledAt = performance.now();
+    let speed: number | null = null;
+    channel.onmessage = (message) => {
+      if (message.type !== "progress" || active.current !== task) return;
+      const now = performance.now();
+      if (now - sampledAt >= 500) {
+        const sample = Math.max(0, message.transferredBytes - bytes) * 1000 / (now - sampledAt);
+        speed = speed === null ? sample : speed * 0.65 + sample * 0.35;
+        sampledAt = now;
+        bytes = message.transferredBytes;
+      }
+      update(task.id, {
+        transferredBytes: message.transferredBytes, totalBytes: message.totalBytes, speedBytesPerSecond: speed,
+      });
+    };
+    return channel;
+  }
+
+  function resumeAfterHostKey(id: string, resolution?: { status: "cancelled" | "failed"; error: string }) {
+    if (pausedFor.current !== id) return;
+    pausedFor.current = null;
+    const task = find(id);
+    if (resolution) {
+      if (task) finish(task, resolution.status, resolution.error);
+      removeHostKeyPrompt(id);
+    } else if (task) {
+      update(id, { error: "", request: { ...task.request, transferId: crypto.randomUUID() } });
+      waiting.current.unshift(id);
+    }
+    // 批量取消时先让同一批等待项都移出队列
+    window.setTimeout(() => void drainQueue(), 0);
+  }
+
+  async function runTransfer(task: QueuedFileTransfer) {
+    if (!isTransferSessionCurrent(task, sessions.current)) {
+      finish(task, "failed", expiredSession);
+      return;
+    }
+    active.current = task;
+    update(task.id, { status: "running", error: "", speedBytesPerSecond: null });
+    let result: FileTransferResult;
+    try {
+      result = await invoke<FileTransferResult>("transfer_remote_file", {
+        request: task.request, progressChannel: progressChannel(task),
+      });
+    } finally {
+      active.current = null;
+    }
+    switch (result.status) {
+      case "completed":
+      case "cancelled":
+        finish(task, result.status);
+        return;
+      case "authentication_rejected":
+        finish(task, "failed", "SSH 服务器拒绝了此认证方式或凭据");
+        return;
+      case "destination_exists":
+        if (!canConfirmOverwrite(task)) {
+          finish(task, "failed", `目标文件已存在，请刷新目录并重新确认覆盖：${result.path}`, false);
+          return;
+        }
+        if (!isTransferSessionCurrent(task, sessions.current)) {
+          finish(task, "failed", expiredSession);
+          return;
+        }
+        if (!(await confirm({
+          title: t("确认覆盖"),
+          message: `${t("目标文件已存在，确认覆盖吗？")}\n${JSON.stringify(result.path)}`,
+          kind: "warning",
+        }))) {
+          finish(task, "cancelled", "已取消覆盖");
+          return;
+        }
+        // 再次出队时还会检查会话，确认期间发生的重连不能沿用这次确认
+        update(task.id, {
+          status: "queued", error: "", transferredBytes: 0, totalBytes: null, speedBytesPerSecond: null,
+          request: { ...task.request, transferId: crypto.randomUUID(), overwrite: true },
+        });
+        waiting.current.unshift(task.id);
+        return;
+      case "host_key_confirmation_required":
+      case "host_key_changed":
+        pausedFor.current = task.id;
+        update(task.id, {
+          status: "queued", transferredBytes: 0, totalBytes: null, speedBytesPerSecond: null,
+          error: "等待确认服务器主机密钥",
+        });
+        onHostKeyRequired(task, result);
+        return;
+      default:
+        finish(task, "failed", "服务器返回了未知的传输状态");
+    }
+  }
+
+  async function drainQueue() {
+    if (running.current || pausedFor.current) return;
+    running.current = true;
+    const changedHosts = new Set<string>();
+    const failedIds = new Set<string>();
+    let completed = 0;
+    let refreshTimer: number | undefined;
+    function refresh() {
+      window.clearTimeout(refreshTimer);
+      if (!changedHosts.size) return;
+      onRemoteChange(changedHosts);
+      changedHosts.clear();
+    }
+    try {
+      while (waiting.current.length > 0 && !pausedFor.current) {
+        const id = waiting.current.shift()!;
+        const task = find(id);
+        if (task?.status !== "queued") continue;
+        try {
+          await runTransfer(task);
+        } catch (error) {
+          finish(task, "failed", String(error));
+        }
+        const status = find(id)?.status;
+        if (status === "failed") failedIds.add(id);
+        if (status === "completed") {
+          completed++;
+          if (task.direction !== "download") {
+            // 合并同一批写入的目录刷新
+            changedHosts.add(task.request.connectionId);
+            window.clearTimeout(refreshTimer);
+            refreshTimer = window.setTimeout(refresh, 250);
+          }
+        }
+      }
+    } finally {
+      running.current = false;
+      refresh();
+    }
+    // 同一批传输过程中也可以清除或重试，汇总时只保留仍然失败的任务
+    const failed = fileTransfersRef.current
+      .filter((task) => failedIds.has(task.id) && task.status === "failed")
+      .map(({ id, fileName }) => ({ id, fileName }));
+    if (failed.length) {
+      notifyToast(transferFailureNotice(t, failed, completed));
+    } else if (completed && !pausedFor.current) {
+      notifyToast({
+        kind: "success",
+        title: t("文件传输完成"),
+        message: completed === 1 ? t("一个文件已传输完成") : t("{count} 个文件已传输完成").replace("{count}", String(completed)),
+      });
+    }
+  }
+
+  function enqueueFileTransfer(session: TransferSession, direction: FileTransferDirection, selection: TransferSelection) {
+    if (!isTauri()) return;
+    const current = sessions.current.find((item) => item.clientKey === session.clientKey);
+    if (!current) return;
+    if (current.status !== "connected" || current.sessionId !== session.sessionId || current.host.id !== session.host.id) {
+      notifyToast({ kind: "error", title: t("文件传输失败"), message: t("终端会话已变化，请重新选择要传输的文件。") });
+      return;
+    }
+    const id = crypto.randomUUID();
+    const { fileName, ...paths } = selection;
+    const task: QueuedFileTransfer = {
+      id, sessionKey: session.clientKey, direction, hostName: current.host.name, fileName,
+      status: "queued", transferredBytes: 0, totalBytes: null, error: "",
+      request: { ...paths, transferId: id, connectionId: current.host.id, sessionId: session.sessionId, direction },
+    };
+    publish([...fileTransfersRef.current, task]);
+    record(task, "started");
+    waiting.current.push(id);
+    onEnqueue(session.clientKey);
+    void drainQueue();
+  }
+
+  function cancelFileTransfer(id: string) {
+    const task = find(id);
+    if (!task || !canCancelFileTransfer(task.status)) return;
+    if (task.status === "queued") {
+      if (pausedFor.current === id) {
+        resumeAfterHostKey(id, { status: "cancelled", error: "传输已取消" });
+      } else {
+        waiting.current = waiting.current.filter((item) => item !== id);
+        finish(task, "cancelled");
+      }
+      return;
+    }
+    const attempt = active.current;
+    if (attempt?.id !== id) return;
+    update(id, { status: "cancelling", error: "" });
+    const showError = (error: string) => {
+      if (active.current === attempt) update(id, { status: "running", error });
+    };
+    void invoke<boolean>("cancel_file_transfer", { transferId: attempt.request.transferId })
+      .then((accepted) => {
+        if (!accepted) showError("传输已进入文件保存阶段或已经结束，当前无法取消");
+      })
+      .catch((error: unknown) => showError(`取消传输失败：${String(error)}`));
+  }
+
+  function retryFileTransfer(id: string) {
+    const task = find(id);
+    if (!task || !canRetryFileTransfer(task.status, task.retryable)) return;
+    const retry = prepareTransferRetry(task, sessions.current);
+    if (!retry) {
+      notifyToast({ kind: "error", title: t("无法重试文件传输"), message: t("请先重新连接服务器后再重试") });
+      return;
+    }
+    update(id, retry);
+    dismissFailures([id]);
+    record(retry, "started");
+    waiting.current.push(id);
+    void drainQueue();
+  }
+
+  function clearFinishedFileTransfers(sessionKey: string) {
+    const removed: string[] = [];
+    const remaining = fileTransfersRef.current.filter((item) => {
+      if (item.sessionKey !== sessionKey || !isFinishedFileTransfer(item.status)) return true;
+      removed.push(item.id);
+      return false;
+    });
+    if (!removed.length) return;
+    publish(remaining);
+    dismissFailures(removed);
+  }
+
+  return {
+    fileTransfers, fileTransfersRef, enqueueFileTransfer, cancelFileTransfer, retryFileTransfer,
+    clearFinishedFileTransfers, resumeAfterHostKey,
+  };
+}

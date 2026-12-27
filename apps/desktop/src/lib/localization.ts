@@ -589,6 +589,8 @@ const englishText: Record<string, string> = {
   "远程复制": "Remote copy",
   "重试": "Retry",
   "无法重试文件传输": "Cannot retry file transfer",
+  "原连接已断开，已停止本次传输。": "The original connection ended. This transfer was stopped.",
+  "重连后重试": "Reconnect to retry",
   "请先重新连接服务器后再重试": "Reconnect to the server before retrying.",
   "文件传输所属终端会话无效": "The file transfer's terminal session is invalid.",
   "连接配置已发生变化或终端会话已断开，请重新连接后重试": "The connection settings changed or the SSH session is disconnected. Reconnect and retry.",

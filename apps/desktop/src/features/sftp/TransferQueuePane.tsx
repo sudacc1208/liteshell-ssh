@@ -21,8 +21,9 @@ function splitFileName(fileName: string): [string, string] {
   return tailStart ? [fileName.slice(0, tailStart), fileName.slice(tailStart)] : [fileName, ""];
 }
 
-export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }: {
+export function TransferQueuePane({ items, connected, onCancel, onRetry, onClearFinished }: {
   items: FileTransferQueueItem[];
+  connected: boolean;
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
   onClearFinished: () => void;
@@ -69,7 +70,8 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
           const remainingSeconds = transferSpeed && item.totalBytes !== null
             ? Math.max(0, Math.ceil((item.totalBytes - item.transferredBytes) / transferSpeed))
             : null;
-          const statusLabel = transferStatusLabels[item.status];
+          const retryable = canRetryFileTransfer(item.status, item.retryable);
+          const statusLabel = retryable && !connected ? "重连后重试" : transferStatusLabels[item.status];
           const displayedTransferredBytes = item.status === "completed" ? item.totalBytes ?? item.transferredBytes : item.transferredBytes;
           const [fileNameLead, fileNameTail] = splitFileName(item.fileName);
           return (
@@ -93,7 +95,7 @@ export function TransferQueuePane({ items, onCancel, onRetry, onClearFinished }:
                   preserveActionFocus(event);
                   onCancel(item.id);
                 }}><X size={16} /></button>}
-                {canRetryFileTransfer(item.status, item.retryable !== false) && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("重试")} ${item.fileName}`} data-tooltip={t("重试")} onClick={(event) => {
+                {retryable && <button type="button" className="icon-button transfer-cancel-button" disabled={!connected} aria-label={`${t("重试")} ${item.fileName}`} data-tooltip={t(connected ? "重试" : "重连后重试")} onClick={(event) => {
                   preserveActionFocus(event);
                   onRetry(item.id);
                 }}><RotateCcw size={16} /></button>}

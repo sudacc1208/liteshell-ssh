@@ -700,7 +700,9 @@ impl russh_sftp::server::Handler for SftpProbe {
                             1 => "phase2-retry.txt".to_owned(),
                             _ => format!("fixture-{index:04}.txt"),
                         };
-                        File::new(name, FileAttributes::default())
+                        // 有实际内容的测试文件需向目录列表和 stat 返回一致的类型与大小
+                        let attrs = self.attributes(&format!("/{name}")).unwrap_or_default();
+                        File::new(name, attrs)
                     })
                     .collect(),
             });
@@ -1085,6 +1087,14 @@ async fn terminal_directory_page_completes_with_delayed_sftp_responses() -> anyh
             "directory page took {elapsed:?} with a 150 ms SFTP response delay"
         );
         anyhow::ensure!(listing.entries.len() == 2);
+        anyhow::ensure!(
+            listing.entries.iter().any(|entry| {
+                entry.name == "phase2-retry.txt"
+                    && entry.kind == termarc_ssh::SftpEntryKind::File
+                    && entry.size == Some(b"phase2 retry fixture payload\n".len() as u64)
+            }),
+            "the desktop file list must recognize the retry fixture as a downloadable file"
+        );
         control.close().await?;
         Ok::<(), anyhow::Error>(())
     }

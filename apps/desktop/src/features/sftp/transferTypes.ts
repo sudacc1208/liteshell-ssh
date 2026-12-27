@@ -42,6 +42,7 @@ export type FileTransferQueueItem = {
 export type QueuedFileTransfer = FileTransferQueueItem & {
   sessionKey?: string;
   request: FileTransferRequest;
+  confirmOverwriteOnConflict?: boolean;
 };
 
 export function canRetryFileTransfer(status: FileTransferStatus, retryable = true, retryPending = false): boolean {

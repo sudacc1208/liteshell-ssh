@@ -1,5 +1,6 @@
 .app-tooltip { position: fixed; z-index: 3000; inset: auto; width: max-content; max-width: min(320px, calc(100vw - 24px)); max-height: calc(100dvh - 16px); overflow: auto; margin: 0; padding: 6px 9px; border: 1px solid var(--app-tooltip-border); border-radius: var(--radius-control); background: var(--app-tooltip-surface); color: var(--app-tooltip-text); box-shadow: var(--app-popover-shadow); font-size: 12px; font-weight: 500; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; pointer-events: none; transform: translateX(-50%); animation: tooltip-enter var(--motion-fast) var(--motion-ease) both; }
 .app-shell { display: grid; position: relative; height: 100dvh; grid-template-rows: 40px minmax(0, 1fr); }
+.app-shell:has(.session-strip) { --session-strip-height: 40px; }
 .app-toolbar { display: flex; min-width: 0; align-items: center; gap: 6px; padding: 0 8px; border-bottom: 1px solid var(--line); background: var(--app-surface); }
 .app-toolbar-main { display: flex; min-width: 0; align-items: center; gap: 3px; }
 .app-toolbar-spacer { min-width: 12px; flex: 1; align-self: stretch; }
@@ -43,7 +44,7 @@
 
 .workspace-main { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--app-surface); }
 .workbench { display: grid; flex: 1; min-width: 0; min-height: 0; overflow: auto; background: var(--app-canvas); }
-.session-strip { display: flex; min-width: 0; height: 40px; flex: none; align-items: center; border-bottom: 1px solid var(--line); background: var(--app-surface-subtle); }
+.session-strip { display: flex; min-width: 0; height: var(--session-strip-height); flex: none; align-items: center; border-bottom: 1px solid var(--line); background: var(--app-surface-subtle); }
 .session-strip-spacer { min-width: 4px; flex: 1; }
 .session-bar { display: flex; flex: none; align-items: center; gap: 4px; padding: 0 10px; }
 .session-bar[hidden], .terminal-snippet-anchor[hidden] { display: none; }

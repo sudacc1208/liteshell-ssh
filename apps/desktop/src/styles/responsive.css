@@ -96,7 +96,7 @@
   .quick-connect-entry { min-height: 42px; }
   .quick-connect-icon { width: 18px; height: 18px; flex-basis: 18px; border-radius: 0; background: transparent; }
   .home-dashboard { padding: 19px 12px; }
-  .toast-viewport { top: 48px; right: 10px; width: min(380px, calc(100vw - 20px)); max-height: calc(100dvh - 58px); }
+  .toast-viewport { --toast-top: calc(48px + var(--session-strip-height, 0px)); right: 10px; width: min(380px, calc(100vw - 20px)); max-height: calc(100dvh - var(--toast-top) - 10px); }
 }
 @media (min-width: 521px) and (max-width: 760px) {
   :root { --workspace-sidebar-width: 222px; }

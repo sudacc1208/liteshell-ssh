@@ -2,7 +2,7 @@ import {
   lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties,
   type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useWorkspaceClose } from "./features/terminal/useWorkspaceClose";
 import { resolveTerminalDirectory, type TerminalDirectory } from "./features/terminal/terminalDirectory";
 import type { TerminalSessionResult } from "./features/terminal/TerminalSession";
@@ -26,11 +26,8 @@ import type { OpenSshConfigHost } from "./features/connections/openSshConfig";
 import { RemoteDirectoryPane, type RemoteFileClipboard, type SftpHostKeyEvent } from "./features/sftp/RemoteDirectoryPane";
 import { sftpSessionKeysForHostKeyConfirmation } from "./features/sftp/sftpHostKeyRefresh";
 import { TransferQueuePane } from "./features/sftp/TransferQueuePane";
-import {
-  canCancelFileTransfer, canRetryFileTransfer, isFinishedFileTransfer,
-  type FileTransferQueueItem, type FileTransferRequest, type FileTransferResult,
-  type FileTransferStreamMessage, type QueuedFileTransfer,
-} from "./features/sftp/transferTypes";
+import { dismissTransferFailures, type TransferNotice, type TransferNoticeInput } from "./features/sftp/transferNotices";
+import { useFileTransfers } from "./features/sftp/useFileTransfers";
 import { ForwardPane, type PortForwardInfo } from "./features/forwarding/ForwardPane";
 import { useSavedForwardRules, type PortForwardDraft } from "./features/forwarding/savedForwardRules";
 import { defaultApplicationPreferences, resolveLoadedApplicationPreferences, type ApplicationPreferences } from "./lib/applicationPreferences";
@@ -41,7 +38,7 @@ import { TooltipLayer } from "./components/TooltipLayer";
 import { ApplicationInfoCard, type ApplicationInfo } from "./components/ApplicationInfoCard";
 import { MessageDialogHost } from "./components/MessageDialogProvider";
 import { useMessageDialogs } from "./components/messageDialogContext";
-import { ToastViewport, type ToastNotice, type ToastNoticeInput } from "./components/ToastViewport";
+import { ToastViewport } from "./components/ToastViewport";
 import {
   Activity, ArrowLeftRight, Copy, FileText, FolderOpen, History, House, Info, Maximize2, Minimize2,
   Network, Plus, RotateCcw, Search,
@@ -336,9 +333,9 @@ function App() {
   const [applicationPreferences, setApplicationPreferences] = useState(defaultApplicationPreferences);
   const [appThemeTransitioning, setAppThemeTransitioning] = useState(false);
   const t = useCallback((text: string) => translateText(applicationPreferences.locale, text), [applicationPreferences.locale]);
-  const [toastNotices, setToastNotices] = useState<ToastNotice[]>([]);
+  const [toastNotices, setToastNotices] = useState<TransferNotice[]>([]);
   const toastSequenceRef = useRef(0);
-  const notifyToast = useCallback((notice: ToastNoticeInput) => {
+  const notifyToast = useCallback((notice: TransferNoticeInput) => {
     const id = toastSequenceRef.current + 1;
     toastSequenceRef.current = id;
     setToastNotices((current) => [{ ...notice, id }, ...current].slice(0, 3));
@@ -385,7 +382,6 @@ function App() {
   const [sftpConnectionContextVersionsByHost, setSftpConnectionContextVersionsByHost] = useState<Record<string, number>>({});
   const [selectedRemotePathsBySession, setSelectedRemotePathsBySession] = useState<Record<string, string[]>>({});
   const [remoteFileClipboardsBySession, setRemoteFileClipboardsBySession] = useState<Record<string, RemoteFileClipboard | null>>({});
-  const [fileTransfers, setFileTransfers] = useState<QueuedFileTransfer[]>([]);
   const [portForwards, setPortForwards] = useState<PortForwardInfo[]>([]);
   const { savedRules: savedForwardRules, saveRule: saveForwardRule, removeRule: removeForwardRule } = useSavedForwardRules();
   const forwardListRevisionRef = useRef(0);
@@ -432,17 +428,11 @@ function App() {
     }));
   }, []);
   const terminalSessionsRef = useRef(terminalSessions);
-  const fileTransfersRef = useRef(fileTransfers);
   const activeTerminalKeyRef = useRef(activeTerminalKey);
   const updateTerminalSessions = useCallback((update: (sessions: TerminalSessionEntry[]) => TerminalSessionEntry[]) => {
     const next = update(terminalSessionsRef.current);
     terminalSessionsRef.current = next;
     setTerminalSessions(next);
-  }, []);
-  const updateFileTransfers = useCallback((update: (items: QueuedFileTransfer[]) => QueuedFileTransfer[]) => {
-    const next = update(fileTransfersRef.current);
-    fileTransfersRef.current = next;
-    setFileTransfers(next);
   }, []);
   useLayoutEffect(() => {
     activeTerminalKeyRef.current = activeTerminalKey;
@@ -489,13 +479,6 @@ function App() {
   const hostKeyPromptQueueRef = useRef<HostKeyPrompt[]>([]);
   const workbenchRef = useRef<HTMLElement>(null);
   const cancelTerminalRenameRef = useRef(false);
-  const fileTransferQueueRef = useRef<QueuedFileTransfer[]>([]);
-  const fileTransferQueueRunningRef = useRef(false);
-  const activeFileTransferRef = useRef<{ id: string } | null>(null);
-  const fileTransferQueuePausedRef = useRef(false);
-  const fileTransferPausedForRef = useRef<string | null>(null);
-  const retryingFileTransfersRef = useRef(new Set<string>());
-  const fileTransferSpeedSamplesRef = useRef(new Map<string, { bytes: number; sampledAt: number; bytesPerSecond: number | null }>());
   const applicationPreferencesDirtyRef = useRef(false);
   const applicationPreferencesSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const workspaceLayoutSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -547,7 +530,6 @@ function App() {
     setTerminalPreferences(nextPreferences);
     setTerminalPreferencesLoaded(true);
   }, []);
-  const runFileTransferQueueRef = useRef<() => void>(() => {});
   const activeTerminal = sessionPickerOpen ? undefined : terminalSessions.find((session) => session.clientKey === activeTerminalKey);
   const activePane = activeTerminalKey ? activePaneBySession[activeTerminalKey] ?? defaultActivePane : defaultActivePane;
   const appendHostOperationLog = useCallback((hostId: string, entry: SessionOperationLogInput) => {
@@ -726,208 +708,45 @@ function App() {
     }
   }, [applyLoadedApplicationPreferences]);
 
-  const updateFileTransfer = useCallback((id: string, changes: Partial<FileTransferQueueItem>) => {
-    updateFileTransfers((items) => items.map((item) => item.id === id ? { ...item, ...changes } : item));
-  }, [updateFileTransfers]);
-  const recordFileTransferResult = useCallback((item: QueuedFileTransfer, status: SessionOperationLogInput["status"]) => {
-    appendHostOperationLog(item.request.connectionId, {
-      operation: item.direction === "upload" ? "上传文件" : item.direction === "download" ? "下载文件" : "远程复制文件",
-      detail: item.fileName,
-      status,
-    });
-  }, [appendHostOperationLog]);
+  const {
+    fileTransfers, fileTransfersRef, enqueueFileTransfer, cancelFileTransfer, retryFileTransfer,
+    clearFinishedFileTransfers, resumeAfterHostKey,
+  } = useFileTransfers({
+    sessions: terminalSessionsRef,
+    t,
+    notifyToast,
+    dismissFailures: (ids) => setToastNotices((current) => dismissTransferFailures(current, ids, t)),
+    onOperation: appendHostOperationLog,
+    onEnqueue: (clientKey) => setActivePaneBySession((current) => ({ ...current, [clientKey]: "传输" })),
+    onHostKeyRequired: (task, result) => queueHostKeyPrompt({
+      hostId: task.request.connectionId,
+      hostName: task.hostName,
+      algorithm: result.algorithm,
+      fingerprint: result.fingerprint,
+      ...(result.status === "host_key_changed" ? { previousFingerprint: result.previousFingerprint } : {}),
+      origin: "sftp",
+      sessionClientKey: task.sessionKey,
+      transferId: task.id,
+    }),
+    removeHostKeyPrompt: removeQueuedHostKeyPrompt,
+    onRemoteChange: (changedRemoteHosts) => {
+      const sessionKeys = terminalSessionsRef.current
+        .filter((session) => session.status === "connected" && changedRemoteHosts.has(session.host.id))
+        .map((session) => session.clientKey);
+      if (sessionKeys.length === 0) return;
+      setSftpReloadCountsBySession((counts) => {
+        const next = { ...counts };
+        for (const sessionKey of sessionKeys) next[sessionKey] = (next[sessionKey] ?? 0) + 1;
+        return next;
+      });
+      setSelectedRemotePathsBySession((current) => {
+        const next = { ...current };
+        for (const sessionKey of sessionKeys) delete next[sessionKey];
+        return next;
+      });
+    },
+  });
 
-  const continuePausedFileTransferQueue = useCallback((transferId: string, resolution?: {
-    status: "cancelled" | "failed";
-    error: string;
-  }) => {
-    if (resolution) {
-      fileTransferQueueRef.current = fileTransferQueueRef.current.filter((item) => item.id !== transferId);
-      retryingFileTransfersRef.current.delete(transferId);
-      updateFileTransfer(transferId, resolution);
-      const task = fileTransfers.find((item) => item.id === transferId);
-      if (task) recordFileTransferResult(task, resolution.status === "cancelled" ? "cancelled" : "failure");
-      removeQueuedHostKeyPrompt(transferId);
-    }
-    if (fileTransferPausedForRef.current !== transferId) return;
-    fileTransferPausedForRef.current = null;
-    fileTransferQueuePausedRef.current = false;
-    window.setTimeout(() => runFileTransferQueueRef.current(), 0);
-  }, [fileTransfers, recordFileTransferResult, removeQueuedHostKeyPrompt, updateFileTransfer]);
-
-  const runFileTransferQueue = useCallback(() => {
-    if (fileTransferQueueRunningRef.current || fileTransferQueuePausedRef.current) return;
-    fileTransferQueueRunningRef.current = true;
-    void (async () => {
-      const changedRemoteHosts = new Set<string>();
-      let directoryRefreshTimer: number | undefined;
-      const refreshChangedDirectories = () => {
-        window.clearTimeout(directoryRefreshTimer);
-        directoryRefreshTimer = undefined;
-        if (changedRemoteHosts.size === 0) return;
-        const sessionKeys = terminalSessionsRef.current
-          .filter((session) => session.status === "connected" && changedRemoteHosts.has(session.host.id))
-          .map((session) => session.clientKey);
-        changedRemoteHosts.clear();
-        if (sessionKeys.length === 0) return;
-        setSftpReloadCountsBySession((counts) => {
-          const next = { ...counts };
-          for (const sessionKey of sessionKeys) next[sessionKey] = (next[sessionKey] ?? 0) + 1;
-          return next;
-        });
-        setSelectedRemotePathsBySession((current) => {
-          const next = { ...current };
-          for (const sessionKey of sessionKeys) delete next[sessionKey];
-          return next;
-        });
-      };
-      let completedTransferCount = 0;
-      const failedTransferNames: string[] = [];
-      while (fileTransferQueueRef.current.length > 0 && !fileTransferQueuePausedRef.current) {
-        const task = fileTransferQueueRef.current.shift();
-        if (!task) continue;
-        const attempt = { id: task.id };
-        activeFileTransferRef.current = attempt;
-        const markTransferFailed = (error: string, retryable?: boolean) => {
-          failedTransferNames.push(task.fileName);
-          recordFileTransferResult(task, "failure");
-          updateFileTransfer(task.id, {
-            status: "failed",
-            error,
-            ...(retryable === undefined ? {} : { retryable }),
-          });
-        };
-        updateFileTransfer(task.id, { status: "running", error: "", speedBytesPerSecond: null });
-        fileTransferSpeedSamplesRef.current.set(task.id, { bytes: 0, sampledAt: performance.now(), bytesPerSecond: null });
-        let waitingForHostKey = false;
-        try {
-          const progressChannel = new Channel<FileTransferStreamMessage>();
-          progressChannel.onmessage = (message) => {
-            if (message.type === "progress" && activeFileTransferRef.current === attempt) {
-              const previous = fileTransferSpeedSamplesRef.current.get(task.id);
-              if (!previous) return;
-              const now = performance.now();
-              let speedBytesPerSecond = previous.bytesPerSecond;
-              if (now - previous.sampledAt >= 500) {
-                const elapsedSeconds = (now - previous.sampledAt) / 1000;
-                const sampleSpeed = Math.max(0, message.transferredBytes - previous.bytes) / elapsedSeconds;
-                speedBytesPerSecond = previous.bytesPerSecond === null
-                  ? sampleSpeed
-                  : previous.bytesPerSecond * 0.65 + sampleSpeed * 0.35;
-                fileTransferSpeedSamplesRef.current.set(task.id, {
-                  bytes: message.transferredBytes,
-                  sampledAt: now,
-                  bytesPerSecond: speedBytesPerSecond,
-                });
-              }
-              updateFileTransfer(task.id, {
-                transferredBytes: message.transferredBytes,
-                totalBytes: message.totalBytes,
-                speedBytesPerSecond,
-              });
-            }
-          };
-          const result = await invoke<FileTransferResult>("transfer_remote_file", {
-            request: task.request,
-            progressChannel,
-          });
-          activeFileTransferRef.current = null;
-          switch (result.status) {
-            case "completed":
-              completedTransferCount += 1;
-              recordFileTransferResult(task, "success");
-              updateFileTransfer(task.id, { status: "completed", error: "" });
-              if (task.direction !== "download") {
-                changedRemoteHosts.add(task.request.connectionId);
-                // 合并接连完成的远程写入，刷新同一服务器的文件标签
-                window.clearTimeout(directoryRefreshTimer);
-                directoryRefreshTimer = window.setTimeout(refreshChangedDirectories, 250);
-              }
-              break;
-            case "cancelled":
-              recordFileTransferResult(task, "cancelled");
-              updateFileTransfer(task.id, { status: "cancelled", error: "" });
-              break;
-            case "authentication_rejected":
-              markTransferFailed("SSH 服务器拒绝了此认证方式或凭据");
-              break;
-            case "destination_exists":
-              if (task.direction === "remote_copy" && !task.request.overwrite) {
-                if (await confirm({ title: t("确认覆盖"), message: `${t("目标文件已存在，确认覆盖吗？")}\n${JSON.stringify(result.path)}`, kind: "warning" })) {
-                  fileTransferQueueRef.current.unshift({ ...task, request: { ...task.request, overwrite: true } });
-                  updateFileTransfer(task.id, { status: "queued", error: "" });
-                } else {
-                  recordFileTransferResult(task, "cancelled");
-                  updateFileTransfer(task.id, { status: "cancelled", error: "已取消覆盖" });
-                }
-              } else {
-                markTransferFailed(`目标文件已存在，请刷新目录并重新确认覆盖：${result.path}`, false);
-              }
-              break;
-            case "host_key_confirmation_required":
-            case "host_key_changed":
-              waitingForHostKey = true;
-              fileTransferQueuePausedRef.current = true;
-              fileTransferPausedForRef.current = task.id;
-              updateFileTransfer(task.id, {
-                status: "queued",
-                transferredBytes: 0,
-                totalBytes: null,
-                speedBytesPerSecond: null,
-                error: "等待确认服务器主机密钥",
-              });
-              fileTransferQueueRef.current.unshift(task);
-              queueHostKeyPrompt({
-                hostId: task.request.connectionId,
-                hostName: task.hostName,
-                algorithm: result.algorithm,
-                fingerprint: result.fingerprint,
-                ...(result.status === "host_key_changed" ? { previousFingerprint: result.previousFingerprint } : {}),
-                origin: "sftp",
-                sessionClientKey: task.sessionKey,
-                transferId: task.id,
-              });
-              break;
-            default:
-              markTransferFailed("服务器返回了未知的传输状态");
-          }
-        } catch (error) {
-          markTransferFailed(String(error));
-        } finally {
-          activeFileTransferRef.current = null;
-          fileTransferSpeedSamplesRef.current.delete(task.id);
-          if (!waitingForHostKey) updateFileTransfer(task.id, { speedBytesPerSecond: null });
-          if (!waitingForHostKey) retryingFileTransfersRef.current.delete(task.id);
-        }
-      }
-      refreshChangedDirectories();
-      if (failedTransferNames.length > 0) {
-        const failedCount = failedTransferNames.length;
-        const message = completedTransferCount > 0
-          ? t("已完成 {completed} 个文件，{failed} 个失败。详情请查看传输队列。")
-            .replace("{completed}", String(completedTransferCount))
-            .replace("{failed}", String(failedCount))
-          : failedCount === 1
-            ? t("失败文件：{name}。详情请查看传输队列。").replace("{name}", failedTransferNames[0] ?? "")
-            : t("{count} 个文件传输失败，详情请查看传输队列。")
-              .replace("{count}", String(failedCount));
-        notifyToast({
-          kind: "error",
-          title: t(completedTransferCount > 0 ? "部分文件传输失败" : "文件传输失败"),
-          message,
-        });
-      } else if (completedTransferCount > 0 && !fileTransferQueuePausedRef.current && fileTransferQueueRef.current.length === 0) {
-        notifyToast({
-          kind: "success",
-          title: t("文件传输完成"),
-          message: completedTransferCount === 1
-            ? t("一个文件已传输完成")
-            : t("{count} 个文件已传输完成").replace("{count}", String(completedTransferCount)),
-        });
-      }
-      fileTransferQueueRunningRef.current = false;
-    })();
-  }, [confirm, notifyToast, queueHostKeyPrompt, recordFileTransferResult, t, updateFileTransfer]);
   useEffect(() => {
     const compactSidebar = window.matchMedia("(max-width: 520px)");
     const compactWorkbench = window.matchMedia(compactWorkspaceQuery);
@@ -943,121 +762,6 @@ function App() {
       compactWorkbench.removeEventListener("change", syncCompactWorkspace);
     };
   }, []);
-  useEffect(() => {
-    runFileTransferQueueRef.current = runFileTransferQueue;
-  }, [runFileTransferQueue]);
-
-  const enqueueFileTransfer = useCallback((session: TerminalSessionEntry, direction: FileTransferRequest["direction"], selection: {
-    localPath?: string;
-    sourceRemotePath?: string;
-    remotePath: string;
-    fileName: string;
-    overwrite: boolean;
-  }) => {
-    if (!isTauri()) return;
-    const current = terminalSessionsRef.current.find((item) => item.clientKey === session.clientKey);
-    if (!current) return;
-    if (current.status !== "connected" || current.sessionId !== session.sessionId) {
-      notifyToast({
-        kind: "error",
-        title: t("文件传输失败"),
-        message: t("终端会话已变化，请重新选择要传输的文件。"),
-      });
-      return;
-    }
-    const host = current.host;
-    const id = crypto.randomUUID();
-    const request: FileTransferRequest = {
-      transferId: id,
-      connectionId: host.id,
-      sessionId: session.sessionId,
-      direction,
-      ...(selection.localPath === undefined ? {} : { localPath: selection.localPath }),
-      ...(selection.sourceRemotePath === undefined ? {} : { sourceRemotePath: selection.sourceRemotePath }),
-      remotePath: selection.remotePath,
-      overwrite: selection.overwrite,
-    };
-    const item: QueuedFileTransfer = {
-      id,
-      sessionKey: session.clientKey,
-      direction,
-      hostName: host.name,
-      fileName: selection.fileName,
-      status: "queued",
-      transferredBytes: 0,
-      totalBytes: null,
-      error: "",
-      request,
-    };
-    fileTransferQueueRef.current.push(item);
-    updateFileTransfers((items) => [...items, item]);
-    recordFileTransferResult(item, "started");
-    setActivePaneBySession((current) => ({ ...current, [session.clientKey]: "传输" }));
-    runFileTransferQueueRef.current();
-  }, [notifyToast, recordFileTransferResult, t, updateFileTransfers]);
-
-  const cancelFileTransfer = useCallback((id: string) => {
-    const task = fileTransfersRef.current.find((item) => item.id === id);
-    if (!task || !canCancelFileTransfer(task.status)) return;
-    if (task.status === "queued") {
-      if (fileTransferPausedForRef.current === id) {
-        continuePausedFileTransferQueue(id, { status: "cancelled", error: "传输已取消" });
-      } else {
-        fileTransferQueueRef.current = fileTransferQueueRef.current.filter((item) => item.id !== id);
-        retryingFileTransfersRef.current.delete(id);
-        updateFileTransfer(id, { status: "cancelled" });
-        recordFileTransferResult(task, "cancelled");
-      }
-      return;
-    }
-    const attempt = activeFileTransferRef.current;
-    if (attempt?.id !== id) return;
-    updateFileTransfer(id, { status: "cancelling", error: "" });
-    const updateCancellationError = (error: string) => {
-      if (activeFileTransferRef.current !== attempt) return;
-      updateFileTransfer(id, { status: "running", error });
-    };
-    void invoke<boolean>("cancel_file_transfer", { transferId: id })
-      .then((accepted) => {
-        if (!accepted) updateCancellationError("传输已进入文件保存阶段或已经结束，当前无法取消");
-      })
-      .catch((error: unknown) => updateCancellationError(`取消传输失败：${String(error)}`));
-  }, [continuePausedFileTransferQueue, recordFileTransferResult, updateFileTransfer]);
-
-  const retryFileTransfer = useCallback((id: string) => {
-    const task = fileTransfers.find((item) => item.id === id);
-    if (!task || !canRetryFileTransfer(task.status, task.retryable !== false, retryingFileTransfersRef.current.has(id))) return;
-    const session = terminalSessionsRef.current.find((item) =>
-      item.clientKey === task.sessionKey && item.host.id === task.request.connectionId);
-    if (!session || session.status !== "connected" || !session.sessionId) {
-      notifyToast({
-        kind: "error",
-        title: t("无法重试文件传输"),
-        message: t("请先重新连接服务器后再重试"),
-      });
-      return;
-    }
-    retryingFileTransfersRef.current.add(id);
-    const retry = {
-      ...task,
-      status: "queued" as const,
-      transferredBytes: 0,
-      totalBytes: null,
-      speedBytesPerSecond: null,
-      error: "",
-      retryable: true,
-      request: { ...task.request, sessionId: session.sessionId },
-    };
-    fileTransferQueueRef.current.push(retry);
-    updateFileTransfer(id, { status: "queued", transferredBytes: 0, totalBytes: null, speedBytesPerSecond: null, error: "", retryable: true });
-    runFileTransferQueueRef.current();
-  }, [fileTransfers, notifyToast, t, updateFileTransfer]);
-
-  const clearFinishedFileTransfers = useCallback((sessionKey: string) => {
-    updateFileTransfers((items) => items.filter((item) => item.sessionKey !== sessionKey || !isFinishedFileTransfer(item.status)));
-    fileTransferQueueRef.current = fileTransferQueueRef.current.filter((item) => item.sessionKey !== sessionKey || !isFinishedFileTransfer(item.status));
-  }, [updateFileTransfers]);
-
   const focusConnectionSearchOrSwitcher = useCallback((searchAvailable: boolean) => {
     const input = searchInputRef.current;
     if (searchAvailable && input?.getClientRects().length) input.focus();
@@ -1811,10 +1515,7 @@ function App() {
           });
           appendHostOperationLog(prompt.hostId, { operation: "确认服务器主机密钥", status: "success" });
         }
-        if (prompt.transferId) {
-          updateFileTransfer(prompt.transferId, { error: "" });
-          continuePausedFileTransferQueue(prompt.transferId);
-        }
+        if (prompt.transferId) resumeAfterHostKey(prompt.transferId);
       }
       if (prompt.origin === "monitor") setMonitorReloadCount((value) => value + 1);
       if (prompt.origin === "forward" && prompt.forwardRequest) await startPortForward(prompt.forwardRequest, prompt.sessionClientKey);
@@ -1834,7 +1535,7 @@ function App() {
       }
       if (prompt.origin === "forward" && prompt.sessionClientKey) updateForwardFeedback(prompt.sessionClientKey, { error: message });
       if (prompt.transferId) {
-        continuePausedFileTransferQueue(prompt.transferId, { status: "failed", error: message });
+        resumeAfterHostKey(prompt.transferId, { status: "failed", error: message });
       } else advanceHostKeyPrompt();
       if (prompt.origin === "monitor") setMonitorReloadCount((value) => value + 1);
     } finally {
@@ -1847,7 +1548,7 @@ function App() {
     const prompt = hostKeyPromptRef.current;
     if (!prompt) return;
     if (prompt.transferId) {
-      continuePausedFileTransferQueue(prompt.transferId, {
+      resumeAfterHostKey(prompt.transferId, {
         status: "cancelled",
         error: "已拒绝服务器主机密钥，传输已取消",
       });
@@ -2128,6 +1829,7 @@ function App() {
     setSelectedRemotePathsBySession((current) => removeSessionKey(current, clientKey));
     setTerminalSearchOpenByClient((current) => removeSessionKey(current, clientKey));
     setTerminalCommandHistory((current) => removeSessionKey(current, clientKey));
+    clearFinishedFileTransfers(clientKey);
     appendHostOperationLog(session.host.id, { operation: "关闭 SSH 会话", status: "success" });
     const closeButtonOwnsFocus = document.activeElement === closeButton;
     restoreConnectionFocusAfterCloseRef.current = closeButtonOwnsFocus && remaining.length === 0;
@@ -2492,7 +2194,15 @@ function App() {
                     });
                   }} onClipboardChange={(clipboard) => setRemoteFileClipboardsBySession((current) => ({ ...current, [session.clientKey]: clipboard }))} onUpload={(request) => enqueueFileTransfer(session, "upload", request)} onDownload={(request) => enqueueFileTransfer(session, "download", request)} onRemoteCopy={(request) => enqueueFileTransfer(session, "remote_copy", request)} onOperation={appendHostOperationLog} onHostKeyRequired={(result) => onSftpHostKeyRequired(session.clientKey, result)} />}
                 </div>
-                <div className="transfer-panel-wrapper" hidden={sessionPane !== "传输"}><TransferQueuePane items={sessionTransfers} onCancel={cancelFileTransfer} onRetry={retryFileTransfer} onClearFinished={() => clearFinishedFileTransfers(session.clientKey)} /></div>
+                <div className="transfer-panel-wrapper" hidden={sessionPane !== "传输"}>
+                  <TransferQueuePane
+                    items={sessionTransfers}
+                    connected={Boolean(sessionSshSessionId)}
+                    onCancel={cancelFileTransfer}
+                    onRetry={retryFileTransfer}
+                    onClearFinished={() => clearFinishedFileTransfers(session.clientKey)}
+                  />
+                </div>
                 <div hidden={sessionPane !== "转发"}>
                   <ForwardPane
                     host={sessionHost}
