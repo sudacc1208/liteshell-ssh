@@ -84,7 +84,7 @@ LiteShell 提供独立的本地 MCP Server，通过 stdio 与 AI 客户端通信
 npm run tauri -- build --bundles msi
 ```
 
-安装包位于仓库根目录下的 `target/release/bundle/msi/`，包含 `termarc-mcp-server.exe` 和 SPDX 2.3 格式的软件物料清单（SBOM）。构建步骤见 [Windows 打包工作流](.github/workflows/windows-package.yml)。
+安装包位于仓库根目录下的 `target/release/bundle/msi/`，包含 `termarc-mcp-server.exe`、项目许可证 `LICENSE.txt` 和 SPDX 2.3 格式的软件物料清单（SBOM）。构建步骤见 [Windows 打包工作流](.github/workflows/windows-package.yml)。
 
 </details>
 
@@ -103,4 +103,4 @@ npm run tauri -- build --bundles msi
 
 ## 许可证
 
-LiteShell 的源代码已公开，项目许可证尚未确定。
+LiteShell 采用 [Apache License 2.0](LICENSE) 开源。第三方依赖和资源遵循各自的许可证。

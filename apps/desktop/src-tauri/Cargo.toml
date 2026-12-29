@@ -3,6 +3,7 @@ name = "termarc-desktop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [lib]
 name = "termarc_desktop_lib"

@@ -212,6 +212,11 @@ if (packageLock.lockfileVersion !== 3) {
   throw new Error(`Unsupported npm lockfile version: ${packageLock.lockfileVersion}`);
 }
 
+const projectLicense = parseSpdxLicenseExpression(desktopPackage.license);
+if (!projectLicense || packageLock.packages?.[""]?.license !== projectLicense) {
+  throw new Error("Missing or inconsistent LiteShell license in npm manifests");
+}
+
 const rootPackageId = stableId("Package", `liteshell:${tauriConfig.version}:${targetTriple}`);
 const packageRefs = new Map();
 const packages = [];
@@ -243,13 +248,12 @@ registerPackage(
   {
     name: "LiteShell",
     version: tauriConfig.version,
-    license: null,
+    license: projectLicense,
   },
   rootPackageId,
   {
     primaryPackagePurpose: "APPLICATION",
-    packageComment:
-      "项目根许可证尚待维护者确认；本清单不声明项目许可证。依赖项来自锁定文件，包含构建期依赖。",
+    packageComment: "依赖项来自锁定文件，包含构建期依赖。",
   },
 );
 
@@ -257,6 +261,9 @@ for (const packageInfo of cargoMetadata.packages) {
   const spdxId = stableId("Cargo", packageInfo.id);
   packageRefs.set(packageInfo.id, spdxId);
   const isWorkspacePackage = cargoMetadata.workspace_members.includes(packageInfo.id);
+  if (isWorkspacePackage && packageInfo.license !== projectLicense) {
+    throw new Error(`Inconsistent LiteShell license in Cargo package: ${packageInfo.name}`);
+  }
   const manifestPath = isWorkspacePackage
     ? path.relative(repositoryRoot, packageInfo.manifest_path).split(path.sep).join("/")
     : undefined;
@@ -392,7 +399,7 @@ if (includeReleaseSidecar) {
       {
         name: artifact.name,
         version: tauriConfig.version,
-        license: null,
+        license: projectLicense,
       },
       spdxId,
       {

@@ -50,7 +50,7 @@ jobs:
             $fileNames += [string]$record.StringData(1)
           }
 
-          foreach ($requiredName in @('liteshell.exe', 'termarc-mcp-server.exe', 'LiteShell.spdx.json')) {
+          foreach ($requiredName in @('liteshell.exe', 'termarc-mcp-server.exe', 'LiteShell.spdx.json', 'LICENSE.txt')) {
             $found = $fileNames | Where-Object { $_ -eq $requiredName -or $_ -like "*|$requiredName" }
             if (-not $found) {
               throw "MSI is missing required file $requiredName"

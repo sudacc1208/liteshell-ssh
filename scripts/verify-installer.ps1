@@ -17,7 +17,6 @@ if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitProcess) {
 $upgradeCode = '{6E6FE8B5-B7E4-552F-8185-B3EC8CC38CE2}'
 $guestInput = 'C:\LiteShellInput'
 $guestOutput = 'C:\LiteShellResults'
-$payload = @('liteshell.exe', 'termarc-mcp-server.exe', 'sbom\LiteShell.spdx.json')
 
 function Read-MsiRows($Database, [string]$Table, [string[]]$Columns) {
     $fields = ($Columns | ForEach-Object { '`{0}`' -f $_ }) -join ','
@@ -89,6 +88,9 @@ function Read-Installer([string]$Path) {
     }
     $files = @(Read-MsiRows $db File FileName,Version)
     $names = @($files | ForEach-Object { $_.FileName.Split('|')[-1] })
+    # 旧版安装包未附许可证，按各自的文件清单校验升级前后的内容
+    $payload = @('liteshell.exe', 'termarc-mcp-server.exe', 'sbom\LiteShell.spdx.json')
+    if ($names -contains 'LICENSE.txt') { $payload += 'LICENSE.txt' }
     $desktop = $files | Where-Object { $_.FileName.Split('|')[-1] -eq 'liteshell.exe' }
     if ((Compare-Object $names ($payload | ForEach-Object { Split-Path $_ -Leaf })) -or
         (Get-MsiVersion $desktop.Version) -ne $version) {
@@ -113,6 +115,7 @@ function Read-Installer([string]$Path) {
         Path = $path
         Version = $version.ToString()
         ProductCode = $code
+        Payload = $payload
         SHA256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash
         BlocksDowngrade = ($detectsNewer -and $conditions -contains 'NOT WIX_DOWNGRADE_DETECTED')
         SandboxOnly = [bool]($conditions -match 'LITESHELL_SANDBOX')
@@ -123,6 +126,9 @@ function Read-Installer([string]$Path) {
 function Read-InstallerPair([string]$OldPath, [string]$NewPath) {
     $old = Read-Installer $OldPath
     $new = Read-Installer $NewPath
+    if ($old.Payload -contains 'LICENSE.txt' -and $new.Payload -notcontains 'LICENSE.txt') {
+        throw 'Upgrade would remove LICENSE.txt.'
+    }
     if ([version]$new.Version -le [version]$old.Version -or $old.ProductCode -eq $new.ProductCode) {
         throw 'Expected a higher three-part version and a distinct ProductCode.'
     }
@@ -255,7 +261,7 @@ function Assert-Installation($Package, [string]$Image) {
         (Get-ItemPropertyValue -LiteralPath $settings -Name InstallDir).TrimEnd('\') -ne $installed) {
         throw 'Incorrect product registration or install directory.'
     }
-    foreach ($file in $payload) {
+    foreach ($file in $Package.Payload) {
         $expected = (Get-FileHash -LiteralPath "$Image\PFiles\LiteShell\$file").Hash
         if ((Get-FileHash -LiteralPath "$installed\$file").Hash -ne $expected) {
             throw "Installed file differs from the package: $file"
