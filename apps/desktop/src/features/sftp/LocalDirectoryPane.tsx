@@ -4,6 +4,7 @@ import { ChevronUp, Download, FolderOpen, RefreshCw, Search } from "lucide-react
 import { LocaleContext, useLocaleText } from "../../lib/localization";
 import { useMessageDialogs } from "../../components/messageDialogContext";
 import { FileEntryIcon } from "./FileEntryIcon";
+import { formatLocalPathForDisplay } from "./localPath";
 import type { RemoteDirectoryEntry } from "./RemoteDirectoryPane";
 
 export type LocalEntryKind = "directory" | "file" | "symlink" | "other";
@@ -216,13 +217,6 @@ function parentPath(path: string): string | null {
 function joinLocalPath(directory: string, name: string): string {
   const separator = directory.includes("\\") ? "\\" : "/";
   return directory.endsWith(separator) ? `${directory}${name}` : `${directory}${separator}${name}`;
-}
-
-function formatLocalPathForDisplay(path: string): string {
-  const extendedUncPrefix = "\\\\?\\UNC\\";
-  if (path.toUpperCase().startsWith(extendedUncPrefix)) return `\\\\${path.slice(extendedUncPrefix.length)}`;
-  const extendedPathPrefix = "\\\\?\\";
-  return path.startsWith(extendedPathPrefix) ? path.slice(extendedPathPrefix.length) : path;
 }
 
 function entryKindLabel(kind: LocalEntryKind): string {

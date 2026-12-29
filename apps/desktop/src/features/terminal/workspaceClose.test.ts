@@ -47,6 +47,37 @@ test("没有活动标签时也检查独立文件窗口，枚举失败不能继�
   }), /窗口不可用/);
 });
 
+test("保存成功且有断点的暂停项允许关标签和退出，未保存、丢失编号及活动传输仍阻止关闭", async () => {
+  const state = workspace(session("a"), session("b"));
+  const paused = transfer("a", "paused");
+  const saved = { ...paused, persisted: true, request: { ...paused.request, resumeId: "saved" } };
+  state.transfers.current = [saved];
+  assert.deepEqual(await checkWorkspaceClose(state, "a"), { kind: "allowed" });
+  assert.deepEqual(await checkWorkspaceClose(state), { kind: "allowed" });
+  for (const row of [paused, { ...saved, persisted: false }, { ...paused, persisted: true }]) {
+    state.transfers.current = [saved, row];
+    const blocked = { kind: "transfers", count: 1, sessionKey: "a", unsavedResume: true };
+    assert.deepEqual(await checkWorkspaceClose(state, "a"), blocked);
+    assert.deepEqual(await checkWorkspaceClose(state), blocked);
+    assert.deepEqual(await checkWorkspaceClose(state, "b"), { kind: "allowed" });
+  }
+  for (const status of ["queued", "running", "pausing", "cancelling"] as const) {
+    state.transfers.current = [{ ...saved, status }];
+    assert.equal((await checkWorkspaceClose(state)).kind, "transfers");
+  }
+});
+
+test("等待关闭检查期间手动恢复传输时，原来的暂停状态不再允许关闭", async () => {
+  const state = workspace(session("a"));
+  const paused = transfer("a", "paused");
+  const saved = { ...paused, persisted: true, request: { ...paused.request, resumeId: "saved" } };
+  state.transfers.current = [saved];
+  const result = await checkWorkspaceClose({
+    ...state, countPreviews: async () => { state.transfers.current = [{ ...saved, status: "running" }]; return 0; },
+  }, "a");
+  assert.equal(result.kind, "transfers");
+});
+
 test("枚举文件窗口时新增传输会阻止关闭标签", async () => {
   const state = workspace(session("a"));
   const result = await checkWorkspaceClose({

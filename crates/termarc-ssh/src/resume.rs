@@ -1,16 +1,20 @@
-//! 只在当前应用内保留已确认写入的断点，临时路径和偏移量不接受前端输入
+//! 保存已确认写入的断点，临时路径和偏移量只从 Core 保护的记录恢复
 
 use super::*;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const CHECKPOINT_STEP: u64 = 1024 * 1024;
 
 /// 每个暂停的传输独占一份状态，由 Core 绑定原连接、路由和文件
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SftpResumeState {
     pub(super) point: Option<ResumePoint>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) enum PartialFile {
     Download {
         temporary: PathBuf,
@@ -25,14 +29,54 @@ pub(super) enum PartialFile {
     },
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ResumePoint {
     pub file: PartialFile,
     pub total: u64,
     pub offset: u64,
-    digest: Sha256,
+    digest: [u8; 32],
 }
 
 impl SftpResumeState {
+    /// 检查持久化记录的方向、已确认范围和临时路径，实际文件另在使用前核验
+    pub fn validate_checkpoint(&self, direction: SftpTransferDirection) -> Result<()> {
+        let point = self.point.as_ref().context("断点已失效")?;
+        if point.offset == 0 || point.offset >= point.total {
+            bail!("文件断点范围无效");
+        }
+        match (&point.file, direction) {
+            (
+                PartialFile::Download {
+                    temporary, source, ..
+                },
+                SftpTransferDirection::Download,
+            ) => {
+                remote_parts(source)?;
+                if !valid_local_partial(temporary) {
+                    bail!("下载断点临时路径无效");
+                }
+            }
+            (
+                PartialFile::Upload {
+                    temporary, target, ..
+                },
+                SftpTransferDirection::Upload,
+            ) => {
+                let (folder, name) = remote_parts(temporary)?;
+                let (target_folder, target_name) = remote_parts(target)?;
+                if folder != target_folder
+                    || name == target_name
+                    || !valid_partial_name(name, ".tmp")
+                {
+                    bail!("上传断点临时路径无效");
+                }
+            }
+            _ => bail!("文件断点与传输方向不匹配"),
+        }
+        Ok(())
+    }
+
     pub fn progress(&self) -> Option<SftpTransferProgress> {
         self.point.as_ref().map(|p| SftpTransferProgress {
             transferred_bytes: p.offset,
@@ -49,8 +93,15 @@ impl SftpResumeState {
     }
 
     pub async fn discard_remote(&mut self, sftp: &SftpSession) -> Result<()> {
+        self.validate_checkpoint(SftpTransferDirection::Upload)?;
         let point = self.point.as_ref().context("断点已失效")?;
         let path = self.remote_partial().context("临时文件不在远端")?;
+        let (folder, name) = resolve_remote_target(sftp, path)
+            .await
+            .map_err(|_| anyhow::anyhow!("无法检查远程临时文件夹"))?;
+        if join_remote_path(&folder, &name) != path {
+            bail!("临时文件夹已变化，未删除");
+        }
         let Some(meta) = remote_metadata(sftp, path)
             .await
             .map_err(|_| anyhow::anyhow!("无法检查远程临时文件"))?
@@ -71,12 +122,19 @@ impl SftpResumeState {
             .await
             .map_err(|_| anyhow::anyhow!("临时文件已变化，未删除"))?;
         file.close().await?;
+        verify_remote_partial_metadata(sftp, path, &meta)
+            .await
+            .map_err(|_| anyhow::anyhow!("临时文件已变化，未删除：{path}"))?;
         sftp.remove_file(path).await?;
         self.point = None;
         Ok(())
     }
 
     pub async fn discard_local(&mut self) -> Result<()> {
+        if self.point.is_none() {
+            return Ok(());
+        }
+        self.validate_checkpoint(SftpTransferDirection::Download)?;
         if let Some(point) = self.point.as_ref()
             && let PartialFile::Download {
                 temporary,
@@ -87,7 +145,8 @@ impl SftpResumeState {
                 .await
                 .map_err(|_| anyhow::anyhow!("无法检查本地临时文件"))?
         {
-            if !metadata.is_file()
+            if prepare_local_destination(temporary).await.as_ref() != Ok(temporary)
+                || !metadata.is_file()
                 || metadata.file_type().is_symlink()
                 || metadata.len() < point.offset
                 || metadata.len() > point.total
@@ -101,12 +160,75 @@ impl SftpResumeState {
             {
                 bail!("临时文件已变化，未删除：{}", temporary.display());
             }
-            drop(file);
-            async_fs::remove_file(temporary).await?;
+            // 前缀读取可能持续很久，删除前必须重新比对路径与原打开句柄
+            remove_local_partial(&file, temporary).await?;
         }
         self.point = None;
         Ok(())
     }
+}
+
+// 与 transfer_temp_token 生成的进程号、纳秒时间戳、序号三段十进制值保持一致
+fn valid_partial_name(name: &str, suffix: &str) -> bool {
+    let Some(token) = name
+        .strip_prefix(".termarc-")
+        .and_then(|name| name.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    let mut parts = token.split('-');
+    let mut number = || {
+        parts.next().filter(|part| {
+            !part.is_empty()
+                && (part.len() == 1 || !part.starts_with('0'))
+                && part.bytes().all(|b| b.is_ascii_digit())
+        })
+    };
+    number().is_some_and(|pid| pid.parse::<u32>().is_ok_and(|n| n > 0))
+        && number().is_some_and(|time| time.parse::<u128>().is_ok())
+        && number().is_some_and(|seq| seq.parse::<u64>().is_ok())
+        && parts.next().is_none()
+}
+
+fn remote_parts(path: &str) -> Result<(&str, &str)> {
+    if validate_remote_path(path).is_err()
+        || path.contains('\\')
+        || !path.starts_with('/')
+        || path[1..]
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+    {
+        bail!("断点远程路径无效");
+    }
+    let (folder, name) = path.rsplit_once('/').context("断点远程路径无效")?;
+    validate_file_name(name).map_err(anyhow::Error::msg)?;
+    Ok((folder, name))
+}
+
+fn valid_local_partial(path: &Path) -> bool {
+    let Some(raw) = path.to_str() else {
+        return false;
+    };
+    if !path.is_absolute()
+        || raw.chars().any(char::is_control)
+        || raw
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "." | ".."))
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
+        && matches!(
+            prefix.kind(),
+            std::path::Prefix::DeviceNS(_) | std::path::Prefix::Verbatim(_)
+        )
+    {
+        return false;
+    }
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| raw.ends_with(name) && valid_partial_name(name, "-part.tmp"))
 }
 
 fn changed() -> TransferFailure {
@@ -123,7 +245,7 @@ impl ResumePoint {
             file,
             total,
             offset: 0,
-            digest: Sha256::new(),
+            digest: [0; 32],
         }
     }
 
@@ -152,7 +274,7 @@ impl ResumePoint {
     async fn check_prefix(
         &self,
         local: &mut (impl AsyncRead + tokio::io::AsyncSeek + Unpin),
-    ) -> Result<(), TransferFailure> {
+    ) -> Result<Sha256, TransferFailure> {
         let mut digest = Sha256::new();
         let mut buf = vec![0; 64 * 1024];
         let mut left = self.offset;
@@ -163,10 +285,10 @@ impl ResumePoint {
             digest.update(&buf[..size]);
             left -= size as u64;
         }
-        if digest.finalize() != self.digest.clone().finalize() {
+        if <[u8; 32]>::from(digest.clone().finalize()) != self.digest {
             return Err(changed());
         }
-        Ok(())
+        Ok(digest)
     }
 
     /// SFTP v3 修改时间只有秒级精度，两端均复核已写入的前缀，避免拼接同秒改写的文件
@@ -174,8 +296,8 @@ impl ResumePoint {
         &self,
         local: &mut async_fs::File,
         remote: &mut russh_sftp::client::fs::File,
-    ) -> Result<(), TransferFailure> {
-        tokio::try_join!(self.check_prefix(local), self.check_prefix(remote))?;
+    ) -> Result<Sha256, TransferFailure> {
+        let (rolling, _) = tokio::try_join!(self.check_prefix(local), self.check_prefix(remote))?;
         // 读写共用的远程句柄在读后显式切换到已确认的写入位置
         if matches!(self.file, PartialFile::Upload { .. }) {
             remote
@@ -183,7 +305,8 @@ impl ResumePoint {
                 .await
                 .map_err(io_error)?;
         }
-        Ok(())
+        // 只有两端均已复核，才使用本地前缀重建出的状态计算下一段摘要
+        Ok(rolling)
     }
 
     pub async fn reopen_download(
@@ -193,7 +316,7 @@ impl ResumePoint {
         total: Option<u64>,
         modified: Option<u32>,
         remote: &mut russh_sftp::client::fs::File,
-    ) -> Result<(PathBuf, async_fs::File), TransferFailure> {
+    ) -> Result<(PathBuf, async_fs::File, Sha256), TransferFailure> {
         let PartialFile::Download {
             temporary,
             identity,
@@ -204,6 +327,7 @@ impl ResumePoint {
             return Err(changed());
         };
         if original != source
+            || temporary == target
             || temporary.parent() != target.parent()
             || Some(self.total) != total
             || modified != *version
@@ -231,8 +355,11 @@ impl ResumePoint {
         {
             return Err(changed());
         }
-        self.verify(&mut local, remote).await?;
-        Ok((temporary.clone(), local))
+        let rolling = self.verify(&mut local, remote).await?;
+        if !current_local_partial(&local, temporary).await {
+            return Err(changed());
+        }
+        Ok((temporary.clone(), local, rolling))
     }
 
     pub async fn reopen_upload(
@@ -241,7 +368,7 @@ impl ResumePoint {
         target: &str,
         local: &mut async_fs::File,
         metadata: &std::fs::Metadata,
-    ) -> Result<(String, russh_sftp::client::fs::File), TransferFailure> {
+    ) -> Result<(String, russh_sftp::client::fs::File, Sha256), TransferFailure> {
         let PartialFile::Upload {
             temporary,
             target: original,
@@ -269,8 +396,9 @@ impl ResumePoint {
             .open_with_flags(temporary.clone(), OpenFlags::READ | OpenFlags::WRITE)
             .await
             .map_err(io_error)?;
-        self.verify(local, &mut remote).await?;
-        Ok((temporary.clone(), remote))
+        let rolling = self.verify(local, &mut remote).await?;
+        verify_remote_partial_metadata(sftp, temporary, &attrs).await?;
+        Ok((temporary.clone(), remote, rolling))
     }
 }
 
@@ -280,11 +408,8 @@ pub(super) struct CheckpointWriter<'a> {
 }
 
 impl<'a> CheckpointWriter<'a> {
-    pub fn new(point: &'a mut ResumePoint) -> Self {
-        Self {
-            rolling: point.digest.clone(),
-            point,
-        }
+    pub fn new(point: &'a mut ResumePoint, rolling: Sha256) -> Self {
+        Self { rolling, point }
     }
 
     pub fn offset(&self) -> u64 {
@@ -307,7 +432,7 @@ impl<'a> CheckpointWriter<'a> {
                 .await
                 .map_err(|error| TransferFailure::Failed(format!("刷新传输数据失败：{error}")))?;
             self.point.offset = bytes;
-            self.point.digest = self.rolling.clone();
+            self.point.digest = self.rolling.clone().finalize().into();
         }
         Ok(())
     }
@@ -317,19 +442,75 @@ impl<'a> CheckpointWriter<'a> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn checkpoint_rejects_an_invalid_range_direction_or_remote_path() {
+        use SftpTransferDirection::*;
+        let mut state = SftpResumeState::default();
+        assert!(state.validate_checkpoint(Upload).is_err());
+        state.point = Some(ResumePoint::new(
+            PartialFile::Upload {
+                temporary: unique_remote_path("/folder"),
+                target: "/folder/file".into(),
+                modified: None,
+            },
+            8,
+        ));
+        for offset in [0, 8, 9, u64::MAX] {
+            state.point.as_mut().unwrap().offset = offset;
+            assert!(state.validate_checkpoint(Upload).is_err());
+        }
+        state.point.as_mut().unwrap().offset = 4;
+        state.validate_checkpoint(Upload).unwrap();
+        assert!(state.validate_checkpoint(Download).is_err());
+        assert!(state.validate_checkpoint(RemoteCopy).is_err());
+        for path in [
+            "/folder/file",
+            "/folder/.termarc-1-2-3-backup.tmp",
+            "/folder/.termarc-1-2-x.tmp",
+            "/folder/.termarc-1-2-3-4.tmp",
+            "/folder/.termarc-1-2-3.tmp\n",
+            "/folder/.termarc-1-2-18446744073709551616.tmp",
+            "/folder/../folder/.termarc-1-2-3.tmp",
+            "/other/.termarc-1-2-3.tmp",
+            "folder/.termarc-1-2-3.tmp",
+        ] {
+            if let PartialFile::Upload { temporary, .. } = &mut state.point.as_mut().unwrap().file {
+                *temporary = path.into();
+            }
+            assert!(state.validate_checkpoint(Upload).is_err(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn checkpoint_accepts_only_local_partial_paths_created_for_downloads() {
+        let target = std::env::temp_dir().join("target.txt");
+        let path = unique_local_path(&target, "part");
+        assert!(valid_local_partial(&path));
+        assert!(!valid_local_partial(&unique_local_path(&target, "backup")));
+        assert!(!valid_local_partial(&target));
+        assert!(!valid_local_partial(Path::new(path.file_name().unwrap())));
+        assert!(!valid_local_partial(
+            &target.join("..").join(path.file_name().unwrap())
+        ));
+        #[cfg(windows)]
+        assert!(!valid_local_partial(Path::new(
+            r"\\?\GLOBALROOT\Device\.termarc-1-2-3-part.tmp"
+        )));
+    }
+
     #[tokio::test]
     async fn closing_failure_or_late_pause_preserves_the_last_confirmed_block() {
         for mode in ["close_failure", "pause", "cancel", "commit"] {
             let mut point = ResumePoint::new(
                 PartialFile::Upload {
-                    temporary: "/.partial".into(),
+                    temporary: unique_remote_path("/"),
                     target: "/target".into(),
                     modified: None,
                 },
                 8,
             );
             let mut writer = tokio::io::sink();
-            let mut checkpoint = CheckpointWriter::new(&mut point);
+            let mut checkpoint = CheckpointWriter::new(&mut point, Sha256::new());
             checkpoint.written(&mut writer, b"abcd", 4).await.unwrap();
             checkpoint.written(&mut writer, b"efgh", 8).await.unwrap();
             let control = SftpTransferControl::new();

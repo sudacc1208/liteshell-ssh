@@ -8,6 +8,7 @@ rust-version.workspace = true
 anyhow = "1"
 russh.workspace = true
 russh-sftp = "3.0.1"
+serde.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["fs", "net", "sync", "time"] }
 
@@ -17,3 +18,4 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Stora
 [dev-dependencies]
 anyhow = "1"
 rand = "0.10"
+serde_json.workspace = true

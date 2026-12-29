@@ -44,9 +44,11 @@ export function useWorkspaceClose<S extends CloseSession>({
       let message = t("会话状态已变化，请检查后再试。");
       if (result.kind === "transfers") {
         if (result.sessionKey) showSession(result.sessionKey, true);
-        message = t(clientKey
-          ? "此会话仍有 {count} 项未完成文件传输。请先在传输面板等待完成或取消，再关闭会话。"
-          : "还有 {count} 项文件传输未完成。请在传输面板等待完成或取消后再退出。").replace("{count}", String(result.count));
+        message = result.unsavedResume
+          ? t("暂停的传输尚未保存，请先继续传输或放弃续传，再关闭会话或退出。")
+          : t(clientKey
+            ? "此会话仍有 {count} 项未完成文件传输。请先在传输面板等待完成或取消，再关闭会话。"
+            : "还有 {count} 项文件传输未完成。请在传输面板等待完成或取消后再退出。").replace("{count}", String(result.count));
       } else if (result.kind === "previews") {
         if (clientKey) showSession(clientKey, false);
         message = t(clientKey

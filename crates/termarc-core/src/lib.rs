@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 mod file_resume;
+pub use file_resume::FileResumeListing;
 use file_resume::{ResumeBinding, SavedTransfer};
 
 const MCP_DELETE_APPROVAL_TTL: Duration = Duration::from_secs(60);
@@ -378,6 +379,7 @@ pub mod domain {
         Completed,
         Paused {
             resume_id: String,
+            persisted: bool,
             transferred_bytes: u64,
             total_bytes: u64,
             error: Option<String>,
@@ -1178,7 +1180,7 @@ struct ForwardRegistrationPause {
     resume: tokio::sync::oneshot::Receiver<()>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ConnectionProfileBinding {
     connection_id: String,
     hostname: String,
@@ -1205,7 +1207,7 @@ impl From<&StoredConnection> for ConnectionProfileBinding {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct TerminalSessionBinding {
     connection: ConnectionProfileBinding,
     jump_chain: Vec<ConnectionProfileBinding>,
@@ -1604,8 +1606,11 @@ impl AppCore {
         if active_transfers > 0 {
             bail!("此连接仍有 {active_transfers} 项文件传输，请等待或取消后再删除");
         }
+        let unreadable = self.check_resumes_before_delete(id).await?;
         self.stop_forwards_for_connection(id).await?;
-        self.store.delete_connection(id).await?;
+        self.store
+            .delete_connection_with_resumes(id, &unreadable)
+            .await?;
         if let Ok(mut samples) = self.metrics_samples.lock() {
             samples.remove(id);
         }
@@ -5815,11 +5820,7 @@ impl AppCore {
             bail!("连接配置已发生变化或终端会话已断开，请重新连接后重试");
         }
 
-        let direction = match request.direction {
-            FileTransferDirection::Upload => SftpTransferDirection::Upload,
-            FileTransferDirection::Download => SftpTransferDirection::Download,
-            FileTransferDirection::RemoteCopy => SftpTransferDirection::RemoteCopy,
-        };
+        let direction = SftpTransferDirection::from(request.direction);
         if request.resume_id.is_some() && direction == SftpTransferDirection::RemoteCopy {
             bail!("远程复制不支持续传");
         }
@@ -5864,7 +5865,14 @@ impl AppCore {
             remote_path: request.remote_path,
             overwrite: request.overwrite,
         };
-        let mut resume = self.take_resume(request.resume_id.as_deref(), &resume_binding)?;
+        let Some(mut resume) = self
+            .take_resume(request.resume_id.as_deref(), &resume_binding)
+            .await?
+        else {
+            return Ok(FileTransferResult::Failed {
+                error: "断点不存在或正在其他窗口使用，请重新选择文件。".to_owned(),
+            });
+        };
         let result = termarc_ssh::transfer_with_resume(
             transfer_request,
             transfer_control.clone(),
@@ -5874,31 +5882,42 @@ impl AppCore {
         .await;
         let saved_progress = resume.progress();
         if let Some(saved) = saved_progress {
-            let resume_id = self.save_resume(request.resume_id.clone(), resume_binding, resume)?;
             // 恢复握手或校验期间取消时，旧断点尚未交给写入流程
             if matches!(&result, Ok(SftpTransferOutcome::Cancelled))
                 && !transfer_control.is_paused()
             {
                 return match self
-                    .discard_file_resume(&resume_id, Some(&request.session_id))
+                    .cleanup_partial(resume_binding, resume, Some(&request.session_id))
                     .await
                 {
                     Ok(()) => Ok(FileTransferResult::Cancelled),
-                    Err(error) => Ok(FileTransferResult::Failed {
-                        error: error.to_string(),
+                    Err(reason) => Ok(FileTransferResult::Failed {
+                        error: reason.to_string(),
                     }),
                 };
             }
-            let error = match &result {
-                Err(SftpTransferError::Failed(error)) => Some(error.clone()),
-                _ => None,
-            };
-            if matches!(
+            // 再次暂停生成新编号，旧窗口不能放弃新进度。仅覆盖确认等前置检查沿用原编号
+            let interrupted = matches!(
                 &result,
                 Err(SftpTransferError::Failed(_)) | Ok(SftpTransferOutcome::Cancelled)
-            ) {
+            );
+            let prior = if interrupted {
+                None
+            } else {
+                request.resume_id.clone()
+            };
+            let (resume_id, persisted) = self.save_resume(prior, resume_binding, resume).await?;
+            if !persisted || interrupted {
+                let error = match &result {
+                    _ if !persisted => {
+                        Some("保存断点失败，当前只能在本次运行中继续传输。".to_owned())
+                    }
+                    Err(SftpTransferError::Failed(reason)) => Some(reason.clone()),
+                    _ => None,
+                };
                 return Ok(FileTransferResult::Paused {
                     resume_id,
+                    persisted,
                     transferred_bytes: saved.transferred_bytes,
                     total_bytes: saved.total_bytes.context("断点缺少文件大小")?,
                     error,
@@ -6674,6 +6693,7 @@ mod tests {
     fn file_resume_result_uses_the_desktop_contract() {
         let result = super::FileTransferResult::Paused {
             resume_id: "saved".into(),
+            persisted: true,
             transferred_bytes: 123,
             total_bytes: 456,
             error: None,
@@ -6681,9 +6701,104 @@ mod tests {
         assert_eq!(
             serde_json::to_value(result).unwrap(),
             serde_json::json!({
-                "status": "paused", "resumeId": "saved", "transferredBytes": 123, "totalBytes": 456, "error": null
+                "status": "paused", "resumeId": "saved", "persisted":true, "transferredBytes": 123, "totalBytes": 456, "error": null
             })
         );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn saved_transfer_reopens_only_with_the_original_route_and_identity() -> anyhow::Result<()>
+    {
+        let db = TestDatabase::new();
+        let core = monitor_test_core(&db, "target").await;
+        let request = serde_json::from_value::<RemoteFileTransferRequest>(serde_json::json!({
+            "transferId": "attempt", "connectionId":"target", "sessionId":"session-before-restart",
+            "direction":"upload","localPath":"C:/private-fixture.bin","remotePath":"/data/target.bin","overwrite":true
+        }))?;
+        let original = remote_text_preview_test_binding();
+        let binding = || super::ResumeBinding::new(&request, original.clone());
+        let checkpoint = || {
+            serde_json::from_value::<termarc_ssh::SftpResumeState>(serde_json::json!({
+                "point": {
+                    "file":{"Upload":{"temporary":"/data/.termarc-1-2-3.tmp","target":"/data/target.bin","modified":null}},
+                    "total":1000,"offset":400,"digest":vec![12u8;32]
+                }
+            }))
+        };
+        let (id, persisted) = core.save_resume(None, binding(), checkpoint()?).await?;
+        assert!(persisted);
+        let rows = core.store.file_resumes("target", None).await?;
+        assert_eq!(rows.len(), 1);
+        let sealed = &rows[0].1;
+        assert!(!sealed.contains("private-fixture"));
+        assert!(!sealed.contains("target-credential"));
+        core.store.close().await;
+        let store = Store::open_writable(&db.path).await?;
+        store.migrate().await?;
+        let reopened = AppCore::new(store);
+        assert!(reopened.list_file_resumes("other").await?.items.is_empty());
+        assert!(
+            reopened
+                .delete_connection("target")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("已保存的文件传输")
+        );
+        let listed = serde_json::to_value(reopened.list_file_resumes("target").await?)?;
+        assert_eq!(
+            listed,
+            serde_json::json!({"items":[{
+            "resumeId":id,"connectionId":"target","direction":"upload","localPath":"C:/private-fixture.bin",
+            "remotePath":"/data/target.bin","totalBytes":1000,"transferredBytes":400
+        }],"unavailableCount":0})
+        );
+        let mut changed = original.clone();
+        changed.jump_pins.clear();
+        let changed = super::ResumeBinding::new(&request, changed);
+        assert!(reopened.take_resume(Some(&id), &changed).await.is_err());
+        // 错误记录与正常记录互不干扰，复制密文到另一个编号也不能认领
+        let wrong_id = Uuid::new_v4().to_string();
+        reopened
+            .store
+            .insert_file_resume("target", &wrong_id, sealed)
+            .await?;
+        reopened
+            .store
+            .insert_file_resume("target", &Uuid::new_v4().to_string(), "[]")
+            .await?;
+        let listed = reopened.list_file_resumes("target").await?;
+        assert_eq!((listed.items.len(), listed.unavailable_count), (1, 2));
+        assert!(
+            reopened
+                .take_resume(Some(&wrong_id), &binding())
+                .await
+                .is_err()
+        );
+        let state = reopened.take_resume(Some(&id), &binding()).await?.unwrap();
+        assert_eq!(state.progress().unwrap().transferred_bytes, 400);
+        assert!(reopened.take_resume(Some(&id), &binding()).await?.is_none());
+        let (next, persisted) = reopened.save_resume(None, binding(), state).await?;
+        assert!(persisted);
+        assert_ne!(next, id);
+        assert!(
+            reopened
+                .discard_file_resume("target", &id, None)
+                .await?
+                .is_none()
+        );
+        let state = reopened
+            .take_resume(Some(&next), &binding())
+            .await?
+            .unwrap();
+        reopened.store.close().await;
+
+        // 存储失效时仍能用本次进程中的断点恢复，不允许误报已保存
+        let (id, persisted) = reopened.save_resume(None, binding(), state).await?;
+        assert!(!persisted);
+        assert!(reopened.take_resume(Some(&id), &binding()).await?.is_some());
+        Ok(())
     }
 
     #[test]

@@ -3331,6 +3331,11 @@ pub async fn transfer_with_resume(
     progress: mpsc::Sender<SftpTransferProgress>,
     resume: &mut SftpResumeState,
 ) -> std::result::Result<SftpTransferOutcome, SftpTransferError> {
+    if resume.point.is_some() {
+        resume
+            .validate_checkpoint(request.direction)
+            .map_err(|error| SftpTransferError::Failed(error.to_string()))?;
+    }
     transfer_file_inner(request, control, progress, Some(resume)).await
 }
 
@@ -3609,12 +3614,70 @@ async fn check_remote_transfer_size(
     transferred_bytes: u64,
 ) -> Result<(), TransferFailure> {
     let stored = sftp
-        .metadata(temporary)
+        .symlink_metadata(temporary)
         .await
         .map_err(|error| TransferFailure::Failed(format!("无法复核远程临时文件属性：{error}")))?;
+    if stored.file_type() != SftpFileType::File {
+        return Err(TransferFailure::Failed("远程临时文件已变化".to_owned()));
+    }
     if let Some(stored_bytes) = stored.size {
         ensure_transfer_size_matches(Some(transferred_bytes), stored_bytes, "远程临时文件")
             .map_err(TransferFailure::Failed)?;
+    }
+    Ok(())
+}
+
+// SFTP v3 不提供稳定文件编号。续传发布及清理前按打开的本地源核对远端内容
+async fn verify_remote_upload(
+    sftp: &SftpSession,
+    path: &str,
+    local: &mut async_fs::File,
+    total: u64,
+    completed: bool,
+) -> Result<(), TransferFailure> {
+    let changed = || TransferFailure::Failed(format!("远程临时文件已变化：{path}"));
+    let before = remote_metadata(sftp, path).await?.ok_or_else(changed)?;
+    let size = before.size.ok_or_else(changed)?;
+    if before.file_type() != SftpFileType::File || size > total || (completed && size != total) {
+        return Err(changed());
+    }
+    let mut remote = sftp.open(path).await.map_err(|_| changed())?;
+    local
+        .seek(SeekFrom::Start(0))
+        .await
+        .map_err(|_| changed())?;
+    let mut left = size;
+    let mut a = vec![0; 64 * 1024];
+    let mut b = vec![0; 64 * 1024];
+    while left > 0 {
+        let n = left.min(a.len() as u64) as usize;
+        tokio::try_join!(
+            local.read_exact(&mut a[..n]),
+            remote.read_exact(&mut b[..n])
+        )
+        .map_err(|_| changed())?;
+        if a[..n] != b[..n] {
+            return Err(changed());
+        }
+        left -= n as u64;
+    }
+    remote.close().await.map_err(|_| changed())?;
+    verify_remote_partial_metadata(sftp, path, &before).await
+}
+
+async fn verify_remote_partial_metadata(
+    sftp: &SftpSession,
+    path: &str,
+    before: &russh_sftp::client::fs::Metadata,
+) -> Result<(), TransferFailure> {
+    if remote_metadata(sftp, path).await?.is_none_or(|now| {
+        now.file_type() != SftpFileType::File
+            || now.size != before.size
+            || now.mtime != before.mtime
+    }) {
+        return Err(TransferFailure::Failed(format!(
+            "远程临时文件已变化：{path}"
+        )));
     }
     Ok(())
 }
@@ -3641,7 +3704,8 @@ async fn upload_file(
         })
         .await?;
     let saved = runtime.resume.as_deref_mut().and_then(|r| r.point.as_ref());
-    let (temporary, mut remote_file) = if let Some(point) = saved {
+    let resumed = saved.is_some();
+    let (temporary, mut remote_file, rolling) = if let Some(point) = saved {
         until_transfer_cancelled(
             runtime.cancelled,
             point.reopen_upload(sftp, &remote_target, &mut local_file, &metadata),
@@ -3656,7 +3720,7 @@ async fn upload_file(
             )
             .await
             .map_err(|error| TransferFailure::Failed(format!("无法创建远程临时文件：{error}")))?;
-        (temporary, remote_file)
+        (temporary, remote_file, Default::default())
     };
     let mut point = runtime.resume.as_deref_mut().map(|state| {
         state.point.take().unwrap_or_else(|| {
@@ -3670,40 +3734,60 @@ async fn upload_file(
             )
         })
     });
-    let prepared =
-        until_transfer_cancelled(runtime.cancelled, async {
-            let transferred_bytes = copy_stream(
-                &mut local_file,
-                &mut remote_file,
-                Some(total_bytes),
-                runtime.progress,
-                point.as_mut().map(CheckpointWriter::new),
-            )
-            .await?;
-            remote_file.close().await.map_err(|error| {
-                TransferFailure::Failed(format!("远程文件写入未能完成：{error}"))
-            })?;
-            ensure_transfer_size_matches(Some(total_bytes), transferred_bytes, "本地源文件")
-                .map_err(TransferFailure::Failed)?;
-            let latest = local_file.metadata().await.map_err(|error| {
-                TransferFailure::Failed(format!("无法复核本地文件属性：{error}"))
-            })?;
-            if latest.modified().ok() != metadata.modified().ok() {
-                return Err(TransferFailure::Failed(
-                    "传输期间本地源文件已变化".to_owned(),
-                ));
-            }
-            ensure_transfer_size_matches(Some(total_bytes), latest.len(), "本地源文件")
-                .map_err(TransferFailure::Failed)?;
+    let prepared = until_transfer_cancelled(runtime.cancelled, async {
+        let transferred_bytes = copy_stream(
+            &mut local_file,
+            &mut remote_file,
+            Some(total_bytes),
+            runtime.progress,
+            point
+                .as_mut()
+                .map(|point| CheckpointWriter::new(point, rolling)),
+        )
+        .await?;
+        remote_file
+            .close()
+            .await
+            .map_err(|error| TransferFailure::Failed(format!("远程文件写入未能完成：{error}")))?;
+        ensure_transfer_size_matches(Some(total_bytes), transferred_bytes, "本地源文件")
+            .map_err(TransferFailure::Failed)?;
+        let latest = local_file
+            .metadata()
+            .await
+            .map_err(|error| TransferFailure::Failed(format!("无法复核本地文件属性：{error}")))?;
+        if latest.modified().ok() != metadata.modified().ok() {
+            return Err(TransferFailure::Failed(
+                "传输期间本地源文件已变化".to_owned(),
+            ));
+        }
+        ensure_transfer_size_matches(Some(total_bytes), latest.len(), "本地源文件")
+            .map_err(TransferFailure::Failed)?;
+        if resumed {
+            verify_remote_upload(sftp, &temporary, &mut local_file, transferred_bytes, true).await
+        } else {
             check_remote_transfer_size(sftp, &temporary, transferred_bytes).await
-        })
-        .await;
+        }
+    })
+    .await;
     let prepared = runtime.control.prepare_commit(prepared);
     if let Some(point) = point
         && point.save(&mut runtime.resume, &prepared, runtime.control)
     {
         return prepared;
     }
+    let prepared = if let Err(error) = prepared {
+        // 取消不能等待完整的大文件核对。超时或无法确认时保留路径供用户处理
+        let check = verify_remote_upload(sftp, &temporary, &mut local_file, total_bytes, false);
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(3), check).await,
+            Ok(Ok(()))
+        ) {
+            return Err(error.with_cleanup_error(format!("无法确认临时文件，未删除：{temporary}")));
+        }
+        Err(error)
+    } else {
+        Ok(())
+    };
     finish_remote_transfer(
         sftp,
         &temporary,
@@ -3845,7 +3929,7 @@ async fn download_file(
         })
         .await?;
     let saved = runtime.resume.as_deref_mut().and_then(|r| r.point.as_ref());
-    let (temporary, mut local_file) = if let Some(point) = saved {
+    let (temporary, mut local_file, rolling) = if let Some(point) = saved {
         until_transfer_cancelled(
             runtime.cancelled,
             point.reopen_download(
@@ -3865,7 +3949,7 @@ async fn download_file(
             .open(&temporary)
             .await
             .map_err(|error| TransferFailure::Failed(format!("无法创建本地临时文件：{error}")))?;
-        (temporary, local_file)
+        (temporary, local_file, Default::default())
     };
     let mut point = if let (Some(state), Some(total)) = (runtime.resume.as_deref_mut(), total_bytes)
     {
@@ -3893,7 +3977,9 @@ async fn download_file(
             &mut local_file,
             total_bytes,
             runtime.progress,
-            point.as_mut().map(CheckpointWriter::new),
+            point
+                .as_mut()
+                .map(|point| CheckpointWriter::new(point, rolling)),
         )
         .await?;
         remote_file
@@ -3920,8 +4006,8 @@ async fn download_file(
             .sync_all()
             .await
             .map_err(|error| TransferFailure::Failed(format!("本地文件写入未能完成：{error}")))?;
-        drop(local_file);
-        let temporary_size = async_fs::metadata(&temporary)
+        let temporary_size = local_file
+            .metadata()
             .await
             .map_err(|error| TransferFailure::Failed(format!("无法复核本地临时文件属性：{error}")))?
             .len();
@@ -3929,6 +4015,13 @@ async fn download_file(
             .map_err(TransferFailure::Failed)
     })
     .await;
+    // 长时间传输期间同名文件可能被同步工具替换，始终以实际写入的打开句柄为准
+    if !current_local_partial(&local_file, &temporary).await {
+        return Err(TransferFailure::Failed(format!(
+            "本地临时文件已变化，未保存或删除：{}",
+            temporary.display()
+        )));
+    }
     let prepared = runtime.control.prepare_commit(prepared);
     if let Some(point) = point
         && point.save(&mut runtime.resume, &prepared, runtime.control)
@@ -3937,11 +4030,12 @@ async fn download_file(
     }
     let error = match prepared {
         Ok(()) => {
-            return commit_local_file(&temporary, local_target, existing, overwrite).await;
+            return commit_local_file(&local_file, &temporary, local_target, existing, overwrite)
+                .await;
         }
         Err(error) => error,
     };
-    if let Err(cleanup) = async_fs::remove_file(&temporary).await
+    if let Err(cleanup) = remove_local_partial(&local_file, &temporary).await
         && cleanup.kind() != std::io::ErrorKind::NotFound
     {
         return Err(error.with_cleanup_error(format!(
@@ -4521,18 +4615,38 @@ fn ensure_local_target_is_file(
     Ok(())
 }
 
+async fn current_local_partial(file: &async_fs::File, path: &Path) -> bool {
+    let Ok(metadata) = async_fs::symlink_metadata(path).await else {
+        return false;
+    };
+    same_file_identity(file, path, &metadata).await
+}
+
+async fn remove_local_partial(file: &async_fs::File, path: &Path) -> std::io::Result<()> {
+    if !current_local_partial(file, path).await {
+        return Err(std::io::Error::other("本地临时文件已变化，未删除"));
+    }
+    async_fs::remove_file(path).await
+}
+
 async fn commit_local_file(
+    file: &async_fs::File,
     temporary: &Path,
     target: &Path,
     existing: Option<std::fs::Metadata>,
     overwrite: bool,
 ) -> std::result::Result<(), TransferFailure> {
+    if !current_local_partial(file, temporary).await {
+        return Err(TransferFailure::Failed(
+            "本地临时文件已变化，未保存".to_owned(),
+        ));
+    }
     if existing.is_none() {
         return match move_local_file_without_replacing(temporary, target) {
             Ok(()) => Ok(()),
             Err(error) => {
                 let target_exists = local_metadata(target).await?.is_some();
-                let _ = async_fs::remove_file(temporary).await;
+                let _ = remove_local_partial(file, temporary).await;
                 if error.kind() == std::io::ErrorKind::AlreadyExists || target_exists {
                     Err(TransferFailure::DestinationExists(
                         target.to_string_lossy().into_owned(),
@@ -4548,14 +4662,14 @@ async fn commit_local_file(
 
     let backup = if existing.is_some() {
         if !overwrite {
-            let _ = async_fs::remove_file(temporary).await;
+            let _ = remove_local_partial(file, temporary).await;
             return Err(TransferFailure::DestinationExists(
                 target.to_string_lossy().into_owned(),
             ));
         }
         let backup = unique_local_path(target, "backup");
         if let Err(error) = async_fs::rename(target, &backup).await {
-            let _ = async_fs::remove_file(temporary).await;
+            let _ = remove_local_partial(file, temporary).await;
             return Err(TransferFailure::Failed(format!(
                 "无法暂存原本地文件：{error}"
             )));
@@ -4565,13 +4679,19 @@ async fn commit_local_file(
         None
     };
 
-    if let Err(error) = async_fs::rename(temporary, target).await {
+    // 暂存原目标也是一次异步文件操作，完成后再确认要发布的仍是本次写入的文件
+    let moved = if current_local_partial(file, temporary).await {
+        async_fs::rename(temporary, target).await
+    } else {
+        Err(std::io::Error::other("本地临时文件已变化"))
+    };
+    if let Err(error) = moved {
         let restore_error = if let Some(backup) = &backup {
             async_fs::rename(backup, target).await.err()
         } else {
             None
         };
-        let _ = async_fs::remove_file(temporary).await;
+        let _ = remove_local_partial(file, temporary).await;
         let restore_message = match (&backup, restore_error) {
             (Some(backup), Some(restore_error)) => {
                 format!(
@@ -6599,7 +6719,8 @@ mod tests {
         std::fs::write(&target, b"file created during transfer")
             .expect("simulate a target created after preflight");
 
-        let result = commit_local_file(&temporary, &target, None, false).await;
+        let file = async_fs::File::open(&temporary).await.unwrap();
+        let result = commit_local_file(&file, &temporary, &target, None, false).await;
 
         assert!(matches!(
             result,
@@ -6619,7 +6740,8 @@ mod tests {
         let target = directory.0.join("destination.bin");
         std::fs::write(&temporary, b"downloaded content").expect("create completed download");
 
-        let result = commit_local_file(&temporary, &target, None, false).await;
+        let file = async_fs::File::open(&temporary).await.unwrap();
+        let result = commit_local_file(&file, &temporary, &target, None, false).await;
 
         assert!(matches!(result, Ok(())), "commit failed: {result:?}");
         assert_eq!(

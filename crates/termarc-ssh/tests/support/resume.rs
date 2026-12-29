@@ -2,6 +2,7 @@
 
 use super::*;
 use russh_sftp::protocol::OpenFlags;
+use sha2::{Digest, Sha256};
 use std::fs;
 use termarc_ssh::{SftpResumeState, SftpTransferProgress, transfer_with_resume};
 
@@ -13,6 +14,7 @@ pub(super) struct ResumeFixture {
     pub(super) files: HashMap<String, Vec<u8>>,
     pub(super) sessions: Vec<SessionTrace>,
     fail_read_at: Option<u64>,
+    replace_on_read: bool,
 }
 
 #[derive(Default)]
@@ -36,6 +38,13 @@ impl ResumeFixture {
             self.files.entry(path.to_owned()).or_default();
         }
         let file = self.files.get_mut(path).ok_or(StatusCode::NoSuchFile)?;
+        if self.replace_on_read
+            && flags.contains(OpenFlags::READ)
+            && !flags.contains(OpenFlags::WRITE)
+        {
+            self.replace_on_read = false;
+            file[0] ^= 1;
+        }
         if flags.contains(OpenFlags::TRUNCATE) {
             file.clear();
         }
@@ -71,7 +80,11 @@ struct Scenario {
 
 impl Scenario {
     async fn start(direction: SftpTransferDirection) -> anyhow::Result<Self> {
-        let data: Vec<u8> = (0..(1700 * 1024 + 23))
+        Self::with_size(direction, 1700 * 1024 + 23).await
+    }
+
+    async fn with_size(direction: SftpTransferDirection, size: usize) -> anyhow::Result<Self> {
+        let data: Vec<u8> = (0..size)
             .map(|i| (i ^ (i >> 9) ^ (i >> 17)) as u8)
             .collect();
         let mut fixture = ResumeFixture::default();
@@ -165,7 +178,22 @@ impl Scenario {
         assert_eq!(saved.total_bytes, Some(self.data.len() as u64));
         assert!(saved.transferred_bytes > 0 && saved.transferred_bytes < self.data.len() as u64);
         assert!(self.progress.contains(&saved));
+        self.reload(saved)?;
         Ok(saved)
+    }
+
+    // 不保留原对象，模拟 Core 在下次启动时只从序列化记录恢复断点
+    fn reload(&mut self, saved: SftpTransferProgress) -> anyhow::Result<()> {
+        self.state.validate_checkpoint(self.direction)?;
+        let bytes = serde_json::to_vec(&std::mem::take(&mut self.state))?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let expected: [u8; 32] =
+            Sha256::digest(&self.data[..saved.transferred_bytes as usize]).into();
+        assert_eq!(value["point"]["digest"], serde_json::to_value(expected)?);
+        self.state = serde_json::from_slice(&bytes)?;
+        self.state.validate_checkpoint(self.direction)?;
+        assert_eq!(self.state.progress(), Some(saved));
+        Ok(())
     }
 
     async fn finish(&mut self, checkpoint: SftpTransferProgress) -> anyhow::Result<()> {
@@ -236,6 +264,151 @@ async fn desktop_resume_fixture() -> anyhow::Result<()> {
         fingerprint
     );
     std::future::pending::<anyhow::Result<()>>().await
+}
+
+#[tokio::test]
+async fn resume_after_multiple_serialized_pauses_keeps_the_entire_prefix() -> anyhow::Result<()> {
+    for direction in [
+        SftpTransferDirection::Upload,
+        SftpTransferDirection::Download,
+    ] {
+        let mut test = Scenario::with_size(direction, 4 * 1024 * 1024 + 23).await?;
+        let mut saved = test.interrupt().await?;
+        for threshold in [2400 * 1024, 3500 * 1024] {
+            let result = test.attempt(false, Some(threshold)).await;
+            anyhow::ensure!(
+                matches!(result, Ok(SftpTransferOutcome::Cancelled)),
+                "{result:?}"
+            );
+            assert_eq!(test.progress.first(), Some(&saved));
+            let next = test.state.progress().context("missing later checkpoint")?;
+            assert!(next.transferred_bytes > saved.transferred_bytes);
+            test.reload(next)?;
+            saved = next;
+        }
+        test.finish(saved).await?;
+        if direction == SftpTransferDirection::Upload {
+            let remote = test.remote.lock().unwrap();
+            assert_eq!(
+                remote.sessions.last().unwrap().writes.first(),
+                Some(&saved.transferred_bytes)
+            );
+            anyhow::ensure!(remote.files[REMOTE] == test.data);
+        } else {
+            anyhow::ensure!(fs::read(&test.local)? == test.data);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn resume_rejects_tampered_path_or_digest_before_writing_or_removing() -> anyhow::Result<()> {
+    for direction in [
+        SftpTransferDirection::Upload,
+        SftpTransferDirection::Download,
+    ] {
+        let mut test = Scenario::start(direction).await?;
+        let saved = test.interrupt().await?;
+        let original = serde_json::to_value(&test.state)?;
+        let mut altered = original.clone();
+        let upload = direction == SftpTransferDirection::Upload;
+        let file = if upload { "Upload" } else { "Download" };
+        altered["point"]["file"][file]["temporary"] = serde_json::to_value(if upload {
+            REMOTE.to_owned()
+        } else {
+            test.local.to_string_lossy().into_owned()
+        })?;
+        test.state = serde_json::from_value(altered)?;
+        assert!(test.state.validate_checkpoint(direction).is_err());
+        assert!(matches!(
+            test.attempt(false, None).await,
+            Err(SftpTransferError::Failed(_))
+        ));
+        assert_eq!(test.remote.lock().unwrap().sessions.len(), 1);
+
+        let mut altered = original.clone();
+        let byte = &mut altered["point"]["digest"][0];
+        *byte = serde_json::Value::from(byte.as_u64().unwrap() ^ 1);
+        let invalid_digest = serde_json::from_value(altered)?;
+        if upload {
+            let (_session, sftp) = open_loopback_sftp(test.address, &test.fingerprint).await?;
+            assert!(test.state.discard_remote(&sftp).await.is_err());
+            test.state = invalid_digest;
+            test.reject_changed(saved).await;
+            assert!(test.state.discard_remote(&sftp).await.is_err());
+        } else {
+            assert!(test.state.discard_local().await.is_err());
+            test.state = invalid_digest;
+            test.reject_changed(saved).await;
+            assert!(test.state.discard_local().await.is_err());
+        }
+        test.state = serde_json::from_value(original)?;
+        test.finish(saved).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn download_resume_never_commits_or_deletes_a_replaced_temporary_file() -> anyhow::Result<()>
+{
+    for cancel in [false, true] {
+        let mut test = Scenario::start(SftpTransferDirection::Download).await?;
+        let saved = test.interrupt().await?;
+        let partial = test.local_partial()?;
+        let original = partial.with_extension("original");
+        let replacement = vec![23; test.data.len()];
+        let request = SftpTransferRequest {
+            remote_path: REMOTE.to_owned(),
+            ..loopback_download_request(test.address, &test.fingerprint, &test.local)
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let control = SftpTransferControl::new();
+        let transfer = transfer_with_resume(request, control.clone(), tx, &mut test.state);
+        // 首笔进度表示两端前缀均已核验，模拟此时同步工具替换同名、同长度文件
+        let replace = async {
+            assert_eq!(rx.recv().await, Some(saved));
+            fs::rename(&partial, &original)?;
+            fs::write(&partial, &replacement)?;
+            if cancel {
+                assert!(control.cancel());
+            }
+            while rx.recv().await.is_some() {}
+            Ok::<_, anyhow::Error>(())
+        };
+        let (result, replaced) = timeout(Duration::from_secs(15), async {
+            tokio::join!(transfer, replace)
+        })
+        .await?;
+        replaced?;
+        assert!(
+            matches!(&result, Err(SftpTransferError::Failed(reason)) if reason.contains("临时文件已变化")),
+            "{result:?}"
+        );
+        anyhow::ensure!(fs::read(&partial)? == replacement);
+        assert!(!test.local.exists());
+        fs::remove_file(&partial)?;
+        fs::remove_file(&original)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn upload_resume_refuses_a_same_size_replacement_before_publish() -> anyhow::Result<()> {
+    let mut test = Scenario::start(SftpTransferDirection::Upload).await?;
+    test.interrupt().await?;
+    let temporary = test.state.remote_partial().unwrap().to_owned();
+    test.remote.lock().unwrap().replace_on_read = true;
+    let result = test.attempt(true, None).await;
+    assert!(
+        matches!(&result, Err(SftpTransferError::Failed(reason)) if reason.contains("临时文件已变化")),
+        "{result:?}"
+    );
+    let remote = test.remote.lock().unwrap();
+    assert!(!remote.replace_on_read);
+    assert!(!remote.files.contains_key(REMOTE));
+    assert_eq!(remote.files[&temporary].len(), test.data.len());
+    assert_eq!(remote.files[&temporary][0], test.data[0] ^ 1);
+    Ok(())
 }
 
 #[tokio::test]

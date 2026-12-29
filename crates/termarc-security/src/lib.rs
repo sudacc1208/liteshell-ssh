@@ -1,4 +1,7 @@
-//! SSH 密码和私钥口令使用的 Windows 凭据管理器边界
+//! Windows 凭据管理器保护 SSH 秘密，DPAPI 保护文件断点元数据
+
+mod transfer_checkpoint;
+pub use transfer_checkpoint::{protect_transfer_checkpoint, unprotect_transfer_checkpoint};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

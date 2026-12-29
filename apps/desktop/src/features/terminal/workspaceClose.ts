@@ -1,4 +1,4 @@
-import { isFinishedFileTransfer, pendingTransfersForSession, type QueuedFileTransfer } from "../sftp/transferTypes.ts";
+import { pendingTransfersForSession, transferBlocksClose, type QueuedFileTransfer } from "../sftp/transferTypes.ts";
 
 export type CloseSession = {
   clientKey: string;
@@ -17,7 +17,7 @@ type CloseCheck<S extends CloseSession> = {
 
 type CloseResult =
   | { kind: "allowed" | "cancelled" | "changed" }
-  | { kind: "transfers"; count: number; sessionKey?: string }
+  | { kind: "transfers"; count: number; sessionKey?: string; unsavedResume?: boolean }
   | { kind: "previews"; count: number };
 
 /** 不传 clientKey 时检查整个工作区，单个标签只检查自己的传输、文件和任务 */
@@ -33,11 +33,11 @@ export async function checkWorkspaceClose<S extends CloseSession>(
   const checkTransfers = (): CloseResult | null => {
     const pending = target
       ? pendingTransfersForSession(transfers.current, target.clientKey, target.host.id)
-      : transfers.current.filter((item) => !isFinishedFileTransfer(item.status));
-    const first = pending[0];
+      : transfers.current.filter(transferBlocksClose);
+    const first = pending.find((item) => item.status === "paused") ?? pending[0];
     if (!first) return null;
     const sessionKey = first.sessionKey ?? initial.find((s) => s.host.id === first.request.connectionId)?.clientKey;
-    return { kind: "transfers", count: pending.length, sessionKey };
+    return { kind: "transfers", count: pending.length, sessionKey, ...(first.status === "paused" && { unsavedResume: true }) };
   };
 
   const pending = checkTransfers();

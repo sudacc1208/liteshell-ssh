@@ -710,7 +710,7 @@ function App() {
 
   const {
     fileTransfers, fileTransfersRef, enqueueFileTransfer, pauseFileTransfer, cancelFileTransfer, retryFileTransfer,
-    clearFinishedFileTransfers, resumeAfterHostKey,
+    clearFinishedFileTransfers, resumeAfterHostKey, loadFileResumes, releaseFileTransfers,
   } = useFileTransfers({
     sessions: terminalSessionsRef,
     t,
@@ -1599,8 +1599,9 @@ function App() {
       directory: null,
       message: "正在建立 SSH 终端…",
     }]);
+    void loadFileResumes(host.id);
     selectTerminalSession(clientKey);
-  }, [selectTerminalSession, updateTerminalSessions]);
+  }, [loadFileResumes, selectTerminalSession, updateTerminalSessions]);
 
   const getTerminalLabel = useCallback((session: TerminalSessionEntry) => {
     const match = session.label.match(terminalCopySuffixPattern);
@@ -1829,11 +1830,11 @@ function App() {
     setSelectedRemotePathsBySession((current) => removeSessionKey(current, clientKey));
     setTerminalSearchOpenByClient((current) => removeSessionKey(current, clientKey));
     setTerminalCommandHistory((current) => removeSessionKey(current, clientKey));
-    clearFinishedFileTransfers(clientKey);
     appendHostOperationLog(session.host.id, { operation: "关闭 SSH 会话", status: "success" });
     const closeButtonOwnsFocus = document.activeElement === closeButton;
     restoreConnectionFocusAfterCloseRef.current = closeButtonOwnsFocus && remaining.length === 0;
     updateTerminalSessions((sessions) => sessions.filter((item) => item.clientKey !== clientKey));
+    releaseFileTransfers(session);
     const activeKey = activeTerminalKeyRef.current;
     const nextFocusKey = activeKey === clientKey ? remaining.at(-1)?.clientKey : activeKey;
     if (closeButtonOwnsFocus && !settingsOpen && !sessionPickerOpen && nextFocusKey) requestTerminalFocus(nextFocusKey);
@@ -2154,6 +2155,7 @@ function App() {
             const sessionSelectedPaths = selectedRemotePathsBySession[session.clientKey] ?? emptySelectedRemotePaths;
             const sessionClipboard = remoteFileClipboardsBySession[session.clientKey] ?? null;
             const sessionTransfers = fileTransfers.filter((item) => item.sessionKey === session.clientKey);
+            const pausedCount = sessionTransfers.filter((item) => item.status === "paused").length;
             const sessionForwardFeedback = localForwardFeedbackBySession[session.clientKey] ?? { error: "", message: "" };
             const sessionForwardListError = forwardListFailure?.sessionKey === session.clientKey ? forwardListFailure.message : "";
             const operationLogEntries = hostOperationLogs[sessionHost.id] ?? [];
@@ -2166,18 +2168,21 @@ function App() {
               <div className="utility-heading"><div className="utility-tabs" role="tablist" aria-label={`${getTerminalLabel(session)} ${t("工作区面板")}`}>
                 {panes.map((pane, index) => {
                   const PaneIcon = paneIcons[pane];
+                  const pausedHint = pane === "传输" && pausedCount
+                    ? t("{count} 项传输已暂停，可手动继续或放弃。").replace("{count}", String(pausedCount))
+                    : undefined;
                   const paneTabId = `workspace-tab-${session.clientKey}-${index}`;
                   const selectPane = (nextPane: UtilityPane) => {
                     setActivePaneBySession((current) => ({ ...current, [session.clientKey]: nextPane }));
                     if (nextPane === "文件") setVisitedFilePaneBySession((current) => current[session.clientKey] ? current : { ...current, [session.clientKey]: true });
                   };
-                  return <button key={pane} id={paneTabId} role="tab" aria-selected={sessionPane === pane} aria-controls={`utility-content-${session.clientKey}`} tabIndex={sessionPane === pane ? 0 : -1} className={`utility-tab${sessionPane === pane ? " active" : ""}`} onClick={() => {
+                  return <button key={pane} id={paneTabId} role="tab" aria-description={pausedHint} data-tooltip={pausedHint} aria-selected={sessionPane === pane} aria-controls={`utility-content-${session.clientKey}`} tabIndex={sessionPane === pane ? 0 : -1} className={`utility-tab${sessionPane === pane ? " active" : ""}`} onClick={() => {
                     selectPane(pane);
                   }} onKeyDown={(event) => {
                     const nextIndex = event.key === "ArrowRight" ? (index + 1) % panes.length : event.key === "ArrowLeft" ? (index - 1 + panes.length) % panes.length : event.key === "Home" ? 0 : event.key === "End" ? panes.length - 1 : -1;
                     const next = panes[nextIndex];
                     if (next) { event.preventDefault(); selectPane(next); document.getElementById(`workspace-tab-${session.clientKey}-${nextIndex}`)?.focus(); }
-                  }}><PaneIcon size={15} aria-hidden="true" />{t(pane)}</button>;
+                  }}><PaneIcon size={15} aria-hidden="true" />{t(pane)}{pausedHint && <span aria-hidden="true">({pausedCount})</span>}</button>;
                 })}
               </div></div>
               <div id={`utility-content-${session.clientKey}`} className="utility-content" role="tabpanel" aria-labelledby={`workspace-tab-${session.clientKey}-${panes.indexOf(sessionPane)}`}>

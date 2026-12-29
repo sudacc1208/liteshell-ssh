@@ -5329,6 +5329,8 @@ version = "0.1.7"
 dependencies = [
  "anyhow",
  "keyring",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -5339,6 +5341,8 @@ dependencies = [
  "rand",
  "russh",
  "russh-sftp",
+ "serde",
+ "serde_json",
  "sha2 0.10.9",
  "tokio",
  "windows-sys 0.61.2",

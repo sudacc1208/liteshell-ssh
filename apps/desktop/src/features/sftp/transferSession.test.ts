@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canConfirmOverwrite, isTransferSessionCurrent, prepareTransferRetry, type TransferSession } from "./transferSession.ts";
+import {
+  canConfirmOverwrite, isTransferSessionCurrent, prepareTransferRetry, releasePausedTransfers,
+  restorePausedTransfers, type TransferSession,
+} from "./transferSession.ts";
 import type { QueuedFileTransfer } from "./transferTypes.ts";
 
 const original: TransferSession = {
@@ -16,6 +19,59 @@ const failed: QueuedFileTransfer = {
     direction: "upload", localPath: "C:/example.txt", remotePath: "/tmp/example.txt", overwrite: true,
   },
 };
+
+const savedUpload = {
+  resumeId: "resume-upload", connectionId: original.host.id, direction: "upload" as const,
+  localPath: "C:\\demo\\report.txt", remotePath: "/tmp/report.txt", transferredBytes: 23, totalBytes: 40,
+};
+
+test("离线读取只建立本机暂停行，按主机、断点编号过滤重复项和查询期间已处理的任务", () => {
+  const offline = { ...original, status: "connecting" as const, sessionId: "" };
+  const rows = restorePausedTransfers(offline, [
+    savedUpload, savedUpload,
+    { ...savedUpload, connectionId: "elsewhere", resumeId: "other" },
+    { ...savedUpload, resumeId: "" },
+    { ...savedUpload, resumeId: "discarded" },
+    { ...savedUpload, direction: "download", resumeId: "download", remotePath: "/tmp/log.txt" },
+  ], new Set(["discarded"]));
+  assert.deepEqual(rows.map((row) => row.fileName), ["report.txt", "log.txt"]);
+  for (const row of rows) {
+    assert.equal(row.status, "paused");
+    assert.equal(row.persisted, true);
+    assert.equal(row.sessionKey, original.clientKey);
+    assert.equal(row.request.sessionId, "");
+    assert.equal(row.request.overwrite, false);
+    assert.equal(row.transferredBytes, 23);
+    assert.equal(row.totalBytes, 40);
+    assert.equal(prepareTransferRetry(row, [offline, otherTab]), null);
+  }
+  const retry = prepareTransferRetry(rows[0]!, [reconnected]);
+  assert.ok(retry);
+  assert.equal(retry.request.sessionId, reconnected.sessionId);
+  assert.equal(retry.request.resumeId, savedUpload.resumeId);
+  assert.equal(retry.request.localPath, savedUpload.localPath);
+  assert.equal(retry.request.remotePath, savedUpload.remotePath);
+  assert.equal(retry.request.overwrite, false);
+  assert.equal(canConfirmOverwrite(retry), true);
+});
+
+test("关闭原标签后仅将已保存的暂停任务交给同主机标签，在手动继续前不绑定新 SSH 会话", () => {
+  const [saved] = restorePausedTransfers(original, [savedUpload], new Set());
+  assert.ok(saved);
+  const unsaved = { ...saved, persisted: false };
+  const running = { ...saved, status: "running" as const };
+  const otherHost = { ...otherTab, host: { ...otherTab.host, id: "another" } };
+  const transfers = [saved, running, unsaved, failed];
+  assert.deepEqual(releasePausedTransfers(transfers, original.clientKey, [otherHost]), [running, unsaved, failed]);
+  assert.deepEqual(releasePausedTransfers(transfers, otherTab.clientKey, [original]), transfers);
+  const rows = releasePausedTransfers(transfers, original.clientKey, [otherHost, otherTab]);
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0]!.sessionKey, otherTab.clientKey);
+  assert.equal(rows[0]!.request.sessionId, "");
+  assert.equal(rows[0]!.request.resumeId, savedUpload.resumeId);
+  assert.equal(prepareTransferRetry(rows[0]!, [otherTab])?.request.sessionId, otherTab.sessionId);
+  assert.deepEqual(rows.slice(1), [running, unsaved, failed]);
+});
 
 test("续传保留后端断点和已传进度，重连后重新确认覆盖", () => {
   const paused = { ...failed, status: "paused" as const, request: { ...failed.request, resumeId: "saved" } };

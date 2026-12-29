@@ -885,12 +885,24 @@ fn pause_file_transfer(core: State<'_, AppCore>, transfer_id: String) -> Result<
 }
 
 #[tauri::command]
+async fn list_file_resumes(
+    core: State<'_, AppCore>,
+    connection_id: String,
+) -> Result<termarc_core::FileResumeListing, String> {
+    command_result(
+        "list_file_resumes",
+        core.list_file_resumes(&connection_id).await,
+    )
+}
+
+#[tauri::command]
 async fn discard_file_resume(
     core: State<'_, AppCore>,
+    connection_id: String,
     resume_id: String,
     session_id: Option<String>,
-) -> Result<(), String> {
-    core.discard_file_resume(&resume_id, session_id.as_deref())
+) -> Result<Option<String>, String> {
+    core.discard_file_resume(&connection_id, &resume_id, session_id.as_deref())
         .await
         .map_err(|error| error.to_string())
 }
@@ -1448,6 +1460,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             transfer_remote_file,
             cancel_file_transfer,
             pause_file_transfer,
+            list_file_resumes,
             discard_file_resume,
             list_local_directory,
             inspect_local_paths,

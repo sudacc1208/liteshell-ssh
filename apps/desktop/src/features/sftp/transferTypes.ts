@@ -15,7 +15,7 @@ export type FileTransferRequest = {
 
 export type FileTransferResult =
   | { status: "completed" }
-  | { status: "paused"; resumeId: string; transferredBytes: number; totalBytes: number; error: string | null }
+  | { status: "paused"; resumeId: string; persisted: boolean; transferredBytes: number; totalBytes: number; error: string | null }
   | { status: "failed"; error: string }
   | { status: "cancelled" }
   | { status: "authentication_rejected" }
@@ -42,6 +42,7 @@ export type FileTransferQueueItem = {
   verifying?: boolean;
   error: string;
   retryable?: boolean;
+  persisted?: boolean;
 };
 
 export type QueuedFileTransfer = FileTransferQueueItem & {
@@ -67,6 +68,15 @@ export function isFinishedFileTransfer(status: FileTransferStatus): boolean {
   return status === "completed" || status === "cancelled" || status === "failed";
 }
 
+/** 只有 Core 已写入本机的暂停任务能随标签或应用关闭，仍不能从队列清除 */
+export function isSavedFileResume(item: QueuedFileTransfer): boolean {
+  return item.status === "paused" && item.persisted === true && Boolean(item.request.resumeId);
+}
+
+export function transferBlocksClose(item: QueuedFileTransfer): boolean {
+  return !isFinishedFileTransfer(item.status) && !isSavedFileResume(item);
+}
+
 /** 完成状态优先于可能延迟或缺失的最后一次进度消息。 */
 export function fileTransferProgress(item: Pick<FileTransferQueueItem, "status" | "totalBytes" | "transferredBytes">): number {
   if (item.status === "completed") return 100;
@@ -83,5 +93,5 @@ export function pendingTransfersForSession(
 ): QueuedFileTransfer[] {
   return transfers.filter((item) =>
     (item.sessionKey === sessionKey || (!item.sessionKey && item.request.connectionId === connectionId))
-    && !isFinishedFileTransfer(item.status));
+    && transferBlocksClose(item));
 }

@@ -1,5 +1,5 @@
 import type { SessionStatus } from "../connections/connection.ts";
-import { canRetryFileTransfer, type QueuedFileTransfer } from "./transferTypes.ts";
+import { canRetryFileTransfer, isSavedFileResume, type QueuedFileTransfer } from "./transferTypes.ts";
 
 export type TransferSession = {
   clientKey: string;
@@ -7,6 +7,61 @@ export type TransferSession = {
   sessionId: string;
   status: SessionStatus;
 };
+
+type SavedTransfer = {
+  resumeId: string;
+  connectionId: string;
+  direction: "upload" | "download";
+  localPath: string;
+  remotePath: string;
+  transferredBytes: number;
+  totalBytes: number;
+};
+
+export type FileResumeList = {
+  items: SavedTransfer[];
+  unavailableCount: number;
+};
+
+/** 从本机记录建立暂停行，SSH 会话和覆盖许可都要等用户手动继续后重新取得 */
+export function restorePausedTransfers(
+  session: TransferSession,
+  records: readonly SavedTransfer[],
+  ignored: ReadonlySet<string>,
+): QueuedFileTransfer[] {
+  const seen = new Set(ignored);
+  const restored: QueuedFileTransfer[] = [];
+  for (const record of records) {
+    const { resumeId, connectionId, direction, localPath, remotePath, transferredBytes, totalBytes } = record;
+    if (connectionId !== session.host.id || !resumeId || seen.has(resumeId)) continue;
+    seen.add(resumeId);
+    const id = crypto.randomUUID();
+    const name = direction === "upload" ? localPath.split(/[\\/]/).at(-1) : remotePath.split("/").at(-1);
+    restored.push({
+      id, direction, sessionKey: session.clientKey, hostName: session.host.name, fileName: name || remotePath,
+      status: "paused", persisted: true, transferredBytes, totalBytes, error: "",
+      request: { transferId: id, resumeId, connectionId, sessionId: "", direction, localPath, remotePath, overwrite: false },
+    });
+  }
+  return restored;
+}
+
+/** 关闭标签时交给同一主机的另一个标签，最后一个标签关闭后只保留本机记录 */
+export function releasePausedTransfers(
+  transfers: readonly QueuedFileTransfer[],
+  clientKey: string,
+  remaining: readonly TransferSession[],
+): QueuedFileTransfer[] {
+  return transfers.flatMap((task) => {
+    if (task.sessionKey !== clientKey || !isSavedFileResume(task)) return [task];
+    const owner = remaining.find((session) => session.host.id === task.request.connectionId);
+    if (!owner) return [];
+    return [{
+      ...task, sessionKey: owner.clientKey, hostName: owner.host.name,
+      request: { ...task.request, sessionId: "", overwrite: false },
+    }];
+  });
+}
 
 export function connectedSession(task: QueuedFileTransfer, sessions: readonly TransferSession[]) {
   return sessions.find((session) =>

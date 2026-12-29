@@ -1,9 +1,12 @@
-import { useRef, useState, type RefObject } from "react";
+import { useCallback, useRef, useState, type RefObject } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { useMessageDialogs } from "../../components/messageDialogContext";
 import type { ServerOperationLogInput, SftpHostKeyEvent } from "./RemoteDirectoryPane";
 import { transferErrorText, transferFailureNotice, type TransferNoticeInput } from "./transferNotices";
-import { canConfirmOverwrite, connectedSession, isTransferSessionCurrent, prepareTransferRetry, type TransferSession } from "./transferSession";
+import {
+  canConfirmOverwrite, connectedSession, isTransferSessionCurrent, prepareTransferRetry,
+  releasePausedTransfers, restorePausedTransfers, type FileResumeList, type TransferSession,
+} from "./transferSession";
 import {
   canCancelFileTransfer, canPauseFileTransfer, canRetryFileTransfer, isFinishedFileTransfer,
   type FileTransferDirection, type FileTransferResult, type FileTransferStreamMessage, type QueuedFileTransfer,
@@ -43,11 +46,39 @@ export function useFileTransfers({
   const running = useRef(false);
   const pausedFor = useRef<string | null>(null);
   const active = useRef<QueuedFileTransfer | null>(null);
+  const resumeLoads = useRef(new Map<string, Set<string>>());
 
-  function publish(items: QueuedFileTransfer[]) {
+  const publish = useCallback((items: QueuedFileTransfer[]) => {
     fileTransfersRef.current = items;
     setFileTransfers(items);
-  }
+  }, []);
+
+  const loadFileResumes = useCallback(async (connectionId: string) => {
+    // 同主机只在打开首个标签时查询，不依赖连接状态，也不自动发起传输
+    if (!isTauri() || sessions.current.filter((session) => session.host.id === connectionId).length !== 1) return;
+    const ignored = new Set<string>();
+    resumeLoads.current.set(connectionId, ignored);
+    try {
+      const result = await invoke<FileResumeList>("list_file_resumes", { connectionId });
+      if (resumeLoads.current.get(connectionId) !== ignored) return;
+      const owner = sessions.current.find((session) => session.host.id === connectionId);
+      if (!owner) return;
+      const restored = restorePausedTransfers(owner, result.items, ignored);
+      if (restored.length) publish([...restored, ...fileTransfersRef.current]);
+      if (result.unavailableCount > 0) {
+        notifyToast({
+          kind: "error", title: t("部分传输记录无法读取"),
+          message: t("有 {count} 项暂停记录不可用，其余传输不受影响。").replace("{count}", String(result.unavailableCount)),
+        });
+      }
+    } catch (error) {
+      if (resumeLoads.current.get(connectionId) === ignored) {
+        notifyToast({ kind: "error", title: t("读取暂停记录失败"), message: t(String(error)) });
+      }
+    } finally {
+      if (resumeLoads.current.get(connectionId) === ignored) resumeLoads.current.delete(connectionId);
+    }
+  }, [notifyToast, publish, sessions, t]);
 
   function find(id: string) {
     return fileTransfersRef.current.find((item) => item.id === id);
@@ -65,9 +96,14 @@ export function useFileTransfers({
     });
   }
 
-  function park(task: QueuedFileTransfer, resumeId: string, error: string, transferredBytes: number, totalBytes: number | null) {
+  function park(task: QueuedFileTransfer, resumeId: string, progress: {
+    transferredBytes: number; totalBytes: number | null; persisted?: boolean; error: string | null;
+  }) {
+    const { transferredBytes, totalBytes, persisted, error } = progress;
+    // 列表查询期间新暂停的任务即使随后完成或放弃，也不能被旧响应重新添加
+    resumeLoads.current.get(task.request.connectionId)?.add(resumeId);
     update(task.id, {
-      status: "paused", transferredBytes, totalBytes, error, retryable: true,
+      status: "paused", transferredBytes, totalBytes, error: error ?? "", persisted: persisted === true, retryable: true,
       waitingForData: false, speedBytesPerSecond: null, verifying: false,
       request: { ...task.request, resumeId, overwrite: false },
     });
@@ -83,7 +119,7 @@ export function useFileTransfers({
 
   function finish(task: QueuedFileTransfer, status: "completed" | "cancelled" | "failed", error = "", retryable = true) {
     update(task.id, {
-      status, error, retryable, speedBytesPerSecond: null, waitingForData: false, verifying: false,
+      status, error, retryable, persisted: undefined, speedBytesPerSecond: null, waitingForData: false, verifying: false,
       request: { ...task.request, resumeId: undefined },
     });
     record(task, status === "completed" ? "success" : status === "failed" ? "failure" : "cancelled");
@@ -92,7 +128,7 @@ export function useFileTransfers({
   // 握手、会话校验和覆盖确认未通过时，Core 仍保留原断点
   function stopBeforeTransfer(task: QueuedFileTransfer, status: "cancelled" | "failed", error: string, retryable = true) {
     if (task.request.resumeId) {
-      park(task, task.request.resumeId, status === "cancelled" ? "" : error, task.transferredBytes, task.totalBytes);
+      park(task, task.request.resumeId, { ...task, error: status === "cancelled" ? "" : error });
     } else {
       finish(task, status, error, retryable);
     }
@@ -146,7 +182,10 @@ export function useFileTransfers({
       if (task) stopBeforeTransfer(task, resolution.status, resolution.error);
       removeHostKeyPrompt(id);
     } else if (task) {
-      update(id, { error: "", request: { ...task.request, transferId: crypto.randomUUID() } });
+      update(id, {
+        error: "",
+        request: { ...task.request, transferId: crypto.randomUUID(), overwrite: !task.request.resumeId && task.request.overwrite },
+      });
       waiting.current.unshift(id);
     }
     // 批量取消时先让同一批等待项都移出队列
@@ -179,10 +218,11 @@ export function useFileTransfers({
         finish(task, result.status);
         return;
       case "paused":
-        park(task, result.resumeId, result.error ?? "", result.transferredBytes, result.totalBytes);
+        park(task, result.resumeId, result);
         return;
       case "failed":
-        finish(task, "failed", result.error);
+        // Core 仍保有进度时返回 paused，断点已失效时必须重新选择文件
+        finish(task, "failed", result.error, !task.request.resumeId);
         return;
       case "authentication_rejected":
         stopBeforeTransfer(task, "failed", "SSH 服务器拒绝了此认证方式或凭据");
@@ -320,12 +360,16 @@ export function useFileTransfers({
     }
     update(id, { status: "cancelling", error: "" });
     dismissFailures([id]);
-    void invoke("discard_file_resume", {
+    void invoke<string | null>("discard_file_resume", {
+      connectionId: task.request.connectionId,
       resumeId: task.request.resumeId,
       sessionId: connectedSession(task, sessions.current)?.sessionId ?? null,
-    }).then(() => finish(task, "cancelled")).catch((error: unknown) => {
-      finish(task, "cancelled", String(error));
-      notifyToast({ kind: "error", title: t("临时文件未清理"), message: String(error) });
+    }).then((warning) => {
+      finish(task, "cancelled", warning ?? "");
+      if (warning) notifyToast({ kind: "error", title: t("临时文件未清理"), message: t(warning) });
+    }, (error: unknown) => {
+      update(id, { status: "paused", error: String(error), verifying: false, request: { ...task.request, overwrite: false } });
+      notifyToast({ kind: "error", title: t("放弃续传失败"), message: t(String(error)) });
     });
   }
 
@@ -375,8 +419,18 @@ export function useFileTransfers({
     dismissFailures(removed);
   }
 
+  function releaseFileTransfers(session: TransferSession) {
+    clearFinishedFileTransfers(session.clientKey);
+    const remaining = sessions.current;
+    if (!remaining.some((entry) => entry.host.id === session.host.id)) resumeLoads.current.delete(session.host.id);
+    const paused = fileTransfersRef.current.filter((task) => task.sessionKey === session.clientKey && task.status === "paused");
+    if (!paused.length) return;
+    publish(releasePausedTransfers(fileTransfersRef.current, session.clientKey, remaining));
+    dismissFailures(paused.map((item) => item.id));
+  }
+
   return {
     fileTransfers, fileTransfersRef, enqueueFileTransfer, pauseFileTransfer, cancelFileTransfer, retryFileTransfer,
-    clearFinishedFileTransfers, resumeAfterHostKey,
+    clearFinishedFileTransfers, resumeAfterHostKey, loadFileResumes, releaseFileTransfers,
   };
 }

@@ -12,6 +12,11 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 
+// 长度用于分隔旧库中可能带分隔符的连接标识
+fn file_resume_prefix(connection_id: &str) -> String {
+    format!("sftp.resume.v1:{}:{connection_id}:", connection_id.len())
+}
+
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PENDING_MCP_APPROVALS: i64 = 32;
 const CURRENT_SCHEMA_VERSION: i64 = 11;
@@ -553,6 +558,68 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// 断点元数据已在 Core 用当前 Windows 用户身份保护，独立存储以便原子认领
+    pub async fn insert_file_resume(
+        &self,
+        connection_id: &str,
+        id: &str,
+        protected_json: &str,
+    ) -> sqlx::Result<()> {
+        let key = format!("{}{id}", file_resume_prefix(connection_id));
+        // 连接已删除时不能重新写入失去归属的记录
+        let result = sqlx::query(
+            "INSERT INTO app_settings(key, value_json, updated_at) \
+             SELECT ?, ?, datetime('now') WHERE EXISTS (SELECT 1 FROM hosts WHERE id = ?)",
+        )
+        .bind(key)
+        .bind(protected_json)
+        .bind(connection_id)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        Ok(())
+    }
+
+    /// 仅读取指定连接的断点，可按编号选取一项
+    pub async fn file_resumes(
+        &self,
+        connection_id: &str,
+        id: Option<&str>,
+    ) -> sqlx::Result<Vec<(String, String)>> {
+        let prefix = file_resume_prefix(connection_id);
+        if let Some(id) = id {
+            let value = self.get_app_setting(&format!("{prefix}{id}")).await?;
+            return Ok(value
+                .map(|data| (id.to_owned(), data))
+                .into_iter()
+                .collect());
+        }
+        sqlx::query_as(
+            "SELECT substr(key,length(?1)+1), value_json FROM app_settings \
+             WHERE substr(key,1,length(?1)) = ?1 ORDER BY updated_at, key",
+        )
+        .bind(prefix)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// 只有读取后未被其他窗口取走或更新的版本才允许继续使用
+    pub async fn consume_file_resume(
+        &self,
+        connection_id: &str,
+        id: &str,
+        protected_json: &str,
+    ) -> sqlx::Result<bool> {
+        let result = sqlx::query("DELETE FROM app_settings WHERE key = ? AND value_json = ?")
+            .bind(format!("{}{id}", file_resume_prefix(connection_id)))
+            .bind(protected_json)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     /// 保存当前分钟最新的指标，已知保留期限时清理该主机的过期采样
@@ -1211,6 +1278,15 @@ impl Store {
 
     /// 删除连接并返回其凭据引用供安全存储层清理
     pub async fn delete_connection(&self, id: &str) -> sqlx::Result<Option<String>> {
+        self.delete_connection_with_resumes(id, &[]).await
+    }
+
+    /// 只清除 Core 先前确认不可读的断点。如另一窗口刚保存了新断点，整笔删除回滚
+    pub async fn delete_connection_with_resumes(
+        &self,
+        id: &str,
+        unreadable: &[(String, String)],
+    ) -> sqlx::Result<Option<String>> {
         let mut transaction = self.pool.begin().await?;
         let row = sqlx::query("SELECT credential_ref FROM hosts WHERE id = ?")
             .bind(id)
@@ -1222,6 +1298,26 @@ impl Store {
                 .bind(id)
                 .execute(&mut *transaction)
                 .await?;
+            let prefix = file_resume_prefix(id);
+            for (key, payload) in unreadable {
+                sqlx::query("DELETE FROM app_settings WHERE key = ? AND value_json = ?")
+                    .bind(format!("{prefix}{key}"))
+                    .bind(payload)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            let pending: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM app_settings WHERE substr(key,1,length(?1)) = ?1)",
+            )
+            .bind(prefix)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if pending {
+                transaction.rollback().await?;
+                return Err(sqlx::Error::Protocol(
+                    "文件断点已更新，请检查传输队列后再删除连接。".into(),
+                ));
+            }
             credential_ref
         } else {
             None
@@ -1885,6 +1981,69 @@ mod tests {
             Err(error) => error,
         };
         assert!(mcp_error.to_string().contains("integrity check failed"));
+    }
+
+    #[tokio::test]
+    async fn resume_records_survive_restart_and_are_claimed_once() -> sqlx::Result<()> {
+        let database = TestDatabase::new();
+        let first = create_current_database(database.path()).await;
+        insert_test_host(&first).await;
+        first.insert_file_resume("host-1", "one", "[22,44]").await?;
+        first.set_app_setting("theme", r#""dark""#).await?;
+        first.close().await;
+        let store = Store::open_writable(database.path()).await?;
+        store.migrate().await?;
+        assert!(store.file_resumes("host", None).await?.is_empty());
+        assert_eq!(
+            store.file_resumes("host-1", None).await?,
+            vec![("one".to_owned(), "[22,44]".to_owned())]
+        );
+        assert!(!store.consume_file_resume("host-1", "one", "[22]").await?);
+        let peer = Store::open_writable(database.path()).await?;
+        let (a, b) = tokio::join!(
+            store.consume_file_resume("host-1", "one", "[22,44]"),
+            peer.consume_file_resume("host-1", "one", "[22,44]")
+        );
+        assert_ne!(a?, b?);
+        assert!(store.file_resumes("host-1", None).await?.is_empty());
+        store.insert_file_resume("host-1", "one", "[33]").await?;
+        assert!(!peer.consume_file_resume("host-1", "one", "[22,44]").await?);
+        let stale = vec![("one".to_owned(), "[22,44]".to_owned())];
+        assert!(
+            store
+                .delete_connection_with_resumes("host-1", &stale)
+                .await
+                .is_err()
+        );
+        let checked = store.file_resumes("host-1", None).await?;
+        assert_eq!(checked.len(), 1);
+        peer.insert_file_resume("host-1", "two", "[55]").await?;
+        assert!(
+            store
+                .delete_connection_with_resumes("host-1", &checked)
+                .await
+                .is_err()
+        );
+        let rows = store.file_resumes("host-1", None).await?;
+        assert_eq!(rows.len(), 2);
+        assert!(store.get_connection("host-1").await?.is_some());
+        store
+            .delete_connection_with_resumes("host-1", &rows)
+            .await?;
+        assert!(store.file_resumes("host-1", None).await?.is_empty());
+        assert!(
+            store
+                .insert_file_resume("host-1", "one", "[11]")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store.get_app_setting("theme").await?.as_deref(),
+            Some(r#""dark""#)
+        );
+        peer.close().await;
+        store.close().await;
+        Ok(())
     }
 
     #[tokio::test]

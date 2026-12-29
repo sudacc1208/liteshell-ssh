@@ -1,7 +1,8 @@
 import { CircleCheck, CircleX, Copy, Download, LoaderCircle, Pause, Play, RotateCcw, Upload, X } from "lucide-react";
 import { useRef, type MouseEvent } from "react";
 import { transferErrorText } from "./transferNotices";
-import { canCancelFileTransfer, canPauseFileTransfer, canRetryFileTransfer, fileTransferProgress, isFinishedFileTransfer, type FileTransferQueueItem, type FileTransferStatus } from "./transferTypes";
+import { formatLocalPathForDisplay } from "./localPath";
+import { canCancelFileTransfer, canPauseFileTransfer, canRetryFileTransfer, fileTransferProgress, isFinishedFileTransfer, isSavedFileResume, type QueuedFileTransfer, type FileTransferStatus } from "./transferTypes";
 import { useLocaleText } from "../../lib/localization";
 
 const transferStatusLabels: Record<FileTransferStatus, string> = {
@@ -25,7 +26,7 @@ function splitFileName(fileName: string): [string, string] {
 }
 
 export function TransferQueuePane({ items, connected, onPause, onCancel, onRetry, onClearFinished }: {
-  items: FileTransferQueueItem[];
+  items: QueuedFileTransfer[];
   connected: boolean;
   onPause: (id: string) => void;
   onCancel: (id: string) => void;
@@ -77,6 +78,11 @@ export function TransferQueuePane({ items, connected, onPause, onCancel, onRetry
             : null;
           const retryable = canRetryFileTransfer(item.status, item.retryable);
           const paused = item.status === "paused";
+          const saveWarning = paused && !isSavedFileResume(item) ? "保存断点失败，当前只能在本次运行中继续传输。" : "";
+          const localPath = paused && item.request.localPath ? formatLocalPathForDisplay(item.request.localPath) : undefined;
+          const paths = localPath
+            ? item.direction === "upload" ? `${localPath} → ${item.request.remotePath}` : `${item.request.remotePath} → ${localPath}`
+            : undefined;
           const errorText = transferErrorText(item.error, paused);
           const retryLabel = paused ? t("继续传输") : t("重试");
           const cancelLabel = paused ? t("放弃续传") : t("取消");
@@ -96,7 +102,7 @@ export function TransferQueuePane({ items, connected, onPause, onCancel, onRetry
                     <span className="transfer-file-name-lead">{fileNameLead}</span>
                     {fileNameTail && <span className="transfer-file-name-tail">{fileNameTail}</span>}
                   </strong>
-                  <span>{item.hostName} · {item.direction === "upload" ? t("上传到服务器") : item.direction === "download" ? t("下载到本机") : t("远程复制")}</span>
+                  <span title={paths}>{item.hostName} · {item.direction === "upload" ? t("上传到服务器") : item.direction === "download" ? t("下载到本机") : t("远程复制")}{paths && ` · ${paths}`}</span>
                 </div>
                 <span className={`transfer-queue-status ${item.status}`}>
                   {isActive ? <LoaderCircle size={15} className="loading-icon-bounce" />
@@ -130,7 +136,9 @@ export function TransferQueuePane({ items, connected, onPause, onCancel, onRetry
               <div className="transfer-queue-meta">
                 <span>{formatSize(displayedTransferredBytes)}{item.totalBytes === null ? "" : ` / ${formatSize(item.totalBytes)}`}</span>
                 {transferSpeed !== null && <span className="transfer-queue-rate">{t("速度")} {formatSize(transferSpeed)}/s{remainingSeconds === null ? "" : ` · ${t("剩余")} ${formatDuration(remainingSeconds)}`}</span>}
-                {item.error && <span className={paused && errorText !== item.error ? "transfer-queue-hint" : "transfer-queue-error"} role="alert" title={item.error}>{t(errorText)}</span>}
+                {paused && !saveWarning && !item.error && <span className="transfer-queue-hint">{t("进度已保存，重新打开此连接后可继续。")}</span>}
+                {saveWarning && <span className="transfer-queue-error" role="alert">{t(saveWarning)}</span>}
+                {item.error && item.error !== saveWarning && <span className={paused && errorText !== item.error ? "transfer-queue-hint" : "transfer-queue-error"} role="alert" title={item.error}>{t(errorText)}</span>}
               </div>
             </article>
           );
