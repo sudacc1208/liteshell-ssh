@@ -1,4 +1,19 @@
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
+
+// 左键按下就切换，键盘和辅助功能触发的 click 没有对应的鼠标按下事件
+export function tabActivation(select: () => void, focusTerminal = false) {
+  return {
+    onMouseDown(event: ReactMouseEvent<HTMLButtonElement>) {
+      if (event.button !== 0) return;
+      // 防止浏览器随后把焦点从终端抢回标签
+      if (focusTerminal) event.preventDefault();
+      select();
+    },
+    onClick(event: ReactMouseEvent<HTMLButtonElement>) {
+      if (event.detail === 0) select();
+    },
+  };
+}
 
 export function isCompositionKey(event: KeyboardEvent): boolean {
   // 部分输入法仅用 229 标记交给输入法处理的按键

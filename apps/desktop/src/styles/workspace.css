@@ -75,7 +75,7 @@
 .session-tab-rename-input { min-width: 0; height: 28px; flex: 1; margin: 0 6px 0 9px; padding: 3px 5px; border: 1px solid var(--line-strong); border-radius: 3px; outline: none; background: var(--app-surface); color: var(--app-text-primary); font: inherit; }
 .session-tab:hover { background: var(--app-surface-hover); }
 .session-tab.active:hover { background: var(--app-surface); }
-.session-tab-close { display: inline-grid; width: 24px; height: 24px; flex: 0 0 24px; margin-right: 4px; padding: 0; place-items: center; border: 0; border-radius: 3px; background: transparent; color: var(--app-text-primary); }
+.session-tab-close { transition: none; display: inline-grid; width: 24px; height: 24px; flex: 0 0 24px; margin-right: 4px; padding: 0; place-items: center; border: 0; border-radius: 3px; background: transparent; color: var(--app-text-primary); }
 .session-tab:not(.active) .session-tab-close:not(:hover, :focus-visible) { color: var(--app-icon-muted); }
 .session-tab-close:hover { color: var(--danger); background: var(--app-danger-hover); }
 .session-tab .state-dot { width: 6px; height: 6px; flex-basis: 6px; }
@@ -108,6 +108,7 @@
 .toolbar-button[aria-pressed="true"] { background: var(--blue-soft); color: var(--blue-strong); }
 .toolbar-button svg { color: var(--app-icon-muted); }
 .app-toolbar-action--connect svg, .session-reconnect-button svg { color: var(--blue-strong); }
+.app-settings { transition: none; }
 .app-toolbar-action--import svg { color: var(--teal); }
 .app-toolbar-action--group svg { color: var(--amber); }
 .app-settings svg { color: var(--violet); }

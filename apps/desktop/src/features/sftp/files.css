@@ -139,7 +139,7 @@
 .remote-directory-table td { height: 32px; overflow: hidden; padding: 0 8px; border-bottom: 1px solid var(--row-line); color: var(--app-text-primary); text-overflow: ellipsis; white-space: nowrap; }
 .remote-directory-table td.remote-permissions { color: var(--app-text-secondary); font: 13px var(--mono); }
 .remote-directory-table td:last-child { color: var(--app-text-secondary); font-variant-numeric: tabular-nums; }
-.remote-directory-table:not([data-read-only]) tbody tr:not(.remote-directory-virtual-spacer) { cursor: pointer; transition: background-color 120ms ease; }
+.remote-directory-table:not([data-read-only]) tbody tr:not(.remote-directory-virtual-spacer) { cursor: pointer; }
 .remote-directory-table tbody tr.remote-directory-virtual-spacer, .remote-directory-table tbody tr.remote-directory-virtual-spacer td { border: 0; background: var(--app-surface); }
 .remote-directory-table tbody tr.remote-directory-virtual-spacer td { height: auto; padding: 0; }
 .remote-directory-table:not([data-read-only]) tbody tr:hover { background: var(--app-surface-hover); }

@@ -1,7 +1,7 @@
 .settings-navigation { display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 14px; padding: 18px 12px; border-right: 1px solid var(--line); background: var(--app-surface-subtle); }
 .settings-navigation h2 { padding-left: 4px; }
 .settings-tabs { display: grid; gap: 4px; }
-.settings-tabs button { display: flex; width: 100%; align-items: center; gap: 10px; min-height: 39px; padding: 0 12px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--app-text-secondary); font-size: 14px; text-align: left; }
+.settings-tabs button { transition: none; display: flex; width: 100%; align-items: center; gap: 10px; min-height: 39px; padding: 0 12px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--app-text-secondary); font-size: 14px; text-align: left; }
 .settings-tabs button svg { width: 16px; height: 16px; color: var(--app-text-muted); }
 .settings-tabs button:hover { background: var(--app-surface-hover); }
 .settings-tabs button[aria-pressed="true"] { color: var(--blue-strong); background: var(--app-surface-selected); font-weight: 600; }
@@ -55,10 +55,10 @@
 
 .mcp-settings { display: flex; min-height: 0; flex-direction: column; overflow: hidden !important; }
 .mcp-settings-tabs { display: flex; min-height: 38px; flex: 0 0 auto; gap: 6px; overflow-x: auto; border-bottom: 1px solid var(--line); }
-.mcp-settings-tabs button { flex: 0 0 auto; min-height: 38px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-muted); font-size: 14px; }
+.mcp-settings-tabs button { transition: none; flex: 0 0 auto; min-height: 38px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-muted); font-size: 14px; }
 .mcp-settings-tabs button.active { border-bottom-color: var(--blue); color: var(--app-text-primary); font-weight: 600; }
 .mcp-connection-settings, .mcp-permissions-settings { min-height: 0; flex: 1; overflow: auto; padding: 12px 3px 4px 0; }
-.mcp-permissions-settings { container: mcp-permissions / inline-size; }
+.mcp-permissions-settings { container: mcp-permissions / inline-size; contain: layout paint; scrollbar-gutter: stable; }
 .mcp-client-tabs { display: inline-flex; width: fit-content; max-width: 100%; gap: 2px; padding: 3px; border-radius: var(--radius-control); background: var(--app-surface-subtle); }
 .mcp-client-tabs button { display: flex; align-items: center; gap: 7px; min-height: 30px; padding: 0 12px; border-radius: 4px; border: 1px solid transparent; background: transparent; color: var(--app-text-secondary); font-size: 13px; }
 .mcp-client-tabs button.active { color: var(--blue-strong); border-color: var(--line); background: var(--app-surface); font-weight: 600; }
@@ -101,11 +101,11 @@
 .application-info-actions .secondary-button:hover > svg { color: var(--blue-strong); }
 .application-info-card-note { margin: 0; color: var(--app-text-secondary); font-size: 13px; line-height: 1.45; }
 .application-info-error { grid-column: 1 / -1; margin: 0; }
-.setting-row select { min-width: 110px; cursor: pointer; height: var(--control-height); padding: 0 9px; border: 1px solid var(--line); border-radius: var(--radius-control); color: var(--app-text-primary); background: var(--app-surface); }
+.setting-row select { transition: none; min-width: 110px; cursor: pointer; height: var(--control-height); padding: 0 9px; border: 1px solid var(--line); border-radius: var(--radius-control); color: var(--app-text-primary); background: var(--app-surface); }
 .settings-preferences-content .setting-row select, .setting-number-input { width: 160px; }
 .setting-row select:hover:enabled { border-color: var(--line-strong); }
 .setting-row select:disabled { cursor: not-allowed; color: var(--app-disabled); }
-.setting-row input { accent-color: var(--blue); }
+.setting-row input { transition: none; accent-color: var(--blue); }
 .setting-number-input, .monitor-threshold-grid label > div { display: flex; height: var(--control-height); align-items: center; gap: 7px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-control); color: var(--app-text-primary); background: var(--app-surface); }
 .setting-number-input input, .monitor-threshold-grid input { width: 100%; min-width: 0; border: 0; outline: 0; color: var(--app-text-primary); background: transparent; font: inherit; }
 .setting-number-input b, .monitor-threshold-grid b { color: var(--app-text-secondary); font-weight: 500; }
@@ -124,7 +124,7 @@
 .mcp-global-toggle { color: var(--app-text-primary); }
 .mcp-file-write-access input { width: 16px; height: 16px; accent-color: var(--blue); }
 .mcp-hosts-title { margin: 18px 0 5px; color: var(--app-text-primary); font-size: 15px; font-weight: 600; }
-.permission-hosts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; overflow: visible; }
+.permission-hosts > .mcp-host-card + .mcp-host-card { margin-top: 8px; }
 .permission-hosts > div { display: flex; align-items: center; gap: 8px; min-height: 39px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--app-surface); color: var(--text-secondary); font-size: 14px; }
 .permission-hosts > div > span:first-of-type { overflow: hidden; flex: 1; text-overflow: ellipsis; white-space: nowrap; }
 .permission-hosts > div > span:last-child { color: var(--text-muted); font-size: 13px; }
@@ -133,13 +133,15 @@
 .permission-hosts-empty > div { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
 .permission-hosts-empty strong { color: var(--app-text-primary); font-size: 14px; font-weight: 600; }
 .permission-hosts-empty span { color: var(--app-text-secondary); font-size: 13px; line-height: 1.4; }
+/* 前几屏直接布局，避免开始滚动时再为表单控件计算尺寸 */
+.permission-hosts > .mcp-host-card:nth-child(n+13) { content-visibility: auto; contain-intrinsic-block-size: auto 126px; }
 .permission-hosts > .mcp-host-card { display: block; min-width: 0; min-height: 0; padding: 8px 12px 10px; color: var(--app-text-primary); }
 .mcp-host-card > .mcp-host-permission { display: grid; min-height: 52px; grid-template-columns: max-content minmax(0, 1fr) max-content; align-items: center; gap: 10px; color: var(--app-text-primary); }
 .mcp-host-copy { display: flex; min-width: 0; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
 .mcp-host-copy strong { color: var(--app-text-primary); font-size: 14px; font-weight: 600; }
 .mcp-host-copy small { color: var(--app-text-secondary); font-size: 13px; }
 .mcp-host-access { display: flex; min-width: 0; align-items: center; gap: 6px; color: var(--app-text-primary); font-size: 14px; }
-.mcp-host-access select { min-width: 86px; max-width: 100%; padding: 5px 7px; border: 1px solid var(--line); border-radius: 3px; color: var(--app-text-primary); background: var(--app-surface); font: inherit; }
+.mcp-host-access select { transition: none; min-width: 86px; max-width: 100%; padding: 5px 7px; border: 1px solid var(--line); border-radius: 3px; color: var(--app-text-primary); background: var(--app-surface); font: inherit; }
 @container mcp-permissions (max-width: 520px) {
   .mcp-host-card > .mcp-host-permission { grid-template-columns: max-content minmax(0, 1fr); gap: 8px 10px; }
   .mcp-host-access { grid-column: 2; justify-self: start; max-width: 100%; margin-bottom: 6px; }

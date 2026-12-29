@@ -1,4 +1,4 @@
-import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
+import { memo, useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { monitorStartDelayMs, type MonitorSessionStatus } from "./monitorSampling";
 import { MonitorNetworkTrend, MonitorTrend } from "./MonitorTrend";
@@ -11,7 +11,7 @@ import {
   type MonitorSample, type ServerMetricsResult,
 } from "./monitorMetrics";
 
-export function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample, reloadKey, preferences, onMetricsCollected, onSampleInvalidated, onHostKeyRequired }: {
+export const Monitor = memo(function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cachedSample, reloadKey, preferences, onMetricsCollected, onSampleInvalidated, onHostKeyRequired }: {
   host: Connection;
   sessionStatus: MonitorSessionStatus;
   samplingEnabled: boolean;
@@ -209,7 +209,7 @@ export function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cached
       </time>}
     </div>
   </aside>;
-}
+});
 
 type ProcessSort = "cpu" | "memory";
 

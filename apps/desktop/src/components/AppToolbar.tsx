@@ -2,7 +2,7 @@ import { useEffect, useState, type Ref } from "react";
 import { FileInput, FolderPlus, Moon, Plus, Search, Settings2, Sun } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { preserveInputFocus } from "../lib/keyboard";
+import { preserveInputFocus, tabActivation } from "../lib/keyboard";
 import { useLocaleText } from "../lib/localization";
 
 type AppToolbarProps = {
@@ -40,7 +40,7 @@ export function AppToolbar({
         <FolderPlus aria-hidden="true" />{t("新建分组")}
       </button>
       <button ref={settingsRef} type="button" className="toolbar-button app-settings"
-        aria-pressed={settingsOpen} onClick={onSettings}>
+        aria-pressed={settingsOpen} {...tabActivation(onSettings, settingsOpen)}>
         <Settings2 aria-hidden="true" />{t("设置")}
       </button>
     </nav>

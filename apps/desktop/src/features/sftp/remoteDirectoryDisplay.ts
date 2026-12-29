@@ -1,3 +1,27 @@
+// 与文件表格的固定行高一致，滚动时每跨过一组才移动渲染范围
+export const remoteDirectoryRowHeight = 32;
+const scrollStepRows = 4;
+
+export function remoteScrollAnchor(scrollTop: number) {
+  const step = remoteDirectoryRowHeight * scrollStepRows;
+  return Math.floor(Math.max(0, scrollTop) / step) * scrollStepRows;
+}
+
+export function remoteDirectoryWindow(count: number, anchor: number, viewportHeight: number) {
+  if (count <= 40) return { start: 0, end: count };
+  const visible = Math.ceil(viewportHeight / remoteDirectoryRowHeight);
+  // 向下预留下一组和缓冲行，列表缩短时把锚点限制在最后一屏
+  const first = Math.max(0, Math.min(anchor, count - visible));
+  return {
+    start: Math.max(0, first - 8),
+    end: Math.min(count, first + visible + scrollStepRows + 6),
+  };
+}
+
+export function findRemoteDirectoryRowButton(scroll: HTMLDivElement | null, index: number) {
+  return scroll?.querySelector<HTMLButtonElement>(`button[data-remote-row-index="${index}"]`);
+}
+
 /** 从服务器返回的绝对路径截取各级目录，保留原始分隔符和文件名 */
 export function remotePathSegments(path: string) {
   if (!path.startsWith("/")) return [];

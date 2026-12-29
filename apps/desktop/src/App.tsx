@@ -14,7 +14,7 @@ import { WorkspaceSwitcher, type SwitcherTarget } from "./features/connections/W
 import { HomeDashboard } from "./features/connections/HomeDashboard";
 import { type Connection, type SshAddress, type ConnectionGroup, preferredSessionsByHost } from "./features/connections/connection";
 import { SessionTabs } from "./features/terminal/SessionTabs";
-import { UtilityTabs, utilityTabId, type UtilityPane } from "./features/terminal/UtilityTabs";
+import { UtilityTabs, type UtilityPane } from "./features/terminal/UtilityTabs";
 import { SessionLog, type SessionOperationLogEntry, type SessionOperationLogInput } from "./features/terminal/SessionLog";
 import type { TerminalSessionEntry } from "./features/terminal/sessionEntry";
 import { ConnectionDialog, type ConnectionDialogInitialValues } from "./features/connections/ConnectionDialog";
@@ -24,6 +24,7 @@ import { getMonitorCacheKey, type MonitorSample } from "./features/monitor/monit
 import { Monitor } from "./features/monitor/Monitor";
 import { useServerPreferences } from "./features/settings/useServerPreferences";
 import { ServerPreferenceForms } from "./features/settings/ServerPreferenceForms";
+import { SettingsPanel } from "./features/settings/SettingsPanel";
 import { WorkspacePreferences } from "./features/settings/WorkspacePreferences";
 import { McpSettings, type McpView } from "./features/settings/McpSettings";
 import { completeTerminalPreferences, defaultTerminalPreferences, terminalFontFamilies, type TerminalPreferences } from "./features/terminal/terminalPreferences";
@@ -46,9 +47,9 @@ import { MessageDialogHost } from "./components/MessageDialogProvider";
 import { useMessageDialogs } from "./components/messageDialogContext";
 import { ToastViewport } from "./components/ToastViewport";
 import {
-  Activity, Info, Maximize2, Minimize2,
+  Activity, Maximize2, Minimize2,
   Plus, RotateCcw, Search,
-  Server, Settings2, ShieldCheck, SquareTerminal, X, Zap,
+  Server, SquareTerminal, X, Zap,
 } from "lucide-react";
 
 const terminalCopySuffixPattern = /(?:（副本(?:\s+(\d+))?）|\s+\(copy(?:\s+(\d+))?\)|\s*\((\d+)\))$/i;
@@ -110,15 +111,6 @@ type HostKeyPrompt = {
   transferId?: string;
   forwardRequest?: PortForwardDraft;
 };
-
-const settingsPages = {
-  preferences: { label: "工作区偏好", icon: Settings2 },
-  servers: { label: "连接与监控", icon: Server },
-  mcp: { label: "MCP 访问", icon: ShieldCheck },
-  "application-info": { label: "应用信息", icon: Info },
-} as const;
-type SettingsTab = keyof typeof settingsPages;
-const settingsTabs = Object.keys(settingsPages) as SettingsTab[];
 
 type WorkspacePaneKey = "files" | "transfers" | "forwards" | "logs";
 type WorkspaceLayoutPreferences = {
@@ -185,14 +177,14 @@ function App() {
   const [visitedFilePaneBySession, setVisitedFilePaneBySession] = useState<Record<string, boolean>>({});
   const [monitorReloadCount, setMonitorReloadCount] = useState(0);
   const [monitorSamples, setMonitorSamples] = useState<Record<string, MonitorSample>>({});
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSidebar, setSettingsSidebar] = useState<HTMLElement | null>(null);
+  const settingsOpen = settingsSidebar !== null;
   const [workspaceSidebarWidth, setWorkspaceSidebarWidth] = useState<number | null>(readWorkspaceSidebarWidth);
   const [compactSidebarViewport, setCompactSidebarViewport] = useState(() => window.matchMedia("(max-width: 520px)").matches);
   const [compactWorkspace, setCompactWorkspace] = useState(() => window.matchMedia(compactWorkspaceQuery).matches);
   const [compactMonitorOpen, setCompactMonitorOpen] = useState(false);
   const monitorToggleRef = useRef<HTMLButtonElement>(null);
   const [resizingWorkspaceSidebar, setResizingWorkspaceSidebar] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("preferences");
   const [applicationInfo, setApplicationInfo] = useState<ApplicationInfo | null>(null);
   const [applicationInfoError, setApplicationInfoError] = useState("");
   const [applicationPreferences, setApplicationPreferences] = useState(defaultApplicationPreferences);
@@ -908,7 +900,7 @@ function App() {
   const openSessionPicker = useCallback(() => {
     if (commandSnippetDialogOpen) setCommandSnippetCloseRequest((request) => request + 1);
     setCommandHistoryDialogOpen(false);
-    setSettingsOpen(false);
+    setSettingsSidebar(null);
     setSessionPickerOpen(true);
   }, [commandSnippetDialogOpen]);
 
@@ -1104,8 +1096,7 @@ function App() {
   const showSettings = () => {
     if (commandSnippetDialogOpen) setCommandSnippetCloseRequest((request) => request + 1);
     setCommandHistoryDialogOpen(false);
-    setSettingsTab("preferences");
-    setSettingsOpen(true);
+    setSettingsSidebar(workspaceSidebarRef.current);
   };
 
   const startPortForward = async (request: PortForwardDraft, sessionClientKey: string = activeTerminalKey) => {
@@ -1264,12 +1255,19 @@ function App() {
     }
   };
 
+  const selectUtilityPane = useCallback((clientKey: string, next: UtilityPane) => {
+    setActivePaneBySession(current => current[clientKey] === next ? current : { ...current, [clientKey]: next });
+    if (next === "文件") {
+      setVisitedFilePaneBySession(current => current[clientKey] ? current : { ...current, [clientKey]: true });
+    }
+  }, []);
+
   const requestTerminalFocus = useCallback((clientKey: string) => {
     setTerminalFocusRequest((current) => ({ clientKey, requestId: current.requestId + 1 }));
   }, []);
 
   const selectTerminalSession = useCallback((clientKey: string, focusTerminal = true) => {
-    setSettingsOpen(false);
+    setSettingsSidebar(null);
     setSessionPickerOpen(false);
     setCommandHistoryDialogOpen(false);
     setActiveTerminalKey(clientKey);
@@ -1280,14 +1278,14 @@ function App() {
   }, [activePaneBySession, defaultActivePane, requestTerminalFocus]);
 
   const closeSettings = () => {
-    setSettingsOpen(false);
+    setSettingsSidebar(null);
     if (activeTerminal) requestTerminalFocus(activeTerminal.clientKey);
     else settingsButtonRef.current?.focus();
   };
 
   const openTerminal = useCallback((host: Connection, label = host.name) => {
     if (!isTauri()) {
-      setSettingsOpen(false);
+      setSettingsSidebar(null);
       setSessionPickerOpen(false);
       setConnectionActionMessage({ hostId: host.id, message: "请在 LiteShell 桌面应用中连接服务器" });
       return;
@@ -1527,18 +1525,6 @@ function App() {
 
       <div id="workspace-panel" role="region" aria-label={t("工作区")} className={`desktop-layout${settingsOpen ? " settings-open" : ""}${showMonitor ? " has-monitor" : ""}${showConnectionPicker || settingsOpen ? "" : " without-connection-picker"}${resizingWorkspaceSidebar ? " is-resizing-sidebar" : ""}`} style={{gridTemplateColumns:`${showWorkspaceSidebar ? "var(--workspace-sidebar-width) " : ""}minmax(0, 1fr)`}}>
         <aside ref={workspaceSidebarRef} className="workspace-sidebar" style={{ display: showWorkspaceSidebar ? undefined : "none" }}>
-        {settingsOpen && <nav className="settings-navigation" aria-label={t("设置")}>
-          <h2>{t("设置")}</h2>
-          <div className="settings-tabs">
-            {settingsTabs.map((key) => {
-              const { label, icon: Icon } = settingsPages[key];
-              return <button key={key} type="button" data-section={key} aria-pressed={settingsTab === key}
-                aria-controls="settings-panel" onClick={() => setSettingsTab(key)}>
-                <Icon aria-hidden="true" />{t(label)}
-              </button>;
-            })}
-          </div>
-        </nav>}
         <div className="connection-picker-slot" hidden={!showConnectionPicker || settingsOpen}>
           <ConnectionPicker
             hosts={hosts}
@@ -1771,14 +1757,7 @@ function App() {
             const shouldMountFilePane = sessionIsActive && sessionPane === "文件" || Boolean(visitedFilePaneBySession[session.clientKey]);
             return <section key={session.clientKey} className="utility-panel" style={{ display: sessionIsActive ? undefined : "none" }} aria-label={`${getTerminalLabel(session)} ${t("会话工具")}`}>
               <UtilityTabs clientKey={session.clientKey} label={getTerminalLabel(session)} active={sessionPane}
-                pausedCount={pausedCount} onSelect={next => {
-                  setActivePaneBySession(current => ({ ...current, [session.clientKey]: next }));
-                  if (next === "文件") {
-                    setVisitedFilePaneBySession(current => current[session.clientKey] ? current : { ...current, [session.clientKey]: true });
-                  }
-                }} />
-              <div id={`utility-content-${session.clientKey}`} className="utility-content" role="tabpanel"
-                aria-labelledby={utilityTabId(session.clientKey, sessionPane)}>
+                pausedCount={pausedCount} onSelect={selectUtilityPane}>
                 <div className="file-manager-split" hidden={sessionPane !== "文件"}>
                   {shouldMountFilePane && <SessionFiles key={sessionHost.id} session={session} host={sessionHost}
                     terminalDirectory={terminalDirectory} appTheme={applicationPreferences.theme}
@@ -1815,12 +1794,12 @@ function App() {
                   />
                 </div>
                 <SessionLog hostName={sessionHost.name} entries={operationLogEntries} visible={sessionPane === "日志"} />
-              </div>
+              </UtilityTabs>
             </section>;
           })}
-      {settingsOpen && <section key={settingsTab} id="settings-panel" className={`settings-page settings-page-${settingsTab}`} role="tabpanel" aria-labelledby="settings-tab" aria-label={t("设置")}>
-        <h2 className="settings-title">{t(settingsPages[settingsTab].label)}</h2>
-        {settingsTab === "preferences" ? <WorkspacePreferences
+      {settingsSidebar && <SettingsPanel
+        sidebar={settingsSidebar}
+        preferences={<WorkspacePreferences
           application={applicationPreferences}
           applicationLoaded={applicationPreferencesLoaded}
           applicationError={applicationPreferencesError}
@@ -1854,12 +1833,11 @@ function App() {
             } else void loadTerminalPreferences();
           }}
           onResetLayout={restoreDefaultWorkspaceLayout}
-        /> : settingsTab === "servers" ? <div className="settings-content settings-preferences-content">
-          <ServerPreferenceForms {...serverPreferences} />
-        </div> : settingsTab === "application-info" ? <div className="settings-content settings-application-info-content">
-          <ApplicationInfoCard info={applicationInfo} error={applicationInfoError} />
-        </div> : <McpSettings key={reloadCount} view={mcpView} onView={setMcpView} />}
-        </section>}
+        />}
+        servers={<ServerPreferenceForms {...serverPreferences} />}
+        info={<ApplicationInfoCard info={applicationInfo} error={applicationInfoError} />}
+        mcp={<McpSettings key={reloadCount} view={mcpView} onView={setMcpView} />}
+      />}
       </section>
       </div>
       </div>

@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ShieldCheck } from "lucide-react";
-import { navigateTabList } from "../../lib/keyboard";
+import { navigateTabList, tabActivation } from "../../lib/keyboard";
 import { useLocaleText } from "../../lib/localization";
 import { McpAuditLog } from "./McpAuditLog";
 import { McpPermissions } from "./McpPermissions";
@@ -41,6 +41,11 @@ export function McpSettings({ view, onView }: Props) {
   const [serverCheck, setServerCheck] = useState<McpServerCheck | null>(null);
   const [checkingServer, setCheckingServer] = useState(false);
   const [actionMessage, setActionMessage] = useState("");
+
+  const changeDraft = useCallback((update: (current: McpAccessDraft) => McpAccessDraft) => {
+    setSaved(false);
+    setDraft(current => current && update(current));
+  }, []);
 
   const applySettings = (settings: McpAccessSettings) => {
     setEnabled(settings.enabled);
@@ -133,7 +138,7 @@ export function McpSettings({ view, onView }: Props) {
       {(["connection", "permissions"] as const).map(key => <button key={key}
         id={`mcp-tab-${key}`} type="button" role="tab" aria-selected={section === key}
         aria-controls={`mcp-section-${key}`} tabIndex={section === key ? 0 : -1}
-        className={section === key ? "active" : ""} onClick={() => onView({ ...view, section: key })}>
+        className={section === key ? "active" : ""} {...tabActivation(() => onView({ ...view, section: key }))}>
         {t(key === "connection" ? "接入方式" : "权限管理")}
       </button>)}
     </div>
@@ -181,10 +186,7 @@ export function McpSettings({ view, onView }: Props) {
     </section>
     <section id="mcp-section-permissions" hidden={section !== "permissions"} role="tabpanel"
       aria-labelledby="mcp-tab-permissions" className="mcp-permissions-settings">
-      {draft && <McpPermissions draft={draft} disabled={disabled} onChange={next => {
-        setSaved(false);
-        setDraft(next);
-      }} />}
+      {draft && <McpPermissions draft={draft} disabled={disabled} onChange={changeDraft} />}
       <McpAuditLog />
     </section>
     {section === "permissions" && <div className="mcp-permissions-actions">

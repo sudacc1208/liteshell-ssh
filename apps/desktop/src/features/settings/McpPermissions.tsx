@@ -1,3 +1,4 @@
+import { memo, useCallback, useState, type ReactNode } from "react";
 import { Server } from "lucide-react";
 import { useLocaleText } from "../../lib/localization";
 import { changeAccessLevel, changeWriteRoots, type McpAccessDraft, type McpHostDraft } from "./mcpAccessDraft";
@@ -13,15 +14,17 @@ const accessDescriptions: Record<number, string> = {
 type Props = {
   draft: McpAccessDraft;
   disabled: boolean;
-  onChange: (next: McpAccessDraft) => void;
+  onChange: (update: (current: McpAccessDraft) => McpAccessDraft) => void;
 };
 
 export function McpPermissions({ draft, disabled, onChange }: Props) {
   const t = useLocaleText();
-  const updateHost = (next: McpHostDraft) => {
-    const hosts = draft.hosts.map(item => item.permission.hostId === next.permission.hostId ? next : item);
-    onChange({ ...draft, hosts });
-  };
+  const updateHost = useCallback((next: McpHostDraft) => {
+    onChange(current => ({
+      ...current,
+      hosts: current.hosts.map(item => item.permission.hostId === next.permission.hostId ? next : item),
+    }));
+  }, [onChange]);
 
   return <>
     <label className="setting-row settings-toggle-row mcp-global-toggle">
@@ -31,7 +34,10 @@ export function McpPermissions({ draft, disabled, onChange }: Props) {
       </span>
       <span className="settings-switch-control">
         <input className="settings-switch-input" type="checkbox" checked={draft.enabled} disabled={disabled}
-          onChange={event => onChange({ ...draft, enabled: event.target.checked })} />
+          onChange={event => {
+            const enabled = event.target.checked;
+            onChange(current => ({ ...current, enabled }));
+          }} />
         <span className="settings-switch" aria-hidden="true"><span /></span>
       </span>
     </label>
@@ -47,7 +53,16 @@ export function McpPermissions({ draft, disabled, onChange }: Props) {
   </>;
 }
 
-function HostPermission({ draft, disabled, onChange }: {
+// 授权草稿由上层持有，收起的说明和编辑控件无需参与列表布局
+function PermissionDetails({ className, summary, children }: { className: string; summary: ReactNode; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <details className={className} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{summary}</summary>
+    {open && children}
+  </details>;
+}
+
+const HostPermission = memo(function HostPermission({ draft, disabled, onChange }: {
   draft: McpHostDraft;
   disabled: boolean;
   onChange: (next: McpHostDraft) => void;
@@ -77,20 +92,17 @@ function HostPermission({ draft, disabled, onChange }: {
       {t(accessDescriptions[host.accessLevel] ?? "当前版本不支持此权限等级。")}
     </small>
     {unsupported && <p className="mcp-policy-warning" role="alert">Level {host.accessLevel} {t("超出当前支持范围，MCP 请求会被拒绝。请选择 Level 0 到 Level 4。")}</p>}
-    {host.accessLevel >= 3 && <details className="mcp-host-roots mcp-write-roots">
-      <summary>{t("写入目录 ·")} {host.writeRoots.length}</summary>
+    {host.accessLevel >= 3 && <PermissionDetails className="mcp-host-roots mcp-write-roots" summary={<>{t("写入目录 ·")} {host.writeRoots.length}</>}>
       <textarea aria-label={t("{name} 的 MCP 写入目录").replace("{name}", host.name)}
         rows={2} value={draft.rootsText} disabled={disabled || unsupported}
         autoCapitalize="none" spellCheck={false} onChange={event => onChange(changeWriteRoots(draft, event.target.value))} />
       <small>{t("每行一个 Linux 绝对路径；创建和编辑仅作用于这些目录及其子目录。文件内容最多 64 KiB。")}</small>
       {host.accessLevel === 4 && <small>{t("删除也限于这些目录；仅能删除单个文件、符号链接或空目录，并且每次都要在 LiteShell 桌面确认。")}</small>}
-    </details>}
-    {host.accessLevel >= 1 && <details className="mcp-host-roots mcp-command-actions">
-      <summary>{t("内置状态查询 · 3 项")}</summary>
+    </PermissionDetails>}
+    {host.accessLevel >= 1 && <PermissionDetails className="mcp-host-roots mcp-command-actions" summary={t("内置状态查询 · 3 项")}>
       <p>{t("LiteShell 内置进程、监听端口和运行服务查询，不接收 AI 提供的 Shell 命令。运行服务查询需要服务器使用 systemd。")}</p>
-    </details>}
-    {host.accessLevel >= 3 && <details className="mcp-host-roots mcp-command-actions">
-      <summary>{t("任意 Shell 命令 ·")} {host.shellCommandEnabled ? t("已启用桌面审批") : t("已关闭")}</summary>
+    </PermissionDetails>}
+    {host.accessLevel >= 3 && <PermissionDetails className="mcp-host-roots mcp-command-actions" summary={<>{t("任意 Shell 命令 ·")} {host.shellCommandEnabled ? t("已启用桌面审批") : t("已关闭")}</>}>
       <p>{t("这是独立于文件权限的设置。每条命令都要在 LiteShell 桌面逐次批准，审批显示完整命令并在 60 秒后过期。桌面未运行、请求取消或授权发生变化时，命令不会执行。")}</p>
       <label className="mcp-command-action settings-toggle-row">
         <span>{t("允许逐次审批的 Shell 命令")}</span>
@@ -102,6 +114,6 @@ function HostPermission({ draft, disabled, onChange }: {
           <span className="settings-switch" aria-hidden="true"><span /></span>
         </span>
       </label>
-    </details>}
+    </PermissionDetails>}
   </div>;
-}
+});

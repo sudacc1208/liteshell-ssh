@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { ChevronLeft, ChevronRight, Copy, House, Pencil, Settings2, X } from "lucide-react";
-import { isCompositionKey, preserveInputFocus } from "../../lib/keyboard";
+import { isCompositionKey, preserveInputFocus, tabActivation } from "../../lib/keyboard";
 import { useLocaleText } from "../../lib/localization";
 import { ConnectionState } from "../connections/ConnectionState";
 import type { TerminalSessionEntry } from "./sessionEntry";
@@ -27,21 +27,6 @@ function stepIndex(key: string, index: number, count: number) {
   if (key === "ArrowLeft" || key === "ArrowUp") return (index + count - 1) % count;
   if (key === "ArrowRight" || key === "ArrowDown") return (index + 1) % count;
   return -1;
-}
-
-// 左键按下就切换，键盘和辅助功能触发的 click 没有对应的鼠标按下事件
-function tabActivation(select: () => void, focusTerminal = false) {
-  return {
-    onMouseDown(event: MouseEvent<HTMLButtonElement>) {
-      if (event.button !== 0) return;
-      // 防止浏览器随后把焦点从终端抢回标签
-      if (focusTerminal) event.preventDefault();
-      select();
-    },
-    onClick(event: MouseEvent<HTMLButtonElement>) {
-      if (event.detail === 0) select();
-    },
-  };
 }
 
 export function SessionTabs({
