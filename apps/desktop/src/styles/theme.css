@@ -14,7 +14,7 @@
 @property --app-editor-gutter { syntax: "<color>"; inherits: true; initial-value: #f7f9fc; }
 @property --app-editor-gutter-text { syntax: "<color>"; inherits: true; initial-value: #687385; }
 @property --app-editor-selection { syntax: "<color>"; inherits: true; initial-value: #d7e7ff; }
-@property --app-icon-muted { syntax: "<color>"; inherits: true; initial-value: #8491a6; }
+@property --app-icon-muted { syntax: "<color>"; inherits: true; initial-value: #728096; }
 @property --app-meter-good { syntax: "<color>"; inherits: true; initial-value: #c0d9cd; }
 @property --app-meter-warn { syntax: "<color>"; inherits: true; initial-value: #ead5b8; }
 @property --app-success-border { syntax: "<color>"; inherits: true; initial-value: #bdcdbf; }
@@ -23,7 +23,7 @@
 @property --app-surface-hover { syntax: "<color>"; inherits: true; initial-value: #e9edf4; }
 @property --app-surface-selected { syntax: "<color>"; inherits: true; initial-value: #e9f1ff; }
 @property --app-surface-subtle { syntax: "<color>"; inherits: true; initial-value: #f6f8fb; }
-@property --app-text-muted { syntax: "<color>"; inherits: true; initial-value: #637188; }
+@property --app-text-muted { syntax: "<color>"; inherits: true; initial-value: #596981; }
 @property --app-text-primary { syntax: "<color>"; inherits: true; initial-value: #1b2639; }
 @property --app-text-secondary { syntax: "<color>"; inherits: true; initial-value: #48576c; }
 @property --text-muted { syntax: "<color>"; inherits: true; initial-value: #627288; }
@@ -45,8 +45,6 @@
 @property --selection { syntax: "<color>"; inherits: true; initial-value: #dceaff; }
 @property --success { syntax: "<color>"; inherits: true; initial-value: #12805f; }
 @property --success-soft { syntax: "<color>"; inherits: true; initial-value: #eaf7ee; }
-@property --switch-active-surface { syntax: "<color>"; inherits: true; initial-value: #202428; }
-@property --switch-active-thumb { syntax: "<color>"; inherits: true; initial-value: #fff; }
 @property --syntax-comment { syntax: "<color>"; inherits: true; initial-value: #687385; }
 @property --syntax-function { syntax: "<color>"; inherits: true; initial-value: #6d28d9; }
 @property --syntax-keyword { syntax: "<color>"; inherits: true; initial-value: #1d4ed8; }
@@ -93,8 +91,6 @@
   --app-tooltip-surface: #17212b;
   --app-tooltip-text: #fff;
   --app-tooltip-border: #314355;
-  --switch-active-surface: #202428;
-  --switch-active-thumb: #fff;
   --motion-fast: 120ms;
   --motion-interactive: 160ms;
   --motion-panel: 190ms;
@@ -105,8 +101,8 @@
   --app-surface-selected: #e9f1ff;
   --app-text-primary: #1b2639;
   --app-text-secondary: #48576c;
-  --app-text-muted: #637188;
-  --app-icon-muted: #8491a6;
+  --app-text-muted: #596981;
+  --app-icon-muted: #728096;
   --app-disabled: #7f8c9c;
   --app-archive: #c2410c;
   --app-danger-surface: #fff7f7;
@@ -176,8 +172,6 @@
   --app-tooltip-surface: #f4f6f8;
   --app-tooltip-text: #17212b;
   --app-tooltip-border: #c9d1dc;
-  --switch-active-surface: #dce2e9;
-  --switch-active-thumb: #1b2027;
   --app-surface: #1b2027;
   --app-surface-subtle: #232a33;
   --app-surface-hover: #303a47;
@@ -256,7 +250,7 @@ input, select { transition: border-color var(--motion-interactive) var(--motion-
     --app-tooltip-border, --app-tooltip-surface, --app-tooltip-text, --app-warning-border,
     --app-warning-surface, --blue, --blue-border, --blue-hover,
     --blue-soft, --blue-strong, --danger, --danger-soft, --line, --line-strong, --selection, --success,
-    --success-soft, --switch-active-surface, --switch-active-thumb, --syntax-comment, --syntax-function,
+    --success-soft, --syntax-comment, --syntax-function,
     --syntax-keyword, --syntax-number, --syntax-property, --syntax-punctuation, --syntax-string, --syntax-type,
     --teal, --teal-soft, --terminal-background, --terminal-color, --terminal-cursor, --terminal-dim,
     --terminal-offline, --terminal-offline-strong, --terminal-path, --terminal-prompt, --terminal-scrollbar,
@@ -269,7 +263,22 @@ input, select { transition: border-color var(--motion-interactive) var(--motion-
 }
 button:disabled { color: var(--app-disabled); cursor: not-allowed; }
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--blue-strong); outline-offset: -2px; }
+.form-field :is(input, select):focus,
+.setting-row select:focus,
+.app-message-dialog-input:focus,
+.monitor-threshold-grid label > div:focus-within,
+.setting-number-input:focus-within,
+.workspace-switcher-search:focus-within,
+.connection-picker-search:focus-within,
+.ssh-config-import-search:focus-within,
+.home-connect:focus-within,
+.terminal-command-bar:focus-within,
+.terminal-search-bar:focus-within,
+.command-history-search:focus-within,
+.remote-directory-path-form input:focus,
+.remote-directory-search:focus-within,
+.log-audit-search:focus-within { outline: 2px solid var(--blue); outline-offset: -2px; }
 svg { flex-shrink: 0; }
 svg.lucide { stroke-width: 1.8; }
 button { -webkit-tap-highlight-color: transparent; }
-::selection { color: #fff; background: var(--blue-strong); }
+::selection { color: var(--app-surface); background: var(--blue-strong); }

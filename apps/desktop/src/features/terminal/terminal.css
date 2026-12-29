@@ -8,7 +8,6 @@
 .terminal-session-view { position: relative; cursor: text; width: 100%; flex: 1; min-width: 0; min-height: 0; padding: 17px 21px; }
 .terminal-command-bar { position: relative; cursor: text; flex: none; display: flex; align-items: center; gap: 8px; height: 34px; margin: 0 9px 6px; padding: 0 4px 0 10px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--app-surface); color: var(--app-text-secondary); }
 .terminal-command-bar > svg { color: var(--blue); pointer-events: none; }
-.terminal-command-bar:focus-within { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft); }
 .terminal-command-bar > input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--app-text-primary); font: 14px var(--mono); }
 .terminal-command-bar > input::placeholder { font-size: 13px; color: var(--app-text-muted); }
 .terminal-command-bar .command-history-popover { top: auto; bottom: calc(100% + 7px); right: -55px; width: min(360px, 100cqw - 42px); max-height: min(400px, 100cqh - 48px); }
@@ -18,7 +17,6 @@
 .terminal-command-error { position: absolute; bottom: calc(100% + 5px); left: 0; padding: 5px 9px; border: 1px solid var(--app-danger-border); border-radius: 4px; background: var(--danger-soft); color: var(--danger); font-size: 13px; }
 .terminal-session-screen { width: 100%; height: 100%; overflow: hidden; font-family: var(--mono); font-size: 14px; line-height: 1.6; scrollbar-color: var(--terminal-scrollbar) var(--terminal-background); }
 .terminal-search-bar { display: flex; position: absolute; z-index: 4; top: 12px; right: 12px; width: min(430px, calc(100% - 24px)); min-height: 40px; align-items: center; gap: 4px; padding: 5px 6px 5px 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--app-surface); color: var(--app-text-primary); box-shadow: 0 4px 16px #24364a24; }
-.terminal-search-bar:focus-within { border-color: var(--blue); box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 14%, transparent), 0 4px 16px #24364a24; }
 .terminal-search-bar > svg { flex: 0 0 auto; color: var(--blue-strong); }
 .terminal-search-bar input { width: 0; height: 29px; min-width: 0; flex: 1; padding: 0 7px; border: 0; outline: 0; background: transparent; color: var(--app-text-primary); font-size: 14px; }
 .terminal-search-bar input::placeholder { color: var(--app-text-muted); }
@@ -33,7 +31,6 @@
 .terminal-snippet-trigger svg { color: var(--app-text-secondary); }
 .terminal-snippet-trigger:hover:not(:disabled) { border-color: var(--blue-border); background: var(--blue-soft); }
 .theme-dark .command-history-search { border-color: var(--line); background: var(--app-surface); }
-.theme-dark .command-history-search:focus-within { border-color: var(--blue-border); }
 .theme-dark .command-history-search input { color: var(--app-text-primary); }
 .terminal-session-message { display: grid; position: absolute; z-index: 3; inset: 0; padding: 20px; place-items: center; background: rgb(255 255 255 / 22%); color: var(--terminal-color); font-size: 15px; text-align: center; overflow-wrap: anywhere; }
 .terminal-session-message > span { max-width: min(560px, 100%); padding: 11px 16px; border: 1px solid var(--line); border-radius: 5px; background: var(--app-surface); line-height: 1.45; box-shadow: 0 5px 18px #0002; }
@@ -76,7 +73,6 @@
 .command-snippet-copy.is-copied svg { color: var(--success); }
 .command-snippet-empty { margin: 0; padding: 12px; color: var(--app-text-secondary); font-size: 13px; text-align: center; }
 .command-history-search { display: flex; min-height: 34px; align-items: center; gap: 8px; margin: 8px 9px 3px; padding: 0 9px; border: 1px solid var(--line); border-radius: var(--radius-control); color: var(--app-text-secondary); }
-.command-history-search:focus-within { border-color: var(--blue-border); box-shadow: 0 0 0 2px var(--blue-soft); }
 .command-history-search input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--app-text-primary); font-size: 13px; }
 .command-history-search input::placeholder { color: var(--app-text-muted); }
 .command-history-search input::-webkit-search-cancel-button { cursor: pointer; }

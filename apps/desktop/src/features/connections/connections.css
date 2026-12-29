@@ -7,9 +7,7 @@
 
 .connection-picker-toolbar { margin-bottom: 10px; }
 .connection-picker-search { display: flex; height: 34px; align-items: center; gap: 7px; padding: 0 5px 0 10px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--app-surface); color: var(--app-text-secondary); }
-.connection-picker-search:focus-within { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft); }
 .connection-picker-search .icon-button { width: 23px; height: 23px; color: var(--app-text-muted); }
-.log-audit-search:focus-within, .setting-number-input:focus-within { outline: 2px solid var(--blue-strong); outline-offset: 1px; }
 .connection-picker-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--app-text-primary); font-size: 14px; }
 .connection-picker-search > svg { color: var(--blue-strong); }
 .connection-picker-search input::placeholder { color: var(--app-text-muted); }
@@ -77,12 +75,10 @@
 .home-address { display: flex; min-width: 0; height: 36px; flex: 1; align-items: center; gap: 10px; padding-left: 10px; font-size: 14px; }
 .home-address svg { color: var(--blue-strong); }
 .home-address span { padding-right: 15px; border-right: 1px solid var(--line); font: 600 14px var(--mono); color: var(--app-text-secondary); }
-.home-connect:focus-within { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft); }
-.home-connect:has([aria-invalid="true"]) { border-color: var(--danger); }
+.home-connect:has([aria-invalid="true"]) { border-color: var(--danger); outline-color: var(--danger); }
 .home-address input { height: 100%; min-width: 0; flex: 1; padding: 0 4px; border: 0; outline: none; background: transparent; color: inherit; font: 14px var(--mono); }
 .home-address input::placeholder { font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; color: var(--app-text-muted); }
 .home-connect .primary-button { min-width: 96px; gap: 10px; }
-.home-connect .primary-button:focus-visible { outline-offset: 2px; }
 .home-filters { display: flex; flex: none; gap: 24px; margin-top: 24px; border-bottom: 1px solid var(--line); }
 .home-filters button { display: inline-flex; align-items: center; height: 42px; gap: 7px; padding: 0 2px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--app-text-secondary); font-size: 15px; }
 .home-filters button[aria-pressed="true"] { border-bottom-color: var(--blue); color: var(--app-text-primary); font-weight: 600; }
@@ -140,8 +136,7 @@
 .ssh-config-import-toolbar { display: flex; min-width: 0; align-items: center; gap: 10px; margin-bottom: 12px; }
 .ssh-config-import-file-input { display: none; }
 .ssh-config-import-filename { min-width: 0; overflow: hidden; color: var(--app-text-secondary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.ssh-config-import-search { display: flex; height: 36px; align-items: center; gap: 8px; margin-bottom: 10px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px; color: var(--app-text-secondary); }
-.ssh-config-import-search:focus-within { border-color: var(--blue); }
+.ssh-config-import-search { display: flex; height: var(--control-height); align-items: center; gap: 8px; margin-bottom: 10px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius-control); color: var(--app-text-secondary); }
 .ssh-config-import-search input { width: 100%; border: 0; outline: 0; background: transparent; color: var(--app-text-primary); font-size: 14px; }
 .ssh-config-import-list { display: flex; max-height: min(48vh, 420px); flex-direction: column; overflow: auto; border: 1px solid var(--line); border-radius: 5px; background: var(--app-surface); }
 .ssh-config-import-item { display: grid; min-width: 0; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 9px; padding: 9px 10px; border-bottom: 1px solid var(--line); background: var(--app-surface); }

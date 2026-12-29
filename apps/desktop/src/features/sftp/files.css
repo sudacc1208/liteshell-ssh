@@ -23,7 +23,7 @@
 .remote-breadcrumbs button:hover { background: var(--blue-soft); color: var(--blue-strong); }
 .remote-breadcrumbs button:focus-visible { outline: 2px solid var(--blue-strong); outline-offset: -2px; }
 .remote-directory-toolbar .remote-directory-button:disabled { color: var(--app-text-muted); }
-.remote-directory-toolbar .remote-directory-button:focus-visible, .remote-directory-toolbar .remote-directory-path-form input:focus-visible, .remote-directory-search:focus-within { outline: 2px solid var(--blue-strong); outline-offset: 1px; }
+.remote-directory-toolbar .remote-directory-button:focus-visible { outline: 2px solid var(--blue-strong); outline-offset: 1px; }
 .remote-directory-navigation { display: flex; flex: none; align-items: center; padding-right: 5px; border-right: 1px solid var(--line); }
 .remote-directory-navigation .remote-directory-button { height: 28px; padding: 0 6px; border: 0; border-radius: 4px; }
 .remote-directory-path-form { display: flex; min-width: 160px; flex: 1 1 210px; align-items: center; gap: 5px; }
