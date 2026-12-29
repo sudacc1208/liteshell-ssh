@@ -17,6 +17,22 @@ const failed: QueuedFileTransfer = {
   },
 };
 
+test("续传保留后端断点和已传进度，重连后重新确认覆盖", () => {
+  const paused = { ...failed, status: "paused" as const, request: { ...failed.request, resumeId: "saved" } };
+  assert.equal(prepareTransferRetry(paused, [otherTab]), null);
+  assert.equal(prepareTransferRetry({ ...failed, status: "paused" }, [original]), null);
+  const resumed = prepareTransferRetry(paused, [reconnected]);
+  assert.ok(resumed);
+  assert.equal(resumed.request.sessionId, reconnected.sessionId);
+  assert.notEqual(resumed.request.transferId, paused.request.transferId);
+  assert.equal(resumed.request.resumeId, "saved");
+  assert.equal(resumed.request.overwrite, false);
+  assert.equal(canConfirmOverwrite(resumed), true);
+  assert.equal(resumed.speedBytesPerSecond, null);
+  assert.equal(resumed.transferredBytes, 20);
+  assert.equal(resumed.totalBytes, 40);
+});
+
 test("等待中的任务只允许使用入队时的会话", () => {
   const queued = { ...failed, status: "queued" as const };
   assert.equal(isTransferSessionCurrent(queued, [otherTab, original]), true);

@@ -23,6 +23,9 @@ use termarc_storage::{
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+mod file_resume;
+use file_resume::{ResumeBinding, SavedTransfer};
+
 const MCP_DELETE_APPROVAL_TTL: Duration = Duration::from_secs(60);
 const MCP_APPROVAL_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const MCP_SHELL_COMMAND_MAX_BYTES: usize = 16 * 1024;
@@ -354,6 +357,7 @@ pub mod domain {
     #[serde(rename_all = "camelCase")]
     pub struct RemoteFileTransferRequest {
         pub transfer_id: String,
+        pub resume_id: Option<String>,
         pub connection_id: String,
         pub session_id: String,
         pub direction: FileTransferDirection,
@@ -372,6 +376,15 @@ pub mod domain {
     )]
     pub enum FileTransferResult {
         Completed,
+        Paused {
+            resume_id: String,
+            transferred_bytes: u64,
+            total_bytes: u64,
+            error: Option<String>,
+        },
+        Failed {
+            error: String,
+        },
         Cancelled,
         AuthenticationRejected,
         HostKeyConfirmationRequired {
@@ -1279,6 +1292,7 @@ pub struct AppCore {
     terminal_sessions: Arc<Mutex<HashMap<String, ManagedTerminalSession>>>,
     remote_text_preview_scope: Uuid,
     file_transfers: Arc<Mutex<HashMap<String, ManagedFileTransfer>>>,
+    saved_transfers: Arc<Mutex<HashMap<String, SavedTransfer>>>,
     port_forwards: Arc<Mutex<HashMap<String, ManagedPortForward>>>,
     forward_lifecycle: Arc<tokio::sync::Mutex<()>>,
     session_lifecycle: Arc<tokio::sync::Mutex<()>>,
@@ -1298,6 +1312,7 @@ impl AppCore {
             terminal_sessions: Arc::new(Mutex::new(HashMap::new())),
             remote_text_preview_scope: Uuid::new_v4(),
             file_transfers: Arc::new(Mutex::new(HashMap::new())),
+            saved_transfers: Arc::new(Mutex::new(HashMap::new())),
             port_forwards: Arc::new(Mutex::new(HashMap::new())),
             forward_lifecycle: Arc::new(tokio::sync::Mutex::new(())),
             session_lifecycle: Arc::new(tokio::sync::Mutex::new(())),
@@ -5805,6 +5820,10 @@ impl AppCore {
             FileTransferDirection::Download => SftpTransferDirection::Download,
             FileTransferDirection::RemoteCopy => SftpTransferDirection::RemoteCopy,
         };
+        if request.resume_id.is_some() && direction == SftpTransferDirection::RemoteCopy {
+            bail!("远程复制不支持续传");
+        }
+        let resume_binding = ResumeBinding::new(&request, current_binding);
         let local_path = match direction {
             SftpTransferDirection::Upload | SftpTransferDirection::Download => Some(PathBuf::from(
                 request.local_path.context("本机文件路径不能为空")?,
@@ -5845,7 +5864,47 @@ impl AppCore {
             remote_path: request.remote_path,
             overwrite: request.overwrite,
         };
-        let result = termarc_ssh::transfer_file(transfer_request, transfer_control, progress).await;
+        let mut resume = self.take_resume(request.resume_id.as_deref(), &resume_binding)?;
+        let result = termarc_ssh::transfer_with_resume(
+            transfer_request,
+            transfer_control.clone(),
+            progress,
+            &mut resume,
+        )
+        .await;
+        let saved_progress = resume.progress();
+        if let Some(saved) = saved_progress {
+            let resume_id = self.save_resume(request.resume_id.clone(), resume_binding, resume)?;
+            // 恢复握手或校验期间取消时，旧断点尚未交给写入流程
+            if matches!(&result, Ok(SftpTransferOutcome::Cancelled))
+                && !transfer_control.is_paused()
+            {
+                return match self
+                    .discard_file_resume(&resume_id, Some(&request.session_id))
+                    .await
+                {
+                    Ok(()) => Ok(FileTransferResult::Cancelled),
+                    Err(error) => Ok(FileTransferResult::Failed {
+                        error: error.to_string(),
+                    }),
+                };
+            }
+            let error = match &result {
+                Err(SftpTransferError::Failed(error)) => Some(error.clone()),
+                _ => None,
+            };
+            if matches!(
+                &result,
+                Err(SftpTransferError::Failed(_)) | Ok(SftpTransferOutcome::Cancelled)
+            ) {
+                return Ok(FileTransferResult::Paused {
+                    resume_id,
+                    transferred_bytes: saved.transferred_bytes,
+                    total_bytes: saved.total_bytes.context("断点缺少文件大小")?,
+                    error,
+                });
+            }
+        }
         match result {
             Ok(SftpTransferOutcome::Completed) => Ok(FileTransferResult::Completed),
             Ok(SftpTransferOutcome::Cancelled) => Ok(FileTransferResult::Cancelled),
@@ -5874,8 +5933,19 @@ impl AppCore {
                     })
                 }
             }
+            // 提交阶段的冲突已经清理临时文件，不能再次使用原断点
+            Err(SftpTransferError::DestinationExists(path))
+                if request.resume_id.is_some() && saved_progress.is_none() =>
+            {
+                Ok(FileTransferResult::Failed {
+                    error: format!("目标文件已存在，请刷新目录并重新确认覆盖：{path}"),
+                })
+            }
             Err(SftpTransferError::DestinationExists(path)) => {
                 Ok(FileTransferResult::DestinationExists { path })
+            }
+            Err(SftpTransferError::Failed(error)) if request.resume_id.is_some() => {
+                Ok(FileTransferResult::Failed { error })
             }
             Err(SftpTransferError::Failed(error)) => bail!("{error}"),
         }
@@ -6572,6 +6642,47 @@ mod tests {
         assert!(
             !file_transfer_session_is_current(Some(&session_binding), &current_binding),
             "跳板机路由改变后不能让旧队列项沿用新路由"
+        );
+    }
+
+    #[test]
+    fn file_resume_rechecks_paths_and_route_but_accepts_a_new_session() {
+        let profile = remote_text_preview_test_binding();
+        let mut request = serde_json::from_value::<RemoteFileTransferRequest>(serde_json::json!({
+            "transferId": "attempt-1", "connectionId": "target", "sessionId": "first",
+            "direction": "download", "localPath": "C:/data.bin", "remotePath": "/data.bin", "overwrite": true
+        })).unwrap();
+        let original = super::ResumeBinding::new(&request, profile.clone());
+        request.session_id = "reconnected".to_owned();
+        request.transfer_id = "attempt-2".to_owned();
+        request.overwrite = false;
+        assert!(original == super::ResumeBinding::new(&request, profile.clone()));
+        let mut changed = profile.clone();
+        changed.jump_pins.clear();
+        assert!(original != super::ResumeBinding::new(&request, changed));
+        let mut changed = profile.clone();
+        changed.confirmed_pins.clear();
+        assert!(original != super::ResumeBinding::new(&request, changed));
+        request.remote_path = "/another.bin".to_owned();
+        assert!(original != super::ResumeBinding::new(&request, profile.clone()));
+        request.remote_path = "/data.bin".to_owned();
+        request.local_path = Some("C:/another.bin".to_owned());
+        assert!(original != super::ResumeBinding::new(&request, profile));
+    }
+
+    #[test]
+    fn file_resume_result_uses_the_desktop_contract() {
+        let result = super::FileTransferResult::Paused {
+            resume_id: "saved".into(),
+            transferred_bytes: 123,
+            total_bytes: 456,
+            error: None,
+        };
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            serde_json::json!({
+                "status": "paused", "resumeId": "saved", "transferredBytes": 123, "totalBytes": 456, "error": null
+            })
         );
     }
 

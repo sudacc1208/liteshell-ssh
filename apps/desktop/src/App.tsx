@@ -709,7 +709,7 @@ function App() {
   }, [applyLoadedApplicationPreferences]);
 
   const {
-    fileTransfers, fileTransfersRef, enqueueFileTransfer, cancelFileTransfer, retryFileTransfer,
+    fileTransfers, fileTransfersRef, enqueueFileTransfer, pauseFileTransfer, cancelFileTransfer, retryFileTransfer,
     clearFinishedFileTransfers, resumeAfterHostKey,
   } = useFileTransfers({
     sessions: terminalSessionsRef,
@@ -2197,6 +2197,7 @@ function App() {
                   <TransferQueuePane
                     items={sessionTransfers}
                     connected={Boolean(sessionSshSessionId)}
+                    onPause={pauseFileTransfer}
                     onCancel={cancelFileTransfer}
                     onRetry={retryFileTransfer}
                     onClearFinished={() => clearFinishedFileTransfers(session.clientKey)}

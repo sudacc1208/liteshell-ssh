@@ -280,6 +280,11 @@
 .transfer-direction-icon.upload { color: var(--teal); }
 .transfer-direction-icon.download { color: var(--blue-strong); }
 .transfer-direction-icon.remote-copy { color: var(--violet); }
+.transfer-queue-actions { display: flex; flex-shrink: 0; gap: 2px; }
+.transfer-queue-actions:empty { display: none; }
+.transfer-queue-status.paused { color: var(--amber); }
+.transfer-queue-status.pausing { color: var(--blue-strong); }
+.transfer-queue-progress.paused span { background: var(--amber); }
 .transfer-cancel-button { width: 29px; height: 29px; flex-shrink: 0; }
 .transfer-queue-progress { height: 5px; margin: 10px 39px 0 28px; overflow: hidden; border-radius: 999px; background: var(--app-surface-hover); }
 .transfer-queue-progress span { display: block; height: 100%; background: var(--blue); transition: width 100ms linear; }

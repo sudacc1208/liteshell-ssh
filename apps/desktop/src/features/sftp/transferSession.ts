@@ -8,7 +8,7 @@ export type TransferSession = {
   status: SessionStatus;
 };
 
-function connectedSession(task: QueuedFileTransfer, sessions: readonly TransferSession[]) {
+export function connectedSession(task: QueuedFileTransfer, sessions: readonly TransferSession[]) {
   return sessions.find((session) =>
     session.clientKey === task.sessionKey && session.host.id === task.request.connectionId
     && session.status === "connected" && session.sessionId);
@@ -25,16 +25,19 @@ export function prepareTransferRetry(
   sessions: readonly TransferSession[],
 ): QueuedFileTransfer | null {
   if (!canRetryFileTransfer(task.status, task.retryable)) return null;
+  const resuming = task.status === "paused";
+  if (resuming && !task.request.resumeId) return null;
   const session = connectedSession(task, sessions);
   if (!session) return null;
   return {
     ...task,
     status: "queued",
-    transferredBytes: 0,
-    totalBytes: null,
+    transferredBytes: resuming ? task.transferredBytes : 0,
+    totalBytes: resuming ? task.totalBytes : null,
+    waitingForData: false,
     speedBytesPerSecond: null,
     error: "",
-    confirmOverwriteOnConflict: task.request.overwrite || task.confirmOverwriteOnConflict,
+    confirmOverwriteOnConflict: resuming || task.request.overwrite || task.confirmOverwriteOnConflict,
     request: { ...task.request, transferId: crypto.randomUUID(), sessionId: session.sessionId, overwrite: false },
   };
 }

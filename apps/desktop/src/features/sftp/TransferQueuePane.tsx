@@ -1,12 +1,14 @@
-import { CircleCheck, CircleX, Copy, Download, LoaderCircle, RotateCcw, Upload, X } from "lucide-react";
+import { CircleCheck, CircleX, Copy, Download, LoaderCircle, Pause, Play, RotateCcw, Upload, X } from "lucide-react";
 import { useRef, type MouseEvent } from "react";
 import { transferErrorText } from "./transferNotices";
-import { canCancelFileTransfer, canRetryFileTransfer, fileTransferProgress, isFinishedFileTransfer, type FileTransferQueueItem, type FileTransferStatus } from "./transferTypes";
+import { canCancelFileTransfer, canPauseFileTransfer, canRetryFileTransfer, fileTransferProgress, isFinishedFileTransfer, type FileTransferQueueItem, type FileTransferStatus } from "./transferTypes";
 import { useLocaleText } from "../../lib/localization";
 
 const transferStatusLabels: Record<FileTransferStatus, string> = {
   queued: "等待中",
   running: "传输中",
+  pausing: "正在暂停…",
+  paused: "已暂停",
   cancelling: "正在取消…",
   completed: "已完成",
   cancelled: "已取消",
@@ -22,9 +24,10 @@ function splitFileName(fileName: string): [string, string] {
   return tailStart ? [fileName.slice(0, tailStart), fileName.slice(tailStart)] : [fileName, ""];
 }
 
-export function TransferQueuePane({ items, connected, onCancel, onRetry, onClearFinished }: {
+export function TransferQueuePane({ items, connected, onPause, onCancel, onRetry, onClearFinished }: {
   items: FileTransferQueueItem[];
   connected: boolean;
+  onPause: (id: string) => void;
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
   onClearFinished: () => void;
@@ -63,7 +66,7 @@ export function TransferQueuePane({ items, connected, onCancel, onRetry, onClear
         {items.slice().reverse().map((item) => {
           const progress = fileTransferProgress(item);
           const hasDeterminateProgress = (item.totalBytes !== null && item.totalBytes > 0) || item.status === "completed";
-          const isActive = item.status === "running" || item.status === "cancelling";
+          const isActive = item.status === "running" || item.status === "pausing" || item.status === "cancelling";
           const hasIndeterminateProgress = isActive && item.totalBytes === null;
           const confirming = item.status === "running" && item.totalBytes !== null && item.transferredBytes >= item.totalBytes;
           const transferSpeed = item.status === "running" && !confirming && item.speedBytesPerSecond && item.speedBytesPerSecond > 0
@@ -73,9 +76,13 @@ export function TransferQueuePane({ items, connected, onCancel, onRetry, onClear
             ? Math.max(0, Math.ceil((item.totalBytes - item.transferredBytes) / transferSpeed))
             : null;
           const retryable = canRetryFileTransfer(item.status, item.retryable);
+          const paused = item.status === "paused";
+          const retryLabel = paused ? t("继续传输") : t("重试");
+          const cancelLabel = paused ? t("放弃续传") : t("取消");
           let statusLabel = transferStatusLabels[item.status];
-          if (retryable && !connected) statusLabel = "重连后重试";
+          if (retryable && !connected) statusLabel = paused ? "重连后继续" : "重连后重试";
           if (item.status === "running" && item.waitingForData) statusLabel = "等待响应";
+          if (item.status === "running" && item.verifying) statusLabel = "正在校验断点";
           if (confirming) statusLabel = "正在确认结果";
           const displayedTransferredBytes = item.status === "completed" ? item.totalBytes ?? item.transferredBytes : item.transferredBytes;
           const [fileNameLead, fileNameTail] = splitFileName(item.fileName);
@@ -96,14 +103,20 @@ export function TransferQueuePane({ items, connected, onCancel, onRetry, onClear
                       : item.status === "failed" || item.status === "cancelled" ? <CircleX size={15} /> : null}
                   {t(statusLabel)}
                 </span>
-                {canCancelFileTransfer(item.status) && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("取消")} ${item.fileName}`} data-tooltip={`${t("取消")} ${item.fileName}`} onClick={(event) => {
-                  preserveActionFocus(event);
-                  onCancel(item.id);
-                }}><X size={16} /></button>}
-                {retryable && <button type="button" className="icon-button transfer-cancel-button" disabled={!connected} aria-label={`${t("重试")} ${item.fileName}`} data-tooltip={t(connected ? "重试" : "重连后重试")} onClick={(event) => {
-                  preserveActionFocus(event);
-                  onRetry(item.id);
-                }}><RotateCcw size={16} /></button>}
+                <div className="transfer-queue-actions">
+                  {canPauseFileTransfer(item) && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${t("暂停传输")} ${item.fileName}`} data-tooltip={t("暂停传输")} onClick={(event) => {
+                    preserveActionFocus(event);
+                    onPause(item.id);
+                  }}><Pause size={16} /></button>}
+                  {retryable && <button type="button" className="icon-button transfer-cancel-button" disabled={!connected} aria-label={`${retryLabel} ${item.fileName}`} data-tooltip={connected ? retryLabel : t(statusLabel)} onClick={(event) => {
+                    preserveActionFocus(event);
+                    onRetry(item.id);
+                  }}>{paused ? <Play size={16} /> : <RotateCcw size={16} />}</button>}
+                  {canCancelFileTransfer(item.status) && <button type="button" className="icon-button transfer-cancel-button" aria-label={`${cancelLabel} ${item.fileName}`} data-tooltip={cancelLabel} onClick={(event) => {
+                    preserveActionFocus(event);
+                    onCancel(item.id);
+                  }}><X size={16} /></button>}
+                </div>
               </div>
               {(hasDeterminateProgress || hasIndeterminateProgress) && <div
                 className={`transfer-queue-progress ${item.status}${hasIndeterminateProgress ? " indeterminate" : ""}`}

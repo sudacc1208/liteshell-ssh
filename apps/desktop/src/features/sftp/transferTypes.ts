@@ -1,8 +1,9 @@
 export type FileTransferDirection = "upload" | "download" | "remote_copy";
-export type FileTransferStatus = "queued" | "running" | "cancelling" | "completed" | "cancelled" | "failed";
+export type FileTransferStatus = "queued" | "running" | "pausing" | "paused" | "cancelling" | "completed" | "cancelled" | "failed";
 
 export type FileTransferRequest = {
   transferId: string;
+  resumeId?: string;
   connectionId: string;
   sessionId: string;
   direction: FileTransferDirection;
@@ -14,6 +15,8 @@ export type FileTransferRequest = {
 
 export type FileTransferResult =
   | { status: "completed" }
+  | { status: "paused"; resumeId: string; transferredBytes: number; totalBytes: number; error: string | null }
+  | { status: "failed"; error: string }
   | { status: "cancelled" }
   | { status: "authentication_rejected" }
   | { status: "host_key_confirmation_required"; algorithm: string; fingerprint: string }
@@ -36,6 +39,7 @@ export type FileTransferQueueItem = {
   totalBytes: number | null;
   speedBytesPerSecond?: number | null;
   waitingForData?: boolean;
+  verifying?: boolean;
   error: string;
   retryable?: boolean;
 };
@@ -47,11 +51,16 @@ export type QueuedFileTransfer = FileTransferQueueItem & {
 };
 
 export function canRetryFileTransfer(status: FileTransferStatus, retryable = true, retryPending = false): boolean {
-  return status === "failed" && retryable && !retryPending;
+  return (status === "failed" || status === "paused") && retryable && !retryPending;
 }
 
 export function canCancelFileTransfer(status: FileTransferStatus): boolean {
-  return status === "queued" || status === "running";
+  return status === "queued" || status === "running" || status === "paused";
+}
+
+export function canPauseFileTransfer(item: FileTransferQueueItem): boolean {
+  return item.direction !== "remote_copy" && item.status === "running" && !item.verifying
+    && item.totalBytes !== null && item.transferredBytes > 0 && item.transferredBytes < item.totalBytes;
 }
 
 export function isFinishedFileTransfer(status: FileTransferStatus): boolean {

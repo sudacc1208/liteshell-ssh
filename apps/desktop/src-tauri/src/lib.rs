@@ -138,6 +138,13 @@ fn record_remote_file_operation_outcome(
 fn record_file_transfer_outcome(operation: &'static str, result: &FileTransferResult) {
     match result {
         FileTransferResult::Completed => record_operation_completed(operation),
+        FileTransferResult::Paused { error: Some(_), .. } => {
+            record_operation_warning(operation, "transfer_interrupted")
+        }
+        FileTransferResult::Paused { error: None, .. } => {
+            record_operation_completed("pause_file_transfer")
+        }
+        FileTransferResult::Failed { .. } => record_operation_failed(operation, "transfer_failed"),
         FileTransferResult::Cancelled => record_operation_cancelled(operation),
         FileTransferResult::AuthenticationRejected => {
             record_operation_warning(operation, "authentication_rejected");
@@ -872,6 +879,23 @@ async fn transfer_remote_file(
 }
 
 #[tauri::command]
+fn pause_file_transfer(core: State<'_, AppCore>, transfer_id: String) -> Result<bool, String> {
+    core.pause_file_transfer(&transfer_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn discard_file_resume(
+    core: State<'_, AppCore>,
+    resume_id: String,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    core.discard_file_resume(&resume_id, session_id.as_deref())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn cancel_file_transfer(core: State<'_, AppCore>, transfer_id: String) -> Result<bool, String> {
     let cancelled = command_result(
         "cancel_file_transfer",
@@ -1423,6 +1447,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             mutate_remote_path,
             transfer_remote_file,
             cancel_file_transfer,
+            pause_file_transfer,
+            discard_file_resume,
             list_local_directory,
             inspect_local_paths,
             create_local_directories,

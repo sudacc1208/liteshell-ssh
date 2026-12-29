@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canCancelFileTransfer, canRetryFileTransfer, fileTransferProgress, isFinishedFileTransfer, pendingTransfersForSession, type FileTransferStatus } from "./transferTypes.ts";
+import { canCancelFileTransfer, canPauseFileTransfer, canRetryFileTransfer, fileTransferProgress, isFinishedFileTransfer, pendingTransfersForSession, type FileTransferStatus } from "./transferTypes.ts";
 
 test("完成状态不受缺失的末次进度消息影响", () => {
   for (const totalBytes of [100, 0, null]) {
@@ -23,6 +23,23 @@ test("只允许可重试且没有进行中重试的失败传输再次入队", ()
   assert.equal(canRetryFileTransfer("running"), false);
   assert.equal(canRetryFileTransfer("completed"), false);
   assert.equal(canRetryFileTransfer("cancelled"), false);
+});
+
+test("仅上传或下载开始写入且未进入保存阶段时可以暂停", () => {
+  const item = { id: "one", direction: "upload", hostName: "test", fileName: "test", status: "running",
+    totalBytes: 100, transferredBytes: 50, error: "" } as const;
+  assert.equal(canPauseFileTransfer(item), true);
+  assert.equal(canPauseFileTransfer({ ...item, direction: "download" }), true);
+  assert.equal(canPauseFileTransfer({ ...item, direction: "remote_copy" }), false);
+  assert.equal(canPauseFileTransfer({ ...item, totalBytes: null }), false);
+  assert.equal(canPauseFileTransfer({ ...item, verifying: true }), false);
+  for (const transferredBytes of [0, 100]) assert.equal(canPauseFileTransfer({ ...item, transferredBytes }), false);
+  for (const status of ["pausing", "paused"] as const) {
+    assert.equal(canPauseFileTransfer({ ...item, status }), false);
+    assert.equal(isFinishedFileTransfer(status), false);
+    assert.equal(canRetryFileTransfer(status), status === "paused");
+    assert.equal(canCancelFileTransfer(status), status === "paused");
+  }
 });
 
 test("只把已完成、已取消和失败的传输视为已结束", () => {
@@ -56,6 +73,7 @@ test("关闭会话时只检查该会话未完成的传输和无法归属会话�
   });
   const transfers = [
     makeTransfer("same-session", "session-1", "host-1", "queued"),
+    makeTransfer("paused", "session-1", "host-1", "paused"),
     makeTransfer("cancelling", "session-1", "host-1", "cancelling"),
     makeTransfer("other-session", "session-2", "host-1", "running"),
     makeTransfer("legacy-same-host", undefined, "host-1", "running"),
@@ -65,6 +83,6 @@ test("关闭会话时只检查该会话未完成的传输和无法归属会话�
 
   assert.deepEqual(
     pendingTransfersForSession(transfers, "session-1", "host-1").map((item) => item.id),
-    ["same-session", "cancelling", "legacy-same-host"],
+    ["same-session", "paused", "cancelling", "legacy-same-host"],
   );
 });

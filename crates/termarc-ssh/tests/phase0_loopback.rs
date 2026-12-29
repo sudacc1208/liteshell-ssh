@@ -42,6 +42,9 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 
+#[path = "support/resume.rs"]
+mod resume;
+
 #[derive(Default)]
 struct TestServer {
     window_changes: Arc<Mutex<Vec<(u32, u32)>>>,
@@ -49,6 +52,7 @@ struct TestServer {
     disconnect_on_next_data: Arc<AtomicBool>,
     sftp_fail_first_read: Arc<AtomicBool>,
     sftp_pause: Option<Arc<SftpPause>>,
+    resume: Option<Arc<Mutex<resume::ResumeFixture>>>,
     command_stdout: Vec<u8>,
     command_stderr: Vec<u8>,
     command_exit_status: u32,
@@ -96,6 +100,7 @@ impl server::Server for TestServer {
             disconnect_on_next_data: self.disconnect_on_next_data.clone(),
             sftp_fail_first_read: self.sftp_fail_first_read.clone(),
             sftp_pause: self.sftp_pause.clone(),
+            resume: self.resume.clone(),
             command_stdout: self.command_stdout.clone(),
             command_stderr: self.command_stderr.clone(),
             command_exit_status: self.command_exit_status,
@@ -119,6 +124,7 @@ struct TestSession {
     disconnect_on_next_data: Arc<AtomicBool>,
     sftp_fail_first_read: Arc<AtomicBool>,
     sftp_pause: Option<Arc<SftpPause>>,
+    resume: Option<Arc<Mutex<resume::ResumeFixture>>>,
     command_stdout: Vec<u8>,
     command_stderr: Vec<u8>,
     command_exit_status: u32,
@@ -400,6 +406,10 @@ impl server::Handler for TestSession {
             self.sftp_readdir_calls.clone(),
         );
         sftp_probe.pause = self.sftp_pause.clone();
+        if let Some(shared) = &self.resume {
+            sftp_probe.resume_session = shared.lock().unwrap().start_session();
+            sftp_probe.resume = Some(shared.clone());
+        }
         if let Some(delay) = self.sftp_response_delay.filter(|delay| !delay.is_zero()) {
             russh_sftp::server::run(BatchedResponseDelay::new(sftp_stream, delay), sftp_probe)
                 .await;
@@ -489,6 +499,8 @@ struct SftpPause {
 
 struct SftpProbe {
     pause: Option<Arc<SftpPause>>,
+    resume: Option<Arc<Mutex<resume::ResumeFixture>>>,
+    resume_session: usize,
     root_position: usize,
     root_entry_count: usize,
     root_entries_per_response: usize,
@@ -503,6 +515,8 @@ impl Default for SftpProbe {
     fn default() -> Self {
         Self {
             pause: None,
+            resume: None,
+            resume_session: 0,
             root_position: 0,
             root_entry_count: 2,
             root_entries_per_response: 2,
@@ -593,9 +607,15 @@ impl SftpProbe {
             attributes.set_dir(true);
             return Ok(attributes);
         }
-        if let Some(contents) = self.files.get(path) {
+        let resume = self.resume.as_ref().map(|f| f.lock().unwrap());
+        let files = resume.as_ref().map_or(&self.files, |f| &f.files);
+        if let Some(contents) = files.get(path) {
             attributes.set_regular(true);
             attributes.size = Some(contents.len() as u64);
+            if resume.is_some() {
+                attributes.atime = Some(1);
+                attributes.mtime = Some(1);
+            }
             return Ok(attributes);
         }
         Err(StatusCode::NoSuchFile)
@@ -637,9 +657,16 @@ impl russh_sftp::server::Handler for SftpProbe {
         &mut self,
         id: u32,
         filename: String,
-        _pflags: russh_sftp::protocol::OpenFlags,
+        pflags: russh_sftp::protocol::OpenFlags,
         _attrs: FileAttributes,
     ) -> Result<Handle, Self::Error> {
+        if let Some(fixture) = &self.resume {
+            fixture.lock().unwrap().open(&filename, pflags)?;
+            return Ok(Handle {
+                id,
+                handle: filename,
+            });
+        }
         let monitor_file = self.files.contains_key(&filename)
             && (filename.starts_with("/proc/") || filename == "/etc/os-release");
         if !monitor_file && !matches!(filename.as_str(), "/roundtrip.txt" | "/phase2-retry.txt") {
@@ -663,7 +690,12 @@ impl russh_sftp::server::Handler for SftpProbe {
         if self.fail_first_read.swap(false, Ordering::AcqRel) {
             return Err(StatusCode::Failure);
         }
-        let Some(contents) = self.files.get(&handle) else {
+        let mut resume = self.resume.as_ref().map(|f| f.lock().unwrap());
+        let files = match resume.as_mut() {
+            Some(fixture) => fixture.read_at(self.resume_session, offset, len)?,
+            None => &self.files,
+        };
+        let Some(contents) = files.get(&handle) else {
             return Err(StatusCode::NoSuchFile);
         };
         let Ok(start) = usize::try_from(offset) else {
@@ -686,7 +718,15 @@ impl russh_sftp::server::Handler for SftpProbe {
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, Self::Error> {
-        let Some(contents) = self.files.get_mut(&handle) else {
+        let mut resume = self.resume.as_ref().map(|f| f.lock().unwrap());
+        let files = match resume.as_mut() {
+            Some(fixture) => {
+                fixture.sessions[self.resume_session].writes.push(offset);
+                &mut fixture.files
+            }
+            None => &mut self.files,
+        };
+        let Some(contents) = files.get_mut(&handle) else {
             return Err(StatusCode::NoSuchFile);
         };
         let Ok(start) = usize::try_from(offset) else {
@@ -753,8 +793,34 @@ impl russh_sftp::server::Handler for SftpProbe {
         self.lstat(id, path).await
     }
 
+    async fn rename(
+        &mut self,
+        id: u32,
+        oldpath: String,
+        newpath: String,
+    ) -> Result<Status, Self::Error> {
+        let fixture = self.resume.as_ref().ok_or(StatusCode::OpUnsupported)?;
+        let mut fixture = fixture.lock().unwrap();
+        if fixture.files.contains_key(&newpath) {
+            return Err(StatusCode::Failure);
+        }
+        let data = fixture
+            .files
+            .remove(&oldpath)
+            .ok_or(StatusCode::NoSuchFile)?;
+        fixture.files.insert(newpath, data);
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".to_owned(),
+            language_tag: "en-US".to_owned(),
+        })
+    }
+
     async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
-        if self.files.remove(&filename).is_none() {
+        let mut resume = self.resume.as_ref().map(|f| f.lock().unwrap());
+        let files = resume.as_mut().map_or(&mut self.files, |f| &mut f.files);
+        if files.remove(&filename).is_none() {
             return Err(StatusCode::NoSuchFile);
         }
         Ok(Status {
@@ -819,7 +885,7 @@ impl russh_sftp::server::Handler for SftpProbe {
             segments
         });
         let canonical = format!("/{}", canonical.join("/"));
-        if !self.directories.contains(&canonical) && !self.files.contains_key(&canonical) {
+        if self.attributes(&canonical).is_err() {
             return Err(StatusCode::NoSuchFile);
         }
         Ok(Name {
@@ -1511,11 +1577,10 @@ async fn transfer_loopback_download(
     .await
 }
 
-async fn roundtrip_loopback_sftp_file(
+async fn open_loopback_sftp(
     address: SocketAddr,
     fingerprint: &str,
-    contents: &[u8],
-) -> anyhow::Result<Vec<u8>> {
+) -> anyhow::Result<(russh::client::Handle<PinnedHostKey>, SftpSession)> {
     let mut session = russh::client::connect(
         Arc::new(russh::client::Config::default()),
         address,
@@ -1532,6 +1597,15 @@ async fn roundtrip_loopback_sftp_file(
     let channel = session.channel_open_session().await?;
     channel.request_subsystem(true, "sftp").await?;
     let sftp = SftpSession::new(channel.into_stream()).await?;
+    Ok((session, sftp))
+}
+
+async fn roundtrip_loopback_sftp_file(
+    address: SocketAddr,
+    fingerprint: &str,
+    contents: &[u8],
+) -> anyhow::Result<Vec<u8>> {
+    let (session, sftp) = open_loopback_sftp(address, fingerprint).await?;
     sftp.write("/roundtrip.txt", contents).await?;
     let downloaded = sftp.read("/roundtrip.txt").await?;
     session

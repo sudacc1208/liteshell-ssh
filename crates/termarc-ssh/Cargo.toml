@@ -8,6 +8,7 @@ rust-version.workspace = true
 anyhow = "1"
 russh.workspace = true
 russh-sftp = "3.0.1"
+sha2.workspace = true
 tokio = { workspace = true, features = ["fs", "net", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
