@@ -391,7 +391,7 @@ impl Store {
         Ok(Self { pool })
     }
 
-    /// 持有 SQLite 独占写锁应用初始结构
+    /// 在独占写事务中升级数据库并核对结构，校验失败时回滚全部迁移
     pub async fn migrate(&self) -> sqlx::Result<()> {
         let mut connection = self.pool.acquire().await?;
         sqlx::query("BEGIN EXCLUSIVE")
@@ -468,7 +468,8 @@ impl Store {
                     .execute(&mut *connection)
                     .await?;
             }
-            Ok(())
+            // 在同一个连接上校验，确保未提交的新表和迁移记录都可见
+            Self::verify_schema_on(&mut connection).await
         }
         .await;
 
@@ -486,8 +487,13 @@ impl Store {
 
     /// 确认数据库完整匹配当前应用 schema
     pub async fn verify_current_schema(&self) -> sqlx::Result<()> {
+        let mut connection = self.pool.acquire().await?;
+        Self::verify_schema_on(&mut connection).await
+    }
+
+    async fn verify_schema_on(connection: &mut SqliteConnection) -> sqlx::Result<()> {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *connection)
             .await?;
         if version != CURRENT_SCHEMA_VERSION {
             return Err(sqlx::Error::Protocol(format!(
@@ -497,7 +503,7 @@ impl Store {
 
         let migrations: Vec<i64> =
             sqlx::query_scalar("SELECT version FROM schema_migrations ORDER BY version")
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *connection)
                 .await?;
         if migrations != EXPECTED_MIGRATION_VERSIONS {
             return Err(sqlx::Error::Protocol(
@@ -509,7 +515,7 @@ impl Store {
             let columns: HashSet<String> =
                 sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
                     .bind(*table)
-                    .fetch_all(&self.pool)
+                    .fetch_all(&mut *connection)
                     .await?
                     .into_iter()
                     .collect();
@@ -1879,6 +1885,102 @@ mod tests {
             Err(error) => error,
         };
         assert!(mcp_error.to_string().contains("integrity check failed"));
+    }
+
+    #[tokio::test]
+    async fn desktop_upgrade_preserves_legacy_connections_and_pins_on_restart() -> sqlx::Result<()>
+    {
+        let database = TestDatabase::new();
+        let store = Store::open_writable(database.path()).await?;
+        sqlx::raw_sql(include_str!("../migrations/0001_initial.sql"))
+            .execute(&store.pool)
+            .await?;
+        insert_test_host(&store).await;
+        sqlx::raw_sql(
+            "INSERT INTO host_groups VALUES ('group-1', '测试分组', 2); \
+             UPDATE hosts SET group_id = 'group-1' WHERE id = 'host-1'; \
+             INSERT INTO host_activity VALUES ('host-1', '2026-01-02', 1, 7); \
+             INSERT INTO host_key_pins VALUES ('host-1', 'ssh-ed25519', 'fixture-pin', \
+             '2026-01-01', '2026-01-02');",
+        )
+        .execute(&store.pool)
+        .await?;
+        store.set_app_setting("theme", r#""dark""#).await?;
+        store.close().await;
+
+        for _ in 0..2 {
+            let store = Store::open_writable(database.path()).await?;
+            store.migrate().await?;
+            let host = store
+                .get_connection("host-1")
+                .await?
+                .expect("retained host");
+            assert_eq!(host.group_name.as_deref(), Some("测试分组"));
+            assert_eq!(host.credential_ref.as_deref(), Some("credential-ref"));
+            assert_eq!(host.last_connected_at.as_deref(), Some("2026-01-02"));
+            assert!(host.favorite);
+            assert_eq!(host.connect_timeout_secs, 15);
+            assert!(!host.auto_reconnect);
+            assert!(host.jump_host_id.is_none());
+            let pins = store.list_host_key_pins("host-1").await?;
+            assert_eq!(pins.len(), 1);
+            assert_eq!(pins[0].fingerprint_sha256, "fixture-pin");
+            assert_eq!(
+                store.get_app_setting("theme").await?.as_deref(),
+                Some(r#""dark""#)
+            );
+            assert!(!store.mcp_access_enabled().await?);
+            store.close().await;
+        }
+        Store::open_mcp(database.path()).await?.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn desktop_upgrade_rolls_back_when_a_legacy_table_is_missing() -> sqlx::Result<()> {
+        let database = TestDatabase::new();
+        let store = Store::open_writable(database.path()).await?;
+        sqlx::raw_sql(include_str!("../migrations/0001_initial.sql"))
+            .execute(&store.pool)
+            .await?;
+        insert_test_host(&store).await;
+        // SQLite 页结构仍然完整，但已无法读取本机保存的主机指纹
+        sqlx::query("DROP TABLE host_key_pins")
+            .execute(&store.pool)
+            .await?;
+
+        let error = store.migrate().await.expect_err("reject incomplete schema");
+        assert!(error.to_string().contains("host_key_pins"));
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&store.pool)
+            .await?;
+        let history: Vec<i64> = sqlx::query_scalar("SELECT version FROM schema_migrations")
+            .fetch_all(&store.pool)
+            .await?;
+        let new_column: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('hosts') WHERE name = 'connect_timeout_secs'",
+        )
+        .fetch_one(&store.pool)
+        .await?;
+        assert_eq!(version, 1);
+        assert_eq!(history, [1]);
+        assert_eq!(new_column, 0);
+        assert_eq!(store.list_hosts().await?[0].id, "host-1");
+        store.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn desktop_startup_rejects_incomplete_migration_history() -> sqlx::Result<()> {
+        let database = TestDatabase::new();
+        let store = create_current_database(database.path()).await;
+        sqlx::query("DELETE FROM schema_migrations WHERE version = 2")
+            .execute(&store.pool)
+            .await?;
+        let error = store.migrate().await.expect_err("reject missing history");
+        assert!(error.to_string().contains("migration history"));
+        store.close().await;
+        Ok(())
     }
 
     #[tokio::test]
