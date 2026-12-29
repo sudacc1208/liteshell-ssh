@@ -7,9 +7,14 @@ export type TransferNoticeInput = ToastNoticeInput & { failedTransfers?: readonl
 export type TransferNotice = TransferNoticeInput & { id: number };
 
 /** 只替换完整匹配的常见错误，保留路径和临时文件清理失败等附加信息 */
-export function transferErrorText(error: string): string {
-  const match = /^(?:读取|写入|刷新)传输数据失败：(Timeout|session closed)$/.exec(error);
+export function transferErrorText(error: string, resumable = false): string {
+  const match = /^(?:(?:读取|写入|刷新)传输数据失败|无法验证文件断点|远程文件(?:读取|写入)未能完成|无法复核远程源文件)：(Timeout|session closed)$/.exec(error);
   if (!match) return error;
+  if (resumable) {
+    return match[1] === "Timeout"
+      ? "传输超时，进度已保留。网络恢复后可继续传输。"
+      : "连接已断开，进度已保留。重连后可继续传输。";
+  }
   return match[1] === "Timeout"
     ? "传输超时，请检查网络后重试。"
     : "文件传输连接已断开，请重试。";

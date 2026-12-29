@@ -2,7 +2,7 @@ import { useRef, useState, type RefObject } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { useMessageDialogs } from "../../components/messageDialogContext";
 import type { ServerOperationLogInput, SftpHostKeyEvent } from "./RemoteDirectoryPane";
-import { transferFailureNotice, type TransferNoticeInput } from "./transferNotices";
+import { transferErrorText, transferFailureNotice, type TransferNoticeInput } from "./transferNotices";
 import { canConfirmOverwrite, connectedSession, isTransferSessionCurrent, prepareTransferRetry, type TransferSession } from "./transferSession";
 import {
   canCancelFileTransfer, canPauseFileTransfer, canRetryFileTransfer, isFinishedFileTransfer,
@@ -73,7 +73,11 @@ export function useFileTransfers({
     });
     if (error) {
       record(task, "failure");
-      notifyToast({ kind: "error", title: t("传输已暂停"), message: `${task.fileName} · ${t(error)}` });
+      notifyToast({
+        kind: "error", title: t("传输已暂停"),
+        message: `${task.fileName} · ${t(transferErrorText(error, true))}`,
+        failedTransfers: [{ id: task.id, fileName: task.fileName }],
+      });
     }
   }
 
@@ -315,6 +319,7 @@ export function useFileTransfers({
       return;
     }
     update(id, { status: "cancelling", error: "" });
+    dismissFailures([id]);
     void invoke("discard_file_resume", {
       resumeId: task.request.resumeId,
       sessionId: connectedSession(task, sessions.current)?.sessionId ?? null,

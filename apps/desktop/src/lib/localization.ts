@@ -598,6 +598,8 @@ const englishText: Record<string, string> = {
   "正在确认结果": "Finalizing",
   "传输超时，请检查网络后重试。": "Transfer timed out. Check your network and try again.",
   "文件传输连接已断开，请重试。": "The file transfer connection closed. Try again.",
+  "连接已断开，进度已保留。重连后可继续传输。": "Connection lost. Progress saved. Reconnect to resume.",
+  "传输超时，进度已保留。网络恢复后可继续传输。": "Transfer timed out. Progress saved. Resume when the network is available.",
   "正在取消…": "Cancelling…",
   "已完成": "Completed",
   "已取消": "Cancelled",

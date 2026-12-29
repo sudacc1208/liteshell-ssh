@@ -77,6 +77,7 @@ export function TransferQueuePane({ items, connected, onPause, onCancel, onRetry
             : null;
           const retryable = canRetryFileTransfer(item.status, item.retryable);
           const paused = item.status === "paused";
+          const errorText = transferErrorText(item.error, paused);
           const retryLabel = paused ? t("继续传输") : t("重试");
           const cancelLabel = paused ? t("放弃续传") : t("取消");
           let statusLabel = transferStatusLabels[item.status];
@@ -129,7 +130,7 @@ export function TransferQueuePane({ items, connected, onPause, onCancel, onRetry
               <div className="transfer-queue-meta">
                 <span>{formatSize(displayedTransferredBytes)}{item.totalBytes === null ? "" : ` / ${formatSize(item.totalBytes)}`}</span>
                 {transferSpeed !== null && <span className="transfer-queue-rate">{t("速度")} {formatSize(transferSpeed)}/s{remainingSeconds === null ? "" : ` · ${t("剩余")} ${formatDuration(remainingSeconds)}`}</span>}
-                {item.error && <span className="transfer-queue-error" role="alert" title={item.error}>{t(transferErrorText(item.error))}</span>}
+                {item.error && <span className={paused && errorText !== item.error ? "transfer-queue-hint" : "transfer-queue-error"} role="alert" title={item.error}>{t(errorText)}</span>}
               </div>
             </article>
           );
