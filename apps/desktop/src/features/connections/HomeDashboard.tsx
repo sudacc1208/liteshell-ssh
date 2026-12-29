@@ -1,15 +1,20 @@
 import { memo, useCallback, useContext, useMemo, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, History, Server, SquareTerminal, Star } from "lucide-react";
+import { ArrowRight, FileInput, History, List, Plus, Server, SquareTerminal, Star, X } from "lucide-react";
 import { isCompositionKey } from "../../lib/keyboard";
 import { LocaleContext, useLocaleText } from "../../lib/localization";
 import { normalizeSqliteTime } from "../../lib/sqliteTime";
 import { ConnectionState } from "./ConnectionState";
+import { moveConnectionFocus } from "./moveConnectionFocus";
 import {
   connectionAddress, homeConnections, matchesAddress, parseQuickConnect,
   type Connection, type HostSessions, type SessionStatus, type SshAddress,
 } from "./connection";
 
+type HomeView = "recent" | "favorites" | "all";
+
 type HomeDashboardProps = {
+  onImport?: () => void;
+  onFind: () => void;
   firstConnection: boolean;
   hosts: Connection[];
   sessionsByHost: HostSessions;
@@ -26,27 +31,28 @@ type HomeDashboardProps = {
 
 export function HomeDashboard({
   firstConnection, hosts, sessionsByHost, sessionCount, connectedCount, loading, error, favoriteError,
-  onConnect, onCreate, onToggleFavorite, onRetryLoad,
+  onConnect, onCreate, onToggleFavorite, onRetryLoad, onImport, onFind,
 }: HomeDashboardProps) {
   const t = useLocaleText();
   const locale = useContext(LocaleContext);
   const [input, setInput] = useState("");
   const [submitted, setSubmitted] = useState(false);
-  const [favorites, setFavorites] = useState(false);
+  const [view, setView] = useState<HomeView | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const favoritesRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const address = submitted ? parseQuickConnect(input) : null;
   const invalid = submitted && !address;
-  const entries = useMemo(() => homeConnections(hosts, favorites), [hosts, favorites]);
-  const showSaved = !favorites && entries.length === 0 && hosts.length > 0;
+  const recent = useMemo(() => homeConnections(hosts, false), [hosts]);
+  const favorites = useMemo(() => homeConnections(hosts, true), [hosts]);
+  const current = view ?? (recent.length ? "recent" : "all");
   const matches = address ? hosts.filter((host) => matchesAddress(host, address)) : [];
   const choosing = matches.length > 1;
-  const rows = choosing ? matches : showSaved ? hosts : entries;
+  const rows = choosing ? matches : current === "all" ? hosts : current === "favorites" ? favorites : recent;
   const dateFormat = useMemo(() => new Intl.DateTimeFormat(locale === "en_us" ? "en-US" : "zh-CN", {
     month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   }), [locale]);
-  const showingFavorites = favorites && !choosing;
+  const showingFavorites = current === "favorites" && !choosing;
   const toggleFavorite = useCallback((host: Connection) => {
     if (showingFavorites) favoritesRef.current?.focus();
     onToggleFavorite(host);
@@ -64,7 +70,8 @@ export function HomeDashboard({
     const matches = hosts.filter((host) => matchesAddress(host, target));
     if (matches.length > 1) {
       setSubmitted(true);
-      listRef.current?.scrollTo(0, 0);
+      // 有多个同地址账号时由用户选择，不能默认连接第一个
+      requestAnimationFrame(() => listRef.current?.querySelector<HTMLButtonElement>(".home-dashboard-host")?.focus());
       return;
     }
     setSubmitted(false);
@@ -72,10 +79,16 @@ export function HomeDashboard({
     else onCreate(target);
   };
 
-  const showList = (next: boolean) => {
+  const showList = (next: HomeView) => {
     setSubmitted(false);
-    setFavorites(next);
+    setView(next);
     listRef.current?.scrollTo(0, 0);
+  };
+
+  const clearInput = () => {
+    setSubmitted(false);
+    setInput("");
+    inputRef.current?.focus();
   };
 
   return <section className={`home-dashboard${firstConnection ? " is-first-connection" : ""}`} aria-labelledby="home-dashboard-title">
@@ -83,11 +96,12 @@ export function HomeDashboard({
       {firstConnection && <img src={new URL("../../../src-tauri/icons/icon.svg", import.meta.url).href} alt="LiteShell" />}
       <h2 id="home-dashboard-title">{t(firstConnection ? "连接第一台服务器" : "快速连接")}</h2>
       {firstConnection && <p>{t("输入 SSH 地址，或从 OpenSSH 配置导入服务器。")}</p>}
-      {!error && !loading && hosts.length > 0 && <div className="home-summary">
-        <span>{t("已保存服务器")} <b>{hosts.length}</b></span>
+      {!error && sessionCount > 0 && <button className="home-summary" type="button" onClick={onFind}
+        aria-haspopup="dialog" data-tooltip={t("查找会话或服务器（Ctrl+Shift+O）")}>
         <span>{t("打开的终端")} <b>{sessionCount}</b></span>
         <span>{t("已连接")} <b>{connectedCount}</b></span>
-      </div>}
+        <ArrowRight size={14} aria-hidden="true" />
+      </button>}
     </header>
     <form className="home-connect" onSubmit={submit}>
       <label className="home-address">
@@ -95,27 +109,43 @@ export function HomeDashboard({
         <input ref={inputRef} value={input} aria-label={t("快速连接")} placeholder={t("用户名@主机地址:端口")}
           autoComplete="off" autoCapitalize="none" spellCheck={false} aria-invalid={invalid} aria-describedby={invalid ? "quick-connect-error" : undefined}
           onChange={(event) => { setInput(event.target.value); setSubmitted(false); }}
-          onKeyDown={(event) => { if (event.key === "Escape" && !isCompositionKey(event.nativeEvent)) { setSubmitted(false); setInput(""); } }} />
+          onKeyDown={(event) => {
+            if (isCompositionKey(event.nativeEvent)) return;
+            if (event.key === "Escape") clearInput();
+            if (event.key === "ArrowDown" && listRef.current) {
+              moveConnectionFocus(event, listRef.current, ".home-dashboard-host", inputRef.current);
+            }
+          }} />
       </label>
+      {input && <button type="button" className="icon-button home-address-clear" aria-label={t("清除地址")} data-tooltip={t("清除地址")} onClick={clearInput}><X size={15} /></button>}
       <button className="primary-button" type="submit" disabled={loading || Boolean(error)}>{t("连接")}<ArrowRight size={16} /></button>
     </form>
     {invalid && <p className="home-dashboard-error" id="quick-connect-error" role="alert">{t("请输入主机地址，或使用 用户名@主机地址:端口")}</p>}
-    {!firstConnection && <>
+    {firstConnection ? <div className="home-start-actions">
+      <button type="button" onClick={() => onCreate()}><Plus size={16} />{t("新建连接")}</button>
+      {onImport && <button type="button" onClick={onImport}><FileInput size={16} />{t("导入配置")}</button>}
+    </div> : <>
       <div className="home-filters">
-        <button type="button" aria-pressed={!choosing && !favorites} onClick={() => showList(false)}><History size={16} aria-hidden="true" />{t(showSaved ? "已保存的服务器" : "最近连接")}</button>
-        <button type="button" ref={favoritesRef} aria-pressed={showingFavorites} onClick={() => showList(true)}><Star size={16} aria-hidden="true" />{t("我的收藏")}</button>
+        <button type="button" aria-pressed={!choosing && current === "recent"} onClick={() => showList("recent")}><History size={16} aria-hidden="true" />{t("最近连接")}</button>
+        <button type="button" ref={favoritesRef} aria-pressed={showingFavorites} onClick={() => showList("favorites")}><Star size={16} aria-hidden="true" />{t("我的收藏")}</button>
+        <button type="button" aria-pressed={!choosing && current === "all"} onClick={() => showList("all")}><List size={16} aria-hidden="true" />{t("全部服务器")}</button>
       </div>
       {choosing && <p className="home-dashboard-message" role="status">{t("匹配到多个连接，请选择一个")}</p>}
-      <div className="home-dashboard-list" ref={listRef}>
+      <div className="home-dashboard-list" ref={listRef} onKeyDown={event => {
+        if (event.target instanceof Element && event.target.matches(".home-dashboard-host")) {
+          moveConnectionFocus(event, event.currentTarget, ".home-dashboard-host", inputRef.current);
+        }
+      }}>
         {loading && hosts.length === 0 && <p className="home-dashboard-message" role="status">{t("正在读取已保存的服务器…")}</p>}
         {error && <>
           <p className="home-dashboard-error" role="alert">{t(`连接列表读取失败：${error}`)}</p>
           <button className="secondary-button connection-list-retry" type="button" aria-disabled={loading || undefined} onClick={onRetryLoad}>{t("重新读取连接列表")}</button>
         </>}
         {!error && !loading && rows.length === 0 && <div className="home-dashboard-empty">
-          {favorites ? <Star size={28} /> : <SquareTerminal size={32} />}
-          <strong>{t(favorites ? "还没有收藏的服务器" : "连接第一台服务器")}</strong>
-          <p>{t(favorites ? "点击服务器右侧的星标，即可加入收藏。" : "在上方输入 SSH 地址，或新建连接并保存登录信息。")}</p>
+          {showingFavorites ? <Star size={28} /> : <History size={28} />}
+          <strong>{t(showingFavorites ? "还没有收藏的服务器" : "还没有最近连接的服务器")}</strong>
+          {showingFavorites && <p>{t("点击服务器右侧的星标，即可加入收藏。")}</p>}
+          <button type="button" className="secondary-button" onClick={() => showList("all")}>{t("查看全部服务器")}</button>
         </div>}
         {!error && rows.length > 0 && <>
           <div className="home-columns home-list-heading" aria-hidden="true">

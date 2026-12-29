@@ -1,8 +1,35 @@
 .connection-dialog { width: min(430px, calc(100vw - 30px)); max-height: calc(100dvh - 40px); overflow: auto; margin: auto; padding: 22px; border: 1px solid var(--line); border-radius: var(--radius-dialog); background: var(--app-surface); color: var(--app-text-primary); box-shadow: var(--app-dialog-shadow); }
 .connection-dialog[open] { animation: dialog-enter var(--motion-panel) var(--motion-ease) both; }
-.connection-form-dialog { width: min(560px, calc(100vw - 30px)); scroll-padding-bottom: calc(var(--control-height) + 44px); }
-.connection-form-dialog .dialog-note { color: var(--app-text-primary); }
-.connection-form-dialog .dialog-actions { position: sticky; z-index: 1; bottom: -22px; margin: 20px -22px -22px; padding: 13px 22px 18px; border-top: 1px solid var(--line); background: var(--app-surface); }
+.connection-form { padding: 0; overflow: hidden; }
+.connection-form-dialog { width: min(560px, calc(100vw - 30px)); }
+.connection-form > form {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100dvh - 42px);
+}
+.connection-form .dialog-heading { margin: 0; padding: 16px 18px 12px 22px; }
+.connection-form-body {
+  display: grid;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+  gap: 16px;
+  margin: 0;
+  padding: 0 22px 20px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 0;
+}
+.connection-form-body :is(input, select, button, .connection-test-status, .form-error) { scroll-margin-block: 8px; }
+.connection-form .dialog-actions,
+.ssh-config-import-dialog .dialog-actions {
+  margin: 0;
+  padding: 12px 22px;
+  border-top: 1px solid var(--line);
+  background: var(--app-surface-subtle);
+}
+.connection-form .dialog-note { margin: 0; overflow-wrap: anywhere; }
 .connection-dialog::backdrop { background: var(--app-backdrop); animation: modal-backdrop-enter var(--motion-panel) var(--motion-ease) both; }
 .connection-dialog.workspace-switcher {
   width: min(600px, calc(100vw - 32px));
@@ -128,9 +155,10 @@
 .host-key-value code { color: var(--app-text-primary); font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .dialog-heading h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 17px; font-weight: 600; line-height: 1.35; }
-.form-field { display: flex; flex-direction: column; gap: 8px; margin-bottom: 17px; }
-.form-field > span, .form-field-label { color: var(--app-text-primary); font-size: 14px; }
-.form-field :is(input, select) { width: 100%; height: var(--control-height); padding: 0 9px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--app-surface); color: var(--app-text-primary); font-size: 14px; }
+.form-field { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
+.form-field > span, .form-field-label { color: var(--app-text-primary); font-size: 14px; line-height: 20px; }
+.form-field :is(input, select) { width: 100%; min-width: 0; height: var(--control-height); padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-control); background: var(--app-surface); color: var(--app-text-primary); font-size: 14px; }
+.form-field :is(input, select):hover:enabled { border-color: var(--app-icon-muted); }
 .secret-input-control { position: relative; width: 100%; }
 .secret-input-control > input { padding-right: 39px; }
 .secret-input-control > input[type="password"]::-ms-reveal { display: none; }
@@ -140,27 +168,29 @@
 .form-field input[type="file"] { height: auto; min-height: 36px; padding: 5px; }
 .form-field input[type="file"]::file-selector-button { min-height: 26px; margin-right: 8px; padding: 0 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--app-surface-subtle); color: var(--app-text-primary); }
 .form-field input::placeholder { color: var(--app-text-muted); }
-.form-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 13px; }
-.form-grid .form-field { min-width: 0; }
-.connection-address-fields { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 3fr) minmax(88px, 1fr); gap: 8px 13px; margin-bottom: 17px; }
-.connection-address-fields > .form-field { margin-bottom: 0; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.connection-address-fields { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 3fr) minmax(88px, 1fr); gap: 6px 16px; }
 .connection-address-fields > .connection-save-hint { grid-column: 1 / -1; justify-self: end; }
-.connection-advanced { align-items: start; }
-.setting-row.form-checkbox { min-height: var(--control-height); margin-top: 29px; margin-bottom: 17px; }
+.connection-advanced { align-items: start; border-top: 1px solid var(--row-line); padding-top: 14px; }
+.setting-row.form-checkbox { min-height: var(--control-height); margin-top: 26px; color: var(--app-text-primary); }
 .form-checkbox { cursor: pointer; }
 #connection-dialog-title svg { color: var(--blue); }
 #group-dialog-title svg, #move-group-title svg { color: var(--amber); }
 #ssh-config-import-title svg { color: var(--teal); }
 @media (max-height: 680px) {
-  .connection-form-grid > .form-field, .connection-address-fields, .connection-advanced .form-field, .setting-row.form-checkbox { margin-bottom: 10px; }
+  .connection-form .dialog-heading { padding-block: 12px 8px; }
+  .connection-form-body, .connection-form-grid { row-gap: 12px; }
+  .connection-form-body { padding-bottom: 14px; }
+  .connection-advanced { padding-top: 10px; }
+  .connection-form .dialog-actions, .ssh-config-import-dialog .dialog-actions { padding-block: 10px; }
 }
-.field-status { color: var(--app-text-primary); font-size: 13px; line-height: 1.5; }
+.field-status { color: var(--app-text-secondary); font-size: 13px; line-height: 1.5; }
 .form-error { margin: 6px 0; padding: 8px 10px; border: 1px solid var(--app-danger-border); border-radius: var(--radius-control); background: var(--app-danger-surface); color: var(--app-text-primary); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
-.connection-form-dialog .form-field > span { color: var(--app-text-primary); }
+.connection-form-body .form-error { margin: 0; }
 .connection-save-hint { color: var(--danger); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
-.connection-form-dialog .form-field input[aria-invalid="true"] { border-color: var(--danger); outline-color: var(--danger); }
-.connection-test-status { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line); background: var(--app-surface-subtle); color: var(--app-text-primary); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
-.connection-test-status p { margin: 0 0 8px; color: var(--app-text-primary); }
+.connection-form .form-field input[aria-invalid="true"] { border-color: var(--danger); outline-color: var(--danger); }
+.connection-test-status { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--app-surface-subtle); color: var(--app-text-primary); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.connection-test-status p { margin: 0; }
 .connection-test-status.success { border-color: var(--app-success-border); background: var(--app-success-surface); }
 .connection-test-status.error { border-color: var(--app-danger-border); background: var(--app-danger-surface); }
 .connection-test-status.warning { border-color: var(--app-warning-border); background: var(--app-warning-surface); }

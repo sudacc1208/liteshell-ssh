@@ -1,15 +1,16 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { RemotePathField, RemoteFileFilter } from "./RemoteDirectoryFields";
+import { RemoteSavedPaths } from "./RemoteSavedPaths";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Bookmark, ChevronUp, ClipboardPaste, Copy, Download, Eye, FolderOpen, FolderPlus, Link2, Pencil, Pin, RefreshCw, Scissors, Search, Trash2, Upload, X } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, ChevronUp, ClipboardPaste, Copy, Download, Eye, FolderOpen, FolderPlus, Link2, Pencil, Pin, RefreshCw, Scissors, Trash2, Upload } from "lucide-react";
 import { isCompositionKey } from "../../lib/keyboard";
 import { LocaleContext, useLocaleText } from "../../lib/localization";
 import { useMessageDialogs } from "../../components/messageDialogContext";
 import { FileEntryIcon } from "./FileEntryIcon";
-import { formatRemotePermissions, remotePathSegments, remotePermissionBits } from "./remoteDirectoryDisplay";
+import { formatRemotePermissions, remotePermissionBits } from "./remoteDirectoryDisplay";
 import { RemoteDirectoryTree } from "./RemoteDirectoryTree";
 import { DirectorySyncDialog } from "./DirectorySyncDialog";
 import { openRemoteTextFilePreview } from "./remoteTextFilePreviews";
@@ -39,7 +40,6 @@ type RemoteDirectoryView = { requestKey: string } & (
 );
 type RemoteNavigationHistory = { paths: string[]; index: number; sessionId: string | null; followTerminal: boolean };
 const initialNavigationHistory: RemoteNavigationHistory = { paths: ["."], index: 0, sessionId: null, followTerminal: true };
-type SavedRemotePath = { connectionId: string; path: string };
 type RemoteFileOperationResult =
   | { status: "completed" }
   | { status: "completed_with_warning" }
@@ -108,9 +108,6 @@ type RemoteDirectorySortColumn = typeof remoteDirectoryColumns[number]["key"];
 const remoteDirectoryFixedColumnWidth = remoteDirectoryColumns.reduce((width, column) => width + ("width" in column ? column.width : 0), 0);
 const remoteDirectoryNameColumnMinWidth = 180;
 const remoteDirectoryNameColumnMaxWidth = 1600;
-const savedRemotePathsStorageKey = "termarc.sftp.saved-paths.v1";
-const maximumSavedRemotePathsPerHost = 30;
-const maximumSavedRemotePathsTotal = 500;
 
 function readRemoteDirectoryPage(hostId: string, sessionId: string, path: string, offset = 0) {
   return invoke<RemoteDirectoryResult>("list_remote_directory", createRemoteDirectoryPageRequest(hostId, sessionId, path, offset));
@@ -143,9 +140,7 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
   }, [navigationHistory, sessionId]);
   const preparedDirectoryRef = useRef<{ key: string; listing: RemoteDirectoryListing } | null>(null);
   const [pathDraft, setPathDraft] = useState<string | null>(null);
-  const pathEditorRef = useRef<HTMLInputElement>(null);
-  const pathEditButtonRef = useRef<HTMLButtonElement>(null);
-  const pathSegmentsRef = useRef<HTMLDivElement>(null);
+  const pathFieldRef = useRef<{ edit: () => void }>(null);
   const [directoryView, setDirectoryView] = useState<RemoteDirectoryView | null>(null);
   const [pageLoadingRequest, setPageLoadingRequest] = useState<{ requestKey: string; generation: number } | null>(null);
   const [pageError, setPageError] = useState("");
@@ -156,7 +151,10 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
   const [directorySyncInitialRoot, setDirectorySyncInitialRoot] = useState<string | null>(null);
   const [directorySyncDirectionOnly, setDirectorySyncDirectionOnly] = useState<SyncDirection | null>(null);
   const [directorySyncRemotePath, setDirectorySyncRemotePath] = useState("");
-  const [operationMessage, setOperationMessage] = useState("");
+  const [operationNotice, setOperationNotice] = useState<{ message: string; role: "status" | "alert" } | null>(null);
+  const setOperationMessage = useCallback((message: string, role: "status" | "alert" = "alert") => {
+    setOperationNotice(message ? { message, role } : null);
+  }, []);
   const [operationLoading, setOperationLoading] = useState(false);
   const [fileDropTarget, setFileDropTarget] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
@@ -164,9 +162,11 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
   const [nameColumnWidth, setNameColumnWidth] = useState<number | null>(null);
   const [isResizingNameColumn, setIsResizingNameColumn] = useState(false);
-  const [savedRemotePaths, setSavedRemotePaths] = useState<SavedRemotePath[]>(readSavedRemotePaths);
   const [savedRemotePathsOpen, setSavedRemotePathsOpen] = useState(false);
-  const [savedRemotePathsError, setSavedRemotePathsError] = useState("");
+  const changeSavedRemotePathsOpen = useCallback((open: boolean) => {
+    if (open) setFileContextMenu(null);
+    setSavedRemotePathsOpen(open);
+  }, []);
   const fileContextMenuRef = useRef<HTMLDivElement>(null);
   const tableScrollRef = useRef<HTMLDivElement>(null);
   const tableScrollFrameRef = useRef(0);
@@ -178,8 +178,6 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
   const uploadDroppedFilesRef = useRef<(paths: string[]) => void>(() => {});
   const uploadDropBusyRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const savedRemotePathsTriggerRef = useRef<HTMLButtonElement>(null);
-  const savedRemotePathsMenuRef = useRef<HTMLDivElement>(null);
   const directoryCacheRef = useRef(new Map<string, RemoteDirectoryListing>());
   const loadingMoreRequestRef = useRef<{ requestKey: string; generation: number } | null>(null);
   const hostId = host?.id;
@@ -254,12 +252,6 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
   const visibleDirectory = view?.status === "cached" ? view.listing : directory;
   const currentPath = directory?.path ?? "";
   const pathInput = pathDraft ?? visibleDirectory?.path ?? requestedPath;
-  const breadcrumbPath = pathDraft === null ? visibleDirectory?.path ?? "" : "";
-  const pathSegments = useMemo(() => remotePathSegments(breadcrumbPath), [breadcrumbPath]);
-  useLayoutEffect(() => {
-    const container = pathSegmentsRef.current;
-    if (container) container.scrollLeft = container.scrollWidth;
-  }, [pathSegments]);
   const entries = visibleDirectory?.entries ?? emptyRemoteDirectoryEntries;
   const nextOffset = directory?.nextOffset ?? null;
   const error = view?.status === "failed" ? view.error : "";
@@ -269,66 +261,6 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
   const [tableViewportHeight, setTableViewportHeight] = useState(0);
   const canShowFileDropTarget = !fileActionsDisabled && !directorySyncOpen && isTauri();
   const isFileDropTargetActive = fileDropTarget && canShowFileDropTarget;
-  const hostSavedRemotePaths = savedRemotePaths.filter((item) => item.connectionId === hostId);
-  const currentRemotePathIsSaved = hostSavedRemotePaths.some((item) => item.path === currentPath);
-
-  useLayoutEffect(() => {
-    const trigger = savedRemotePathsTriggerRef.current;
-    const menu = savedRemotePathsMenuRef.current;
-    if (!connected || !savedRemotePathsOpen || !trigger || !menu) return;
-
-    const positionMenu = () => {
-      const anchor = trigger.getBoundingClientRect();
-      const viewportInset = 16;
-      const gap = 6;
-      const below = window.innerHeight - anchor.bottom - gap - viewportInset;
-      const above = anchor.top - gap - viewportInset;
-      // 用未受剩余空间限制的高度决定展开方向
-      menu.style.removeProperty("--saved-paths-available-height");
-      const openAbove = menu.offsetHeight > below && above > below;
-      menu.style.setProperty("--saved-paths-available-height", `${Math.max(0, Math.floor(openAbove ? above : below))}px`);
-      const left = Math.min(anchor.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - viewportInset);
-      menu.style.left = `${Math.max(viewportInset, left)}px`;
-      menu.style.top = openAbove ? "auto" : `${anchor.bottom + gap}px`;
-      menu.style.bottom = openAbove ? `${window.innerHeight - anchor.top + gap}px` : "auto";
-    };
-
-    const isInsideMenu = (target: EventTarget | null) => target instanceof Node && (trigger.contains(target) || menu.contains(target));
-    const closeOnOutsideInteraction = (event: Event) => {
-      if (!isInsideMenu(event.target)) setSavedRemotePathsOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !isInsideMenu(event.target)) return;
-      event.preventDefault();
-      setSavedRemotePathsOpen(false);
-      (trigger.disabled ? tableRegionRef.current : trigger)?.focus({ preventScroll: true });
-    };
-    const repositionOnScroll = (event: Event) => {
-      if (event.target instanceof Node && event.target.contains(trigger)) positionMenu();
-    };
-    const resizeObserver = new ResizeObserver(() => {
-      if (trigger.getClientRects().length === 0) setSavedRemotePathsOpen(false);
-      else positionMenu();
-    });
-    positionMenu();
-    menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
-    resizeObserver.observe(trigger.closest(".remote-directory-pane") ?? trigger);
-    resizeObserver.observe(menu);
-    window.addEventListener("resize", positionMenu);
-    window.addEventListener("scroll", repositionOnScroll, true);
-    document.addEventListener("pointerdown", closeOnOutsideInteraction);
-    document.addEventListener("focusin", closeOnOutsideInteraction);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      resizeObserver.disconnect();
-      window.removeEventListener("resize", positionMenu);
-      window.removeEventListener("scroll", repositionOnScroll, true);
-      document.removeEventListener("pointerdown", closeOnOutsideInteraction);
-      document.removeEventListener("focusin", closeOnOutsideInteraction);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [connected, savedRemotePathsOpen]);
-
   useLayoutEffect(() => {
     const menu = fileContextMenuRef.current;
     if (!fileContextMenu || !menu) return;
@@ -541,50 +473,6 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
     setBoundedNameColumnWidth(nextWidth);
   };
 
-  const persistSavedRemotePaths = (nextPaths: SavedRemotePath[]) => {
-    try {
-      window.localStorage.setItem(savedRemotePathsStorageKey, JSON.stringify(nextPaths));
-      setSavedRemotePaths(nextPaths);
-      setSavedRemotePathsError("");
-      return true;
-    } catch {
-      setSavedRemotePathsError("无法保存常用目录");
-      return false;
-    }
-  };
-
-  const toggleCurrentRemotePathSaved = () => {
-    if (!hostId || !currentPath.startsWith("/")) return;
-    if (currentRemotePathIsSaved) {
-      persistSavedRemotePaths(savedRemotePaths.filter((item) => !(item.connectionId === hostId && item.path === currentPath)));
-      return;
-    }
-    if (hostSavedRemotePaths.length >= maximumSavedRemotePathsPerHost) {
-      setSavedRemotePathsError("每台服务器最多保存 30 个常用目录");
-      return;
-    }
-    if (savedRemotePaths.length >= maximumSavedRemotePathsTotal) {
-      setSavedRemotePathsError("常用目录数量已达到上限");
-      return;
-    }
-    persistSavedRemotePaths([...savedRemotePaths, { connectionId: hostId, path: currentPath }]);
-  };
-
-  const removeSavedRemotePath = (path: string, button: HTMLButtonElement) => {
-    if (!hostId) return;
-    const nextPaths = savedRemotePaths.filter((item) => !(item.connectionId === hostId && item.path === path));
-    if (!persistSavedRemotePaths(nextPaths) || button !== document.activeElement) return;
-    const row = button.closest(".remote-directory-saved-path-row");
-    const adjacent = row?.nextElementSibling ?? row?.previousElementSibling;
-    const nextButton = adjacent?.querySelector<HTMLButtonElement>(".remote-directory-saved-path-open")
-      ?? savedRemotePathsMenuRef.current?.querySelector<HTMLButtonElement>(".remote-directory-saved-path-current:not(:disabled)");
-    if (nextButton) nextButton.focus();
-    else {
-      setSavedRemotePathsOpen(false);
-      tableRegionRef.current?.focus({ preventScroll: true });
-    }
-  };
-
   const showDirectoryListing = useCallback((listing: RemoteDirectoryListing) => {
     if (hostId && sessionId) {
       cacheRemoteDirectory(directoryCacheRef.current, cacheKey, listing);
@@ -654,7 +542,7 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
       return;
     }
     setOperationMessage("");
-  }, [historyIndex, paths, reading, requestedPath, sessionId]);
+  }, [historyIndex, paths, reading, requestedPath, sessionId, setOperationMessage]);
 
   // 编辑路径、拖放和文件操作期间不变更用户的操作目标
   const canFollow = connected && followTerminal && pathDraft === null && !operationLoading
@@ -687,7 +575,7 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [canFollow, connectionContextVersion, currentPath, failDirectoryRead, hostId, openPath, requestedPath, sessionId, setFollowTerminal, terminalDirectory]);
+  }, [canFollow, connectionContextVersion, currentPath, failDirectoryRead, hostId, openPath, requestedPath, sessionId, setFollowTerminal, setOperationMessage, terminalDirectory]);
 
   const navigateHistory = (direction: -1 | 1) => {
     const nextIndex = historyIndex + direction;
@@ -781,8 +669,8 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
     setFileContextMenu(null);
     try {
       await navigator.clipboard.writeText(entry.path);
-      setOperationMessage("远程路径已复制");
-      window.setTimeout(() => setOperationMessage((message) => message === "远程路径已复制" ? "" : message), 1800);
+      setOperationMessage("远程路径已复制", "status");
+      window.setTimeout(() => setOperationNotice((notice) => notice?.message === "远程路径已复制" ? null : notice), 1800);
     } catch {
       setOperationMessage("无法访问系统剪贴板，远程路径未复制");
     }
@@ -923,7 +811,7 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
       disposed = true;
       unlisten?.();
     };
-  }, [canShowFileDropTarget, t]);
+  }, [canShowFileDropTarget, setOperationMessage, t]);
 
   const downloadSelectedRemoteFiles = async () => {
     const files = selectedEntries.filter((entry) => entry.kind === "file");
@@ -1038,7 +926,7 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
       switch (result.status) {
         case "completed":
           if (hostId) onOperation(hostId, { operation: remoteOperationLabel(operation), detail: path, status: "success" });
-          setOperationMessage("操作完成");
+          setOperationMessage("操作完成", "status");
           setRefreshVersion((version) => version + 1);
           break;
         case "completed_with_warning":
@@ -1141,7 +1029,7 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
       }).filter((plan) => plan.destinationPath !== plan.file.sourcePath);
       if (plans.length === 0) {
         if (remoteClipboard.mode === "cut") onClipboardChange(null);
-        setOperationMessage("源文件已位于目标目录");
+        setOperationMessage("源文件已位于目标目录", "status");
         return;
       }
       const blocked = plans.find((plan) => plan.existing && plan.existing.kind !== "file");
@@ -1164,7 +1052,7 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
           fileName: plan.file.fileName,
           overwrite: Boolean(plan.existing),
         });
-        setOperationMessage(t("操作完成"));
+        setOperationMessage("操作完成", "status");
         return;
       }
 
@@ -1192,9 +1080,9 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
       }
       if (remainingFiles.length === 0) onClipboardChange(null);
       if (warningCount > 0) {
-        setOperationMessage(t("移动完成，但旧文件的临时备份无法自动清理，请检查远程目录"));
+        setOperationMessage("移动完成，但旧文件的临时备份无法自动清理，请检查远程目录");
       } else {
-        setOperationMessage(t("操作完成"));
+        setOperationMessage("操作完成", "status");
       }
     } catch (reason) {
       setOperationMessage(`${t("粘贴失败：")}${String(reason)}`);
@@ -1235,12 +1123,12 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
     if (!approved) return;
 
     setOperationLoading(true);
-    setOperationMessage("正在准备批量删除…");
+    setOperationMessage("正在准备批量删除…", "status");
     let deletedCount = 0;
     let failure = "";
     try {
       for (const entry of selectedEntries) {
-        setOperationMessage(`正在删除第 ${deletedCount + 1}/${selectedEntries.length} 项：${JSON.stringify(entry.name)}`);
+        setOperationMessage(`正在删除第 ${deletedCount + 1}/${selectedEntries.length} 项：${JSON.stringify(entry.name)}`, "status");
         try {
           const result = await invoke<RemoteFileOperationResult>("mutate_remote_path", {
             sessionId,
@@ -1274,9 +1162,11 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
       if (deletedCount > 0) setRefreshVersion((version) => version + 1);
       if (hostId && deletedCount > 0) onOperation(hostId, { operation: "删除远程项目", detail: `${deletedCount} 项`, status: "success" });
       if (hostId && failure) onOperation(hostId, { operation: "删除远程项目", detail: failure, status: "failure" });
-      setOperationMessage(failure
-        ? deletedCount > 0 ? `已删除 ${deletedCount} 项，后续操作已停止：${failure}` : failure
-        : `删除完成：${deletedCount} 项`);
+      if (failure) {
+        setOperationMessage(deletedCount > 0 ? `已删除 ${deletedCount} 项，后续操作已停止：${failure}` : failure);
+      } else {
+        setOperationMessage(`删除完成：${deletedCount} 项`, "status");
+      }
       setOperationLoading(false);
     }
   };
@@ -1326,6 +1216,44 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
     }
   };
 
+  const focusList = () => tableRegionRef.current?.focus({ preventScroll: true });
+
+  const focusFirstMatch = () => {
+    const entry = visibleEntries[0];
+    if (!directory || !entry) return;
+    const scroll = tableScrollRef.current;
+    if (!scroll) return;
+    scroll.scrollTop = 0;
+    setTableScrollTop(0);
+    const button = findRemoteDirectoryRowButton(scroll, 0);
+    pendingRowFocusRef.current = button ? null : { index: 0, path: entry.path };
+    button?.focus({ preventScroll: true });
+  };
+
+  // 快捷键只在当前文件面板内处理，弹窗和终端的按键由它们自己接收
+  const handlePaneKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.shiftKey || isCompositionKey(event.nativeEvent)
+      || savedRemotePathsOpen || directorySyncOpen || fileContextMenu
+      || !(event.target instanceof HTMLElement) || !event.currentTarget.contains(event.target)) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      const key = event.key.toLowerCase();
+      if (key === "f") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (key === "l") {
+        event.preventDefault();
+        pathFieldRef.current?.edit();
+      }
+    } else if (event.altKey && !event.ctrlKey && !event.metaKey && !(event.target instanceof HTMLInputElement)) {
+      if (!["ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      if (event.key === "ArrowUp") goToParent();
+      else navigateHistory(event.key === "ArrowLeft" ? -1 : 1);
+    }
+  };
+
   if (!isTauri()) {
     return null;
   }
@@ -1342,54 +1270,23 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
 
   const followHint = !followTerminal ? "已固定当前目录，点击恢复跟随终端"
     : !terminalDirectory ? "等待终端报告当前主机的目录，点击固定当前目录" : "自动跟随终端，点击固定当前目录";
-  const savedRemotePathsLayer = savedRemotePathsOpen ? document.querySelector(".app-shell") ?? document.body : null;
+  const matchSummary = search && directory
+    ? t("已匹配 {matched} / {loaded} 项").replace("{matched}", String(visibleEntries.length)).replace("{loaded}", String(entries.length))
+    : "";
   return (
-    <div className="remote-directory-pane">
+    <div className="remote-directory-pane" onKeyDown={handlePaneKeyDown}>
       <div className="remote-directory-toolbar">
         <div className="remote-directory-toolbar-path">
           <div className="remote-directory-navigation" role="group" aria-label={t("目录导航")}>
-            <button type="button" className="remote-directory-button" data-tooltip={t("后退")} aria-label={t("后退")} disabled={navigationHistory.index <= 0} onClick={() => navigateHistory(-1)}><ArrowLeft size={15} /></button>
-            <button type="button" className="remote-directory-button" data-tooltip={t("前进")} aria-label={t("前进")} disabled={navigationHistory.index >= navigationHistory.paths.length - 1} onClick={() => navigateHistory(1)}><ArrowRight size={15} /></button>
-            <button type="button" className="remote-directory-button" data-tooltip={t("上一级目录")} aria-label={t("上一级目录")} disabled={!currentPath || currentPath === "/"} onClick={goToParent}><ChevronUp size={16} /></button>
+            <button type="button" className="remote-directory-button" aria-keyshortcuts="Alt+ArrowLeft" data-tooltip={`${t("后退")} (Alt+←)`} aria-label={t("后退")} disabled={navigationHistory.index <= 0} onClick={() => navigateHistory(-1)}><ArrowLeft size={15} /></button>
+            <button type="button" className="remote-directory-button" aria-keyshortcuts="Alt+ArrowRight" data-tooltip={`${t("前进")} (Alt+→)`} aria-label={t("前进")} disabled={navigationHistory.index >= navigationHistory.paths.length - 1} onClick={() => navigateHistory(1)}><ArrowRight size={15} /></button>
+            <button type="button" className="remote-directory-button" aria-keyshortcuts="Alt+ArrowUp" data-tooltip={`${t("上一级目录")} (Alt+↑)`} aria-label={t("上一级目录")} disabled={!currentPath || currentPath === "/"} onClick={goToParent}><ChevronUp size={16} /></button>
             <button type="button" className="remote-directory-button" data-tooltip={t("刷新目录（F5）")} aria-label={t("刷新目录")} aria-keyshortcuts="F5" disabled={reading || operationLoading} onClick={() => setRefreshVersion((version) => version + 1)}><RefreshCw size={15} /></button>
           </div>
-          <form className="remote-directory-path-form" onSubmit={(event) => { event.preventDefault(); openPath(pathInput); }}>
-            {pathSegments.length > 0 ? <div className="remote-breadcrumbs" role="group" aria-label={t("远程目录路径")}>
-              <div className="remote-path-segments" ref={pathSegmentsRef}>
-                {pathSegments.map((segment, index) => (
-                  <button key={segment.path} type="button" title={segment.path} aria-current={index === pathSegments.length - 1 ? "location" : undefined}
-                    onClick={() => openPath(segment.path)}>{segment.label}</button>
-                ))}
-              </div>
-              <button type="button" ref={pathEditButtonRef} className="remote-path-edit" title={pathInput} aria-label={t("编辑远程目录路径")} onClick={() => {
-                flushSync(() => setPathDraft(pathInput));
-                pathEditorRef.current?.select();
-              }}><Pencil size={13} aria-hidden="true" /></button>
-            </div> : <>
-              <input ref={pathEditorRef} aria-label={t("远程目录路径")} title={pathInput} value={pathInput}
-                onChange={(event) => setPathDraft(event.target.value)} onKeyDown={(event) => {
-                  if (event.key !== "Escape" || isCompositionKey(event.nativeEvent)) return;
-                  event.preventDefault();
-                  flushSync(() => setPathDraft(null));
-                  pathEditButtonRef.current?.focus();
-                }} />
-              <button type="submit" className="remote-directory-button">{t("前往")}</button>
-            </>}
-          </form>
-          <div className="remote-directory-saved-paths">
-            <button ref={savedRemotePathsTriggerRef} type="button" className={`remote-directory-button remote-directory-saved-paths-trigger${currentRemotePathIsSaved ? " is-saved" : ""}`} aria-label={t("常用目录")} aria-expanded={savedRemotePathsOpen} aria-haspopup="dialog" data-tooltip={!savedRemotePathsOpen ? t("常用目录") : undefined} disabled={!currentPath && hostSavedRemotePaths.length === 0} onClick={() => { setSavedRemotePathsError(""); setFileContextMenu(null); setSavedRemotePathsOpen((open) => !open); }}><Bookmark size={15} fill={currentRemotePathIsSaved ? "currentColor" : "none"} /></button>
-            {savedRemotePathsLayer && createPortal(<div ref={savedRemotePathsMenuRef} className="remote-directory-saved-paths-menu" role="dialog" aria-label={t("常用目录")}>
-              <div className="remote-directory-saved-paths-heading"><strong>{t("常用目录")}</strong><span>{hostSavedRemotePaths.length}/{maximumSavedRemotePathsPerHost}</span></div>
-              <button type="button" className="remote-directory-saved-path-current" onClick={toggleCurrentRemotePathSaved} disabled={!currentPath}><Bookmark size={14} fill={currentRemotePathIsSaved ? "currentColor" : "none"} />{t(currentRemotePathIsSaved ? "取消收藏当前目录" : "收藏当前目录")}</button>
-              {savedRemotePathsError && <p className="remote-directory-saved-paths-error" role="alert">{t(savedRemotePathsError)}</p>}
-              {hostSavedRemotePaths.length > 0 && <div className="remote-directory-saved-paths-list">
-                {hostSavedRemotePaths.map(({ path }) => <div className="remote-directory-saved-path-row" key={path}>
-                  <button type="button" className="remote-directory-saved-path-open" onClick={() => { setSavedRemotePathsOpen(false); tableRegionRef.current?.focus({ preventScroll: true }); openPath(path); }}><FolderOpen size={14} aria-hidden="true" /><span>{path}</span></button>
-                  <button type="button" className="remote-directory-saved-path-remove" aria-label={t("删除常用目录")} data-tooltip={t("删除常用目录")} onClick={(event) => removeSavedRemotePath(path, event.currentTarget)}><X size={14} aria-hidden="true" /></button>
-                </div>)}
-              </div>}
-            </div>, savedRemotePathsLayer)}
-          </div>
+          <RemotePathField ref={pathFieldRef} value={pathInput} editing={pathDraft !== null || !visibleDirectory?.path}
+            onChange={setPathDraft} onOpen={(path) => { focusList(); openPath(path); }} />
+          <RemoteSavedPaths hostId={host.id} currentPath={currentPath} open={savedRemotePathsOpen}
+            onOpenChange={changeSavedRemotePathsOpen} onOpenPath={openPath} tableRegionRef={tableRegionRef} />
           <button type="button" className="remote-directory-button remote-follow-toggle" aria-label={t("跟随终端")}
             aria-pressed={followTerminal} data-tooltip={t(followHint)}
             onClick={() => setFollowTerminal(!followTerminal)}>
@@ -1398,11 +1295,13 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
           </button>
         </div>
         <div className="remote-directory-toolbar-tools">
-          <label className="remote-directory-search"><Search size={15} aria-hidden="true" /><input ref={searchInputRef} aria-label={t("筛选已加载文件")} aria-keyshortcuts="Control+F" placeholder={t("筛选已加载文件")} value={search} onChange={(event) => changeSearch(event.target.value)} /></label>
+          <RemoteFileFilter inputRef={searchInputRef} value={search} onChange={changeSearch}
+            onClear={() => { changeSearch(""); searchInputRef.current?.focus(); }} onExit={focusList} onFirstMatch={focusFirstMatch}
+            matchSummary={matchSummary} matchCount={visibleEntries.length} />
           <div className="remote-directory-actions" role="group" aria-label={t("文件操作")}>
             <button type="button" className="remote-directory-button remote-create-button" data-tooltip={t("新建文件夹")} aria-label={t("新建远程文件夹")} disabled={fileActionsDisabled} onClick={createDirectory}><FolderPlus size={15} /></button>
             <button type="button" className="remote-directory-button directory-sync-start-button" aria-label={t("比较")} data-tooltip={t("比较")} disabled={fileActionsDisabled} onClick={() => { setDirectorySyncInitialItems(null); setDirectorySyncInitialRoot(null); setDirectorySyncDirectionOnly(null); setDirectorySyncRemotePath(currentPath); setDirectorySyncOpen(true); }}><ArrowLeftRight size={15} /><span>{t("比较")}</span></button>
-            {remoteClipboard && <button type="button" className="remote-directory-button" aria-label={t("粘贴到当前目录")} data-tooltip={t("粘贴到当前目录")} disabled={fileActionsDisabled} onClick={() => void pasteRemoteClipboard(currentPath)}><ClipboardPaste size={15} /><span>{t("粘贴")}{remoteClipboard.files.length > 1 ? ` (${remoteClipboard.files.length})` : ""}</span></button>}
+            {remoteClipboard && <button type="button" className="remote-directory-button remote-paste-button" aria-label={t("粘贴到当前目录")} data-tooltip={t("粘贴到当前目录")} disabled={fileActionsDisabled} onClick={() => void pasteRemoteClipboard(currentPath)}><ClipboardPaste size={15} /><span>{t("粘贴")}{remoteClipboard.files.length > 1 ? ` (${remoteClipboard.files.length})` : ""}</span></button>}
             <button type="button" className="remote-directory-button remote-upload-button transfer-start-button" aria-label={t("上传")} data-tooltip={t("上传")} disabled={fileActionsDisabled} onClick={() => void uploadSelectedLocalFiles()}><Upload size={15} /><span>{t("上传")}</span></button>
             <button type="button" className="remote-directory-button remote-download-button" aria-label={t("下载")} data-tooltip={t("下载")} disabled={fileActionsDisabled || !hasSelectedFiles} onClick={() => void downloadSelectedRemoteFiles()}><Download size={15} /><span>{t("下载")}</span></button>
           </div>
@@ -1417,9 +1316,9 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
           tabIndex={0}
           role="region"
           aria-label={t("远程文件列表")}
-          aria-keyshortcuts={`${remoteDirectoryNavigationKeys.join(" ")} F5 F2 Delete Control+A Meta+A Control+F Control+C Control+X Control+V`}
+          aria-keyshortcuts={`${remoteDirectoryNavigationKeys.join(" ")} F5 F2 Delete Control+A Meta+A Control+F Control+L Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Control+C Control+X Control+V`}
           onKeyDown={(event) => {
-            if (event.defaultPrevented || event.nativeEvent.isComposing || navigateFileRows(event)) return;
+            if (event.defaultPrevented || isCompositionKey(event.nativeEvent) || navigateFileRows(event)) return;
             if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
               const key = event.key.toLowerCase();
               if (key === "a") {
@@ -1428,12 +1327,6 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
                   selectionAnchorRef.current = visibleEntries[0]?.path ?? null;
                   onSelectEntries(visibleEntries);
                 }
-                return;
-              }
-              if (key === "f") {
-                event.preventDefault();
-                searchInputRef.current?.focus();
-                searchInputRef.current?.select();
                 return;
               }
               const selectedFiles = selectedEntries.filter((entry) => entry.kind === "file");
@@ -1479,8 +1372,8 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
             }}
             onContextMenu={openDirectoryContextMenu}
           >
-            {operationMessage && <div className="remote-operation-message" role={operationMessage === "操作完成" || operationMessage === "远程路径已复制" || operationMessage.startsWith("移动完成") || operationMessage.startsWith("删除完成：") || operationMessage.startsWith("正在准备批量删除") || operationMessage.startsWith("正在删除第 ") || operationMessage === "源文件已位于目标目录" ? "status" : "alert"}>{t(operationMessage)}</div>}
-            {operationLoading && !operationMessage && <div className="remote-operation-message" role="status">{t("正在执行文件操作…")}</div>}
+            {operationNotice && <div className="remote-operation-message" role={operationNotice.role}>{t(operationNotice.message)}</div>}
+            {operationLoading && !operationNotice && <div className="remote-operation-message" role="status">{t("正在执行文件操作…")}</div>}
             {reading && <div className="remote-directory-message remote-directory-reading" role="status">{visibleDirectory ? t("正在刷新目录…") : `${t("正在读取")} ${requestedPath} …`}</div>}
             {error && <div className="remote-directory-error">
               <span role="alert">{t(error)}</span>
@@ -1490,7 +1383,9 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
               }}>{t("重试")}</button>
             </div>}
             {directory && nextOffset === null && entries.length === 0 && <div className="remote-directory-empty-state remote-directory-table-empty" role="status"><FolderOpen size={28} aria-hidden="true" /><strong>{t("此目录为空")}</strong></div>}
-            {entries.length > 0 && visibleEntries.length === 0 && <div className="remote-directory-message" role="status">{t("已加载项中没有匹配的文件")}</div>}
+            {entries.length > 0 && visibleEntries.length === 0 && <div className="remote-directory-message remote-filter-empty" role="status">
+              {t("已加载项中没有匹配的文件")}
+            </div>}
             {visibleEntries.length > 0 && (
               <div className="remote-directory-table-layout" style={{ minWidth: remoteDirectoryNameColumnMinWidth + remoteDirectoryFixedColumnWidth }}>
                 <table className={`remote-directory-table${isResizingNameColumn ? " is-resizing-name-column" : ""}`} data-read-only={directory ? undefined : true} style={nameColumnWidth === null ? undefined : { width: nameColumnWidth + remoteDirectoryFixedColumnWidth }}>
@@ -1566,9 +1461,9 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
                 </table>
               </div>
             )}
-            {directory && (nextOffset !== null || entries.length > 0) && <div className="remote-directory-load-more">
+            {directory && (nextOffset !== null || visibleEntries.length > 0) && <div className="remote-directory-load-more">
               <div>
-                <span role="status">{entries.length} {t("项已加载")}</span>
+                <span role="status">{matchSummary || `${entries.length} ${t("项已加载")}`}</span>
                 {nextOffset !== null && <button type="button" className="remote-directory-button" disabled={pageLoading} onClick={() => void loadMore()}>
                   {t(pageLoading ? "正在加载更多…" : pageError ? "重试" : "加载更多")}
                 </button>}
@@ -1679,28 +1574,6 @@ function formatModifiedTime(timestamp: number | null, formatter: Intl.DateTimeFo
   if (timestamp === null) return "—";
   const date = new Date(timestamp * 1000);
   return Number.isNaN(date.getTime()) ? "—" : formatter.format(date);
-}
-
-function readSavedRemotePaths(): SavedRemotePath[] {
-  try {
-    const raw = window.localStorage.getItem(savedRemotePathsStorageKey);
-    if (!raw || raw.length > 2_500_000) return [];
-    const value: unknown = JSON.parse(raw);
-    if (!Array.isArray(value)) return [];
-    const seen = new Set<string>();
-    return value.slice(-maximumSavedRemotePathsTotal).filter((item): item is SavedRemotePath => {
-      if (typeof item !== "object" || item === null) return false;
-      const candidate = item as Record<string, unknown>;
-      if (typeof candidate.connectionId !== "string" || candidate.connectionId.length === 0 || candidate.connectionId.length > 256) return false;
-      if (typeof candidate.path !== "string" || !candidate.path.startsWith("/") || candidate.path.length > 4096) return false;
-      const key = JSON.stringify([candidate.connectionId, candidate.path]);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  } catch {
-    return [];
-  }
 }
 
 function compareOptionalNumber(left: number | null, right: number | null): number {

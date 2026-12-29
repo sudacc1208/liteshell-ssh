@@ -69,7 +69,7 @@
 @property --violet { syntax: "<color>"; inherits: true; initial-value: #775bce; }
 :root {
   --workspace-sidebar-width: 300px;
-  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -85,8 +85,8 @@
   --radius-dialog: 12px;
   --radius-menu: 6px;
   --control-height: 36px;
-  --app-backdrop: rgb(23 44 65 / 30%);
-  --app-dialog-shadow: 0 18px 48px rgb(18 46 69 / 22%), 0 3px 10px rgb(18 46 69 / 9%);
+  --app-backdrop: rgb(19 34 55 / 25%);
+  --app-dialog-shadow: 0 16px 44px rgb(18 38 64 / 16%), 0 3px 10px rgb(18 38 64 / 7%);
   --app-popover-shadow: 0 8px 24px rgb(18 33 46 / 16%);
   --app-tooltip-surface: #17212b;
   --app-tooltip-text: #fff;
@@ -97,12 +97,12 @@
   --app-canvas: #f3f5f8;
   --app-surface: #fff;
   --app-surface-subtle: #f6f8fb;
-  --app-surface-hover: #e9edf4;
-  --app-surface-selected: #e9f1ff;
-  --app-text-primary: #1b2639;
+  --app-surface-hover: #e9eff6;
+  --app-surface-selected: #e4eeff;
+  --app-text-primary: #18263b;
   --app-text-secondary: #48576c;
-  --app-text-muted: #596981;
-  --app-icon-muted: #728096;
+  --app-text-muted: #586981;
+  --app-icon-muted: #6c7b91;
   --app-disabled: #7f8c9c;
   --app-archive: #c2410c;
   --app-danger-surface: #fff7f7;
@@ -131,7 +131,7 @@
   --success-soft: #eaf7ee;
   --teal: #0f766e;
   --teal-soft: #e8f6f3;
-  --amber: #b66a0e;
+  --amber: #9c5908;
   --amber-soft: #fff6e5;
   --danger: #b42318;
   --danger-soft: #fff1f1;
@@ -232,6 +232,7 @@
 html, body, #root { width: 100%; height: 100%; margin: 0; }
 body { min-width: 360px; overflow: hidden; }
 button, input { font: inherit; }
+input, select, textarea { accent-color: var(--blue); }
 button { color: inherit; cursor: pointer; transition: color var(--motion-interactive) var(--motion-ease), background-color var(--motion-interactive) var(--motion-ease), border-color var(--motion-interactive) var(--motion-ease), box-shadow var(--motion-interactive) var(--motion-ease), transform var(--motion-fast) var(--motion-ease); }
 input, select { transition: border-color var(--motion-interactive) var(--motion-ease), box-shadow var(--motion-interactive) var(--motion-ease); }
 .app-shell.app-theme-transitioning *,

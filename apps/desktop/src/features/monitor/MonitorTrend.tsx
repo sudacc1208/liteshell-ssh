@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { RotateCcw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
+import { formatMetricRate } from "./monitorMetrics";
 import { chartHeight, chartWidth, getMonitorHistoryWindow, monitorSeriesPath, type MonitorHistoryPoint } from "./monitorHistory";
 
 type MonitorTrendSample = {
@@ -44,11 +45,10 @@ type NetworkSample = {
   };
 };
 
-export function MonitorNetworkTrend({ samples, interfaceName, t, formatRate }: {
+export function MonitorNetworkTrend({ samples, interfaceName, t }: {
   samples: NetworkSample[];
   interfaceName: string;
   t: (text: string) => string;
-  formatRate: (value: number) => string;
 }) {
   const now = samples.at(-1)?.updatedAt ?? 0;
   const rangeStart = now - 60_000;
@@ -65,18 +65,38 @@ export function MonitorNetworkTrend({ samples, interfaceName, t, formatRate }: {
   const maximum = getNetworkScale(points);
   const receivePath = monitorSeriesPath(points, "networkReceiveBytesPerSecond", maximum, rangeStart, now);
   const sendPath = monitorSeriesPath(points, "networkTransmitBytesPerSecond", maximum, rangeStart, now);
-  const hasTrend = Boolean(receivePath || sendPath);
-  const emptyTrendLabel = t("趋势数据积累中");
   return <div className="monitor-live-network">
-    <svg className="monitor-history-chart network" preserveAspectRatio={hasTrend ? "none" : undefined} viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label={hasTrend ? t("最近一分钟网络趋势") : emptyTrendLabel}>
-      <path className="monitor-history-grid" d={`M0 5H${chartWidth} M0 ${chartHeight / 2}H${chartWidth} M0 ${chartHeight - 5}H${chartWidth}`} />
-      {hasTrend ? <>
-        {receivePath && <path className="receive" d={receivePath} />}
-        {sendPath && <path className="send" d={sendPath} />}
-      </> : <text className="monitor-history-empty" x={chartWidth / 2} y={chartHeight / 2 + 4} textAnchor="middle">{emptyTrendLabel}</text>}
-    </svg>
-    <div className="monitor-history-time-axis"><span>{t("60 秒前")}</span>{hasTrend && <span>0 – {formatRate(maximum)}</span>}<span>{t("现在")}</span></div>
+    <TrendChart
+      label={t("最近一分钟网络趋势")}
+      emptyLabel={t("趋势数据积累中")}
+      primary={receivePath}
+      secondary={sendPath}
+      network
+    />
+    <div className="monitor-history-time-axis">
+      <span>{t("60 秒前")}</span>
+      {(receivePath || sendPath) && <span>0 – {formatMetricRate(maximum, t)}</span>}
+      <span>{t("现在")}</span>
+    </div>
   </div>;
+}
+
+function TrendChart({ label, emptyLabel, primary, secondary, network = false }: {
+  label: string;
+  emptyLabel: string;
+  primary: string;
+  secondary: string;
+  network?: boolean;
+}) {
+  const className = network ? "monitor-history-chart network" : "monitor-history-chart";
+  if (!primary && !secondary) {
+    return <div className={`${className} monitor-history-empty`} role="img" aria-label={`${label} · ${emptyLabel}`}>{emptyLabel}</div>;
+  }
+  return <svg className={className} preserveAspectRatio="none" viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label={label}>
+    <path className="monitor-history-grid" d={`M0 4H${chartWidth} M0 ${chartHeight / 2}H${chartWidth} M0 ${chartHeight - 4}H${chartWidth}`} />
+    {primary && <path className={network ? "receive" : "cpu"} d={primary} />}
+    {secondary && <path className={network ? "send" : "memory"} d={secondary} />}
+  </svg>;
 }
 
 export function MonitorTrend({ hostId, retentionDays, currentSample, t }: MonitorTrendProps) {
@@ -133,7 +153,6 @@ export function MonitorTrend({ hostId, retentionDays, currentSample, t }: Monito
 
   return <section className="monitor-history" aria-label={t("监控趋势")} aria-busy={historyPending}>
     <div className="monitor-history-heading">
-      <strong>{t("趋势")}</strong>
       <div className="monitor-history-ranges" role="group" aria-label={t("监控趋势范围")}>
         {availableRanges.map((range) => <button
           key={range.hours}
@@ -145,35 +164,21 @@ export function MonitorTrend({ hostId, retentionDays, currentSample, t }: Monito
       </div>
       <button type="button" className="icon-button monitor-history-refresh" aria-label={t("刷新监控历史")} data-tooltip={t("刷新监控历史")}
         aria-disabled={historyPending || undefined} onClick={() => { if (!historyPending) setRefreshCount((count) => count + 1); }}>
-        <RotateCcw size={14} aria-hidden="true" />
+        <RefreshCw size={14} aria-hidden="true" />
       </button>
     </div>
     <div className="monitor-history-legend">
       <span className="cpu"><i />CPU</span>
       <span className="memory"><i />{t("内存")}</span>
+      {hasResourceTrend && <span className="monitor-history-scale">0 – 100%</span>}
     </div>
-    <svg className="monitor-history-chart" viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label={t(hasResourceTrend ? "CPU 与内存趋势" : emptyTrendLabel)}>
-      {hasResourceTrend
-        ? <>
-            <path className="monitor-history-grid" d={`M0 5H${chartWidth} M0 ${chartHeight / 2}H${chartWidth} M0 ${chartHeight - 5}H${chartWidth}`} />
-            {cpuPath && <path className="cpu" d={cpuPath} />}
-            {memoryPath && <path className="memory" d={memoryPath} />}
-          </>
-        : <text className="monitor-history-empty" x={chartWidth / 2} y={chartHeight / 2 + 4} textAnchor="middle">{emptyTrendLabel}</text>}
-    </svg>
+    <TrendChart label={t("CPU 与内存趋势")} emptyLabel={emptyTrendLabel} primary={cpuPath} secondary={memoryPath} />
     <div className="monitor-history-legend network">
       <span className="receive"><i />{t("接收")}</span>
       <span className="send"><i />{t("发送")}</span>
+      {hasNetworkTrend && <span className="monitor-history-scale">0 – {formatMetricRate(networkScale, t)}</span>}
     </div>
-    <svg className="monitor-history-chart network" viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label={t(hasNetworkTrend ? "网络趋势" : emptyTrendLabel)}>
-      {hasNetworkTrend
-        ? <>
-            <path className="monitor-history-grid" d={`M0 5H${chartWidth} M0 ${chartHeight / 2}H${chartWidth} M0 ${chartHeight - 5}H${chartWidth}`} />
-            {receivePath && <path className="receive" d={receivePath} />}
-            {sendPath && <path className="send" d={sendPath} />}
-          </>
-        : <text className="monitor-history-empty" x={chartWidth / 2} y={chartHeight / 2 + 4} textAnchor="middle">{emptyTrendLabel}</text>}
-    </svg>
+    <TrendChart label={t("网络趋势")} emptyLabel={emptyTrendLabel} primary={receivePath} secondary={sendPath} network />
     <div className="monitor-history-time-axis">
       <span>{t(selectedRangeStartLabel)}</span>
       <span>{t("现在")}</span>

@@ -9,6 +9,7 @@ import { MAX_AUTO_RECONNECT_ATTEMPTS, ReconnectScheduler } from "./reconnectPoli
 import { deferTerminalStart, resetTerminalDisplayForReconnect, terminalNormalScreenSequence } from "./terminalStartLifecycle";
 import { consumeTerminalCommandHistoryInput } from "./terminalCommandHistory";
 import { TerminalCommandBar } from "./TerminalCommandBar";
+import { terminalTheme } from "./terminalPreferences";
 import { watchTerminalDirectory, type TerminalDirectory } from "./terminalDirectory";
 import type { CommandHistory } from "./CommandHistoryDialog";
 import { isRecognizedShellPrompt, refreshTerminalCursor, terminalInputLine, TerminalOutput } from "./terminalOutput";
@@ -661,26 +662,6 @@ function terminalSearchOptions(theme: "light" | "dark") {
   };
 }
 
-function terminalTheme(theme: "light" | "dark") {
-  if (theme === "dark") {
-    return {
-      background: "#202a38", foreground: "#e8eff9", cursor: "#e8eff9", cursorAccent: "#202a38",
-      selectionBackground: "#425e86", selectionInactiveBackground: "#394e6b",
-      black: "#101824", red: "#ff828b", green: "#58d9a4", yellow: "#eebd6c",
-      blue: "#83b5ff", magenta: "#c2a3fa", cyan: "#63cedf", white: "#dae3ef",
-      brightBlack: "#96a5bb", brightRed: "#ffa3a8", brightGreen: "#7be6b9", brightYellow: "#ffda8f",
-      brightBlue: "#a3caff", brightMagenta: "#ddbdff", brightCyan: "#80e2ed", brightWhite: "#ffffff",
-    };
-  }
-  return {
-    background: "#ffffff", foreground: "#192638", cursor: "#203044", cursorAccent: "#ffffff",
-    selectionBackground: "#bfd7fa", selectionInactiveBackground: "#dae6f6",
-    black: "#121c2b", red: "#ae2d42", green: "#08664e", yellow: "#88540b",
-    blue: "#1746a0", magenta: "#7637a4", cyan: "#096779", white: "#d6deea",
-    brightBlack: "#62728a", brightRed: "#ce3043", brightGreen: "#007a50", brightYellow: "#a35c00",
-    brightBlue: "#235dd0", brightMagenta: "#9145bc", brightCyan: "#007887", brightWhite: "#ffffff",
-  };
-}
 
 function applyTerminalCursorPreferences(terminal: Terminal, style: NonNullable<Terminal["options"]["cursorStyle"]>, blink: boolean) {
   terminal.options.cursorStyle = style;

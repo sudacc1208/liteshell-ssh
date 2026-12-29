@@ -70,16 +70,16 @@ function isSavedForwardRule(value: unknown): value is SavedPortForwardRule {
 export function isPortForwardDraft(value: unknown): value is PortForwardDraft {
   if (!isRecord(value) || !isSafeForwardText(value.connectionId, 128)) return false;
   if (value.mode === "local") {
-    return isPort(value.localPort, true)
+    return isForwardPort(value.localPort, true)
       && isSafeForwardText(value.remoteHost, 253)
-      && isPort(value.remotePort, false);
+      && isForwardPort(value.remotePort, false);
   }
-  if (value.mode === "dynamic_socks") return isPort(value.localPort, true);
+  if (value.mode === "dynamic_socks") return isForwardPort(value.localPort, true);
   if (value.mode === "remote") {
     return (value.remoteBindAddress === "127.0.0.1" || value.remoteBindAddress === "0.0.0.0")
-      && isPort(value.remotePort, true)
+      && isForwardPort(value.remotePort, true)
       && isSafeForwardText(value.localHost, 253)
-      && isPort(value.localPort, false);
+      && isForwardPort(value.localPort, false);
   }
   return false;
 }
@@ -95,7 +95,7 @@ export function isSafeForwardText(value: unknown, maxLength: number): value is s
     && ![...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
 }
 
-function isPort(value: unknown, allowAutomatic: boolean): value is number {
+export function isForwardPort(value: unknown, allowAutomatic: boolean): value is number {
   return typeof value === "number"
     && Number.isInteger(value)
     && value >= (allowAutomatic ? 0 : 1)

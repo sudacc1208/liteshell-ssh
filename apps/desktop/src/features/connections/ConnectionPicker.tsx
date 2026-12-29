@@ -3,10 +3,11 @@ import { connectionAddress, type Connection, type ConnectionGroup, type HostSess
 import { isCompositionKey } from "../../lib/keyboard";
 import { useLocaleText } from "../../lib/localization";
 import {
-  ChevronDown, ChevronRight, Folder, FolderOpen, MoreHorizontal, Pencil, Search, Server,
+  ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, MoreHorizontal, Pencil, Search, Server,
   Star, Trash2, X,
 } from "lucide-react";
 import { ConnectionState } from "./ConnectionState";
+import { moveConnectionFocus } from "./moveConnectionFocus";
 
 export function ConnectionPicker({
   hosts,
@@ -22,6 +23,7 @@ export function ConnectionPicker({
   onConnect,
   onManageGroup,
   onToggleGroup,
+  onSetCollapsedGroups,
   onToggleFavorite,
   onEditConnection,
   onMoveConnection,
@@ -42,6 +44,7 @@ export function ConnectionPicker({
   onConnect: (host: Connection) => void;
   onManageGroup: (group: ConnectionGroup) => void;
   onToggleGroup: (groupId: string) => void;
+  onSetCollapsedGroups: (ids: Set<string>) => void;
   onToggleFavorite: (host: Connection) => void;
   onEditConnection: (host: Connection) => void;
   onMoveConnection: (host: Connection) => void;
@@ -54,6 +57,9 @@ export function ConnectionPicker({
   const { sections, unassigned, visibleCount } = useMemo(() => groupConnections(hosts, groups, search), [hosts, groups, search]);
   const empty = sections.length === 0 && unassigned.length === 0;
   const pickerRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const expanded = sections.some(section => !collapsedGroupIds.has(section.id));
+  const groupAction = t(expanded ? "收起全部分组" : "展开全部分组");
 
   useEffect(() => {
     const openMenu = () => pickerRef.current?.querySelector<HTMLDetailsElement>(".quick-connect-menu[open]");
@@ -85,7 +91,15 @@ export function ConnectionPicker({
   const renderHost = (host: Connection) => <div className="quick-connect-item" key={host.id}>
     <button type="button" className="quick-connect-entry" title={`${host.name}\n${connectionAddress(host)}`}
       aria-label={t(sessionsByHost.has(host.id) ? "切换到 {name}" : "连接到 {name}").replace("{name}", host.name)}
-      onClick={() => onConnect(host)}>
+      onClick={() => onConnect(host)}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        const menu = event.currentTarget.parentElement?.querySelector("details");
+        if (menu) {
+          menu.open = true;
+          menu.querySelector("summary")?.focus({ preventScroll: true });
+        }
+      }}>
       <span className="quick-connect-icon"><Server size={15} aria-hidden="true" /></span>
       <span className="quick-connect-copy"><strong><span>{host.name}</span>{host.favorite && <Star size={12} fill="currentColor" aria-label={t("已收藏")} />}</strong></span>
       <ConnectionState status={sessionsByHost.get(host.id)?.status} />
@@ -108,6 +122,11 @@ export function ConnectionPicker({
     <section className="connection-picker-content" aria-label={t("服务器列表")}>
       <header className="connection-picker-heading">
         <h2>{t("服务器列表")}</h2>
+        {!error && !searching && sections.length > 1 && <button
+          type="button" className="icon-button" aria-label={groupAction} data-tooltip={groupAction}
+          onClick={() => onSetCollapsedGroups(new Set(expanded ? sections.map(group => group.id) : []))}>
+          {expanded ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}
+        </button>}
       </header>
       <div className="connection-picker-toolbar">
         <div className="connection-picker-search">
@@ -115,7 +134,16 @@ export function ConnectionPicker({
           <input ref={searchInputRef} aria-label={t("搜索服务器")} placeholder={t("搜索名称、地址或分组…")} value={search}
             onChange={(event) => onSearchChange(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Escape" && !isCompositionKey(event.nativeEvent) && search) onClearSearch();
+              if (isCompositionKey(event.nativeEvent)) return;
+              if (event.key === "Escape" && search) onClearSearch();
+              const list = listRef.current;
+              if (!list) return;
+              if (event.key === "Enter" && searching && !event.repeat) {
+                event.preventDefault();
+                const first = list.querySelector<HTMLButtonElement>(".quick-connect-entry");
+                if (visibleCount === 1) first?.click();
+                else first?.focus();
+              } else moveConnectionFocus(event, list, ".quick-connect-entry", searchInputRef.current);
             }} />
           {search && <button type="button" className="icon-button" aria-label={t("清除搜索")} onClick={onClearSearch}><X size={14} /></button>}
         </div>
@@ -127,7 +155,11 @@ export function ConnectionPicker({
       </>}
       {!loading && !error && searching && empty && <div className="connection-picker-empty"><Search size={23} aria-hidden="true" /><strong>{t("没有匹配的服务器")}</strong><button type="button" className="text-tool" onClick={onClearSearch}>{t("清除搜索")}</button></div>}
       {!loading && !error && !searching && hosts.length === 0 && groups.length === 0 && <div className="connection-picker-empty connection-picker-empty-onboarding"><p className="connection-picker-message">{t("暂无服务器")}</p></div>}
-      {!error && !empty && <div className="quick-connect-list">
+      {!error && !empty && <div className="quick-connect-list" ref={listRef} onKeyDown={event => {
+        if (event.target instanceof Element && event.target.matches(".quick-connect-entry")) {
+          moveConnectionFocus(event, event.currentTarget, ".quick-connect-entry", searchInputRef.current);
+        }
+      }}>
         {sections.map(({ id, name, group, hosts: groupHosts }) => {
           const collapsed = !searching && collapsedGroupIds.has(id);
           const groupTitle = <>
