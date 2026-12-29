@@ -3,6 +3,7 @@ import { ArrowRight, FileInput, History, List, Plus, Server, SquareTerminal, Sta
 import { isCompositionKey } from "../../lib/keyboard";
 import { LocaleContext, useLocaleText } from "../../lib/localization";
 import { normalizeSqliteTime } from "../../lib/sqliteTime";
+import { renderConnectionRows } from "./renderConnectionRows";
 import { ConnectionState } from "./ConnectionState";
 import { moveConnectionFocus } from "./moveConnectionFocus";
 import {
@@ -29,7 +30,7 @@ type HomeDashboardProps = {
   onRetryLoad: () => void;
 };
 
-export function HomeDashboard({
+export const HomeDashboard = memo(function HomeDashboard({
   firstConnection, hosts, sessionsByHost, sessionCount, connectedCount, loading, error, favoriteError,
   onConnect, onCreate, onToggleFavorite, onRetryLoad, onImport, onFind,
 }: HomeDashboardProps) {
@@ -152,7 +153,7 @@ export function HomeDashboard({
             <span>{t("服务器")}</span><span className="home-group">{t("分组")}</span>
             <span className="home-time">{t("上次连接")}</span><span className="home-action">{t("操作")}</span>
           </div>
-          {rows.map((host) => <HomeConnectionRow
+          {renderConnectionRows(rows, 59, (host) => <HomeConnectionRow
             key={host.id}
             host={host}
             status={sessionsByHost.get(host.id)?.status}
@@ -165,7 +166,7 @@ export function HomeDashboard({
       </div>
     </>}
   </section>;
-}
+});
 
 type HomeConnectionRowProps = Pick<HomeDashboardProps, "onConnect" | "onToggleFavorite"> & {
   host: Connection;

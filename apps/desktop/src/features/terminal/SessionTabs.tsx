@@ -29,6 +29,21 @@ function stepIndex(key: string, index: number, count: number) {
   return -1;
 }
 
+// 左键按下就切换，键盘和辅助功能触发的 click 没有对应的鼠标按下事件
+function tabActivation(select: () => void, focusTerminal = false) {
+  return {
+    onMouseDown(event: MouseEvent<HTMLButtonElement>) {
+      if (event.button !== 0) return;
+      // 防止浏览器随后把焦点从终端抢回标签
+      if (focusTerminal) event.preventDefault();
+      select();
+    },
+    onClick(event: MouseEvent<HTMLButtonElement>) {
+      if (event.detail === 0) select();
+    },
+  };
+}
+
 export function SessionTabs({
   sessions, activeKey, settingsOpen, labelOf, onHome, onCloseSettings, onSelect, onClose, onDuplicate, onStartRename, onRename,
 }: Props) {
@@ -87,7 +102,7 @@ export function SessionTabs({
       <div className={`session-tab session-tab-home${home ? " active" : ""}`}>
         <button id="session-picker-tab" type="button" role="tab" className="session-tab-select"
           aria-selected={home} aria-controls="session-panel" tabIndex={home ? 0 : -1}
-          onClick={onHome} onKeyDown={navigate}>
+          {...tabActivation(onHome)} onKeyDown={navigate}>
           <House size={16} aria-hidden="true" />{t("主页")}
         </button>
       </div>
@@ -104,7 +119,7 @@ export function SessionTabs({
                 if (focus) requestAnimationFrame(() => document.getElementById(`session-${key}`)?.focus());
               }} /> : <button id={`session-${key}`} data-key={key} role="tab" className="session-tab-select"
                 type="button" aria-selected={active} aria-controls="session-panel" tabIndex={active ? 0 : -1}
-                aria-keyshortcuts="F2" aria-haspopup="menu" onClick={() => onSelect(key)} onDoubleClick={() => startRename(key)}
+                aria-keyshortcuts="F2" aria-haspopup="menu" {...tabActivation(() => onSelect(key), true)} onDoubleClick={() => startRename(key)}
                 onKeyDown={event => {
                   if (event.key === "F2" && !isCompositionKey(event.nativeEvent)) {
                     event.preventDefault();

@@ -41,6 +41,44 @@ test("连续回显在后续字节仍到达时写入 xterm", (context) => {
   }
 });
 
+test("输入后首个完整字符立即回显，中文分包不丢字，之后的普通片段仍合并", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const terminal = new Terminal({ cols: 40, rows: 8 });
+  const writes: string[] = [];
+  context.mock.method(terminal, "write", (data: Uint8Array) => writes.push(new TextDecoder().decode(data)));
+  const output = new TerminalOutput(terminal, () => "light", () => {});
+  try {
+    output.expectEcho();
+    const encoded = encoder.encode("你");
+    output.push(encoded.subarray(0, 2));
+    assert.equal(writes.length, 0);
+    output.push(encoded.subarray(2));
+    assert.deepEqual(writes, ["你"]);
+    output.push(encoder.encode("好"));
+    assert.equal(writes.length, 1);
+    context.mock.timers.tick(16);
+    assert.deepEqual(writes, ["你", "好"]);
+  } finally {
+    output.dispose();
+    terminal.dispose();
+  }
+});
+
+test("多行一次写入，远端跨行样式保留，重置后恢复日志高亮", (context) => {
+  const terminal = new Terminal({ cols: 40, rows: 8 });
+  const writes: string[] = [];
+  context.mock.method(terminal, "write", (data: Uint8Array) => writes.push(new TextDecoder().decode(data)));
+  const output = new TerminalOutput(terminal, () => "light", () => {});
+  try {
+    const remote = "\x1b[32mINFO\r\nERROR\n\x1b[0m\r";
+    output.push(encoder.encode(remote + "ERROR 消息\r\n"));
+    assert.deepEqual(writes, [remote + "\x1b[31;1mERROR\x1b[0m 消息\r\n"]);
+  } finally {
+    output.dispose();
+    terminal.dispose();
+  }
+});
+
 test("正常屏幕识别提示符后恢复隐藏的光标", async () => {
   const terminal = new Terminal({ cols: 40, rows: 8 });
   let prompts = 0;

@@ -57,6 +57,8 @@ const minWorkspaceSidebarWidth = 220;
 const maxWorkspaceSidebarWidth = 420;
 const compactWorkspaceQuery = "(width < 1160px)";
 const emptySelectedRemotePaths: string[] = [];
+const emptyApprovalRequests: McpApprovalRequest[] = [];
+const emptyForwards: PortForwardInfo[] = [];
 
 function defaultWorkspaceSidebarWidth(viewportWidth: number) {
   if (viewportWidth <= 520) return 58;
@@ -217,7 +219,7 @@ function App() {
   const [mcpView, setMcpView] = useState<McpView>({ section: "connection", client: "codex" });
   const [workspaceLayoutError, setWorkspaceLayoutError] = useState("");
   const [hostOperationLogs, setHostOperationLogs] = useState<Record<string, SessionOperationLogEntry[]>>({});
-  const [mcpApprovalRequests, setMcpApprovalRequests] = useState<McpApprovalRequest[]>([]);
+  const [mcpApprovalRequests, setMcpApprovalRequests] = useState<McpApprovalRequest[]>(emptyApprovalRequests);
   const [mcpApprovalClock, setMcpApprovalClock] = useState<{ requestId: string; now: number } | null>(null);
   const [resolvingMcpApprovalId, setResolvingMcpApprovalId] = useState("");
   const [mcpApprovalError, setMcpApprovalError] = useState("");
@@ -226,7 +228,7 @@ function App() {
   const [sftpConnectionContextVersionsByHost, setSftpConnectionContextVersionsByHost] = useState<Record<string, number>>({});
   const [selectedRemotePathsBySession, setSelectedRemotePathsBySession] = useState<Record<string, string[]>>({});
   const [remoteFileClipboardsBySession, setRemoteFileClipboardsBySession] = useState<Record<string, RemoteFileClipboard | null>>({});
-  const [portForwards, setPortForwards] = useState<PortForwardInfo[]>([]);
+  const [portForwards, setPortForwards] = useState<PortForwardInfo[]>(emptyForwards);
   const { savedRules: savedForwardRules, saveRule: saveForwardRule, removeRule: removeForwardRule } = useSavedForwardRules();
   const forwardListRevisionRef = useRef(0);
   const [forwardListFailure, setForwardListFailure] = useState<{ sessionKey: string; message: string } | null>(null);
@@ -433,10 +435,8 @@ function App() {
   const mcpApprovalSecondsRemaining = pendingMcpApproval
     ? Math.ceil(Math.max(0, pendingMcpApproval.expiresAtUnixMs - approvalClockNow) / 1000)
     : 0;
-  const sessionsByHost = useMemo(
-    () => preferredSessionsByHost(terminalSessions, activeTerminalKey),
-    [terminalSessions, activeTerminalKey],
-  );
+  // 状态只按连接优先级显示，点击时再按当前标签处理同一服务器的多个会话
+  const sessionsByHost = useMemo(() => preferredSessionsByHost(terminalSessions, null), [terminalSessions]);
   const queueHostKeyPrompt = useCallback((prompt: HostKeyPrompt) => {
     const isDuplicateSftpPrompt = (candidate: HostKeyPrompt) => candidate.origin === "sftp"
       && prompt.origin === "sftp"
@@ -651,11 +651,11 @@ function App() {
     };
   }, [reloadCount, connectionListRevision, focusConnectionSearchOrSwitcher]);
 
-  const retryConnectionList = () => {
+  const retryConnectionList = useCallback(() => {
     if (!isTauri() || loadingConnections) return;
     setLoadingConnections(true);
     setConnectionListRevision((count) => count + 1);
-  };
+  }, [loadingConnections]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -803,7 +803,7 @@ function App() {
       try {
         const forwards = await invoke<PortForwardInfo[]>("list_port_forwards");
         if (isCurrent()) {
-          setPortForwards(forwards);
+          setPortForwards(forwards.length ? forwards : emptyForwards);
           setForwardListFailure(null);
         }
       } catch (error) {
@@ -837,7 +837,7 @@ function App() {
     try {
       const requests = await invoke<McpApprovalRequest[]>("list_pending_mcp_approval_requests");
       if (refreshVersion !== mcpApprovalRefreshVersionRef.current) return;
-      setMcpApprovalRequests(requests);
+      setMcpApprovalRequests(requests.length ? requests : emptyApprovalRequests);
       setMcpApprovalError("");
     } catch (error) {
       if (refreshVersion !== mcpApprovalRefreshVersionRef.current) return;
@@ -878,7 +878,8 @@ function App() {
       try {
         const requests = await invoke<McpApprovalRequest[]>("list_pending_mcp_approval_requests");
         if (!cancelled && refreshVersion === mcpApprovalRefreshVersionRef.current) {
-          setMcpApprovalRequests(requests);
+          // 保持审批轮询与版本校验，连续空队列无需每 750 毫秒重绘工作区
+          setMcpApprovalRequests(requests.length ? requests : emptyApprovalRequests);
           setMcpApprovalError("");
         }
       } catch (error) {
@@ -990,14 +991,15 @@ function App() {
     setConnectionDialogOpen(true);
   }, []);
 
-  const createHomeConnection = (address?: SshAddress) => {
+  const createHomeConnection = useCallback((address?: SshAddress) => {
     openConnectionDialog(null, address ? {
       ...address,
       name: address.hostname.slice(0, 64),
       authKind: "password",
       connectAfterSave: true,
     } : null);
-  };
+  }, [openConnectionDialog]);
+  const importConnections = useCallback(() => setSshConfigImportOpen(true), []);
 
   const moveConnectionToGroup = async (connection: Connection, groupId: string | null) => {
     await invoke<Connection>("update_connection", {
@@ -1066,7 +1068,7 @@ function App() {
     }
   }, []);
 
-  const removeConnection = async (connection: Connection) => {
+  const removeConnection = useCallback(async (connection: Connection) => {
     if (!(await confirm({ title: t("删除连接"), message: t("连接删除确认").replace("{name}", () => connection.name), kind: "warning" }))) return;
     try {
       await invoke("delete_connection", { id: connection.id });
@@ -1075,21 +1077,29 @@ function App() {
     } catch (error) {
       setConnectionActionMessage({ hostId: connection.id, operation: "delete", message: `删除连接失败：${String(error)}` });
     }
-  };
+  }, [confirm, t]);
 
   const onGroupSaved = () => {
     setGroupDialogOpen(false);
     setReloadCount((value) => value + 1);
   };
 
-  const toggleConnectionGroup = (groupId: string) => {
+  const manageConnectionGroup = useCallback((group: ConnectionGroup) => {
+    setEditingGroup(group);
+    setGroupDialogOpen(true);
+  }, []);
+  const clearConnectionSearch = useCallback(() => {
+    setSearch("");
+    focusConnectionSearchOrSwitcher(hosts.length > 0);
+  }, [focusConnectionSearchOrSwitcher, hosts.length]);
+  const toggleConnectionGroup = useCallback((groupId: string) => {
     setCollapsedConnectionGroupIds((current) => {
       const next = new Set(current);
       if (next.has(groupId)) next.delete(groupId);
       else next.add(groupId);
       return next;
     });
-  };
+  }, []);
 
   const showSettings = () => {
     if (commandSnippetDialogOpen) setCommandSnippetCloseRequest((request) => request + 1);
@@ -1331,10 +1341,10 @@ function App() {
   }, []);
 
   const openOrSelectHost = useCallback((host: Connection) => {
-    const existing = sessionsByHost.get(host.id);
+    const existing = preferredSessionsByHost(terminalSessionsRef.current, activeTerminalKeyRef.current).get(host.id);
     if (existing) selectTerminalSession(existing.clientKey);
     else openTerminal(host);
-  }, [openTerminal, selectTerminalSession, sessionsByHost]);
+  }, [openTerminal, selectTerminalSession]);
 
   const getSwitcherTargets = (): SwitcherTarget[] => {
     const describeHost = (host: Connection) => ({
@@ -1529,31 +1539,30 @@ function App() {
             })}
           </div>
         </nav>}
-        {showConnectionPicker && !settingsOpen && <ConnectionPicker
-          hosts={hosts}
-          groups={groups}
-          collapsedGroupIds={collapsedConnectionGroupIds}
-          sessionsByHost={sessionsByHost}
-          loading={loadingConnections}
-          error={connectionError}
-          search={search}
-          actionMessage={connectionActionMessage}
-          searchInputRef={searchInputRef}
-          onSearchChange={setSearch}
-          onConnect={openOrSelectHost}
-          onManageGroup={(group) => { setEditingGroup(group); setGroupDialogOpen(true); }}
-          onToggleGroup={toggleConnectionGroup}
-          onSetCollapsedGroups={setCollapsedConnectionGroupIds}
-          onToggleFavorite={toggleFavorite}
-          onEditConnection={(host) => openConnectionDialog(host)}
-          onMoveConnection={(host) => setMovingConnection(host)}
-          onDeleteConnection={(host) => void removeConnection(host)}
-          onRetryLoad={retryConnectionList}
-          onClearSearch={() => {
-            setSearch("");
-            focusConnectionSearchOrSwitcher(hosts.length > 0);
-          }}
-        />}
+        <div className="connection-picker-slot" hidden={!showConnectionPicker || settingsOpen}>
+          <ConnectionPicker
+            hosts={hosts}
+            groups={groups}
+            collapsedGroupIds={collapsedConnectionGroupIds}
+            sessionsByHost={sessionsByHost}
+            loading={loadingConnections}
+            error={connectionError}
+            search={search}
+            actionMessage={connectionActionMessage}
+            searchInputRef={searchInputRef}
+            onSearchChange={setSearch}
+            onConnect={openOrSelectHost}
+            onManageGroup={manageConnectionGroup}
+            onToggleGroup={toggleConnectionGroup}
+            onSetCollapsedGroups={setCollapsedConnectionGroupIds}
+            onToggleFavorite={toggleFavorite}
+            onEditConnection={openConnectionDialog}
+            onMoveConnection={setMovingConnection}
+            onDeleteConnection={removeConnection}
+            onRetryLoad={retryConnectionList}
+            onClearSearch={clearConnectionSearch}
+          />
+        </div>
         {hasActiveServer && selectedHost && activeTerminal && <section id="monitor-details" className="monitor-details" aria-label={t("服务器状态")} hidden={!showMonitor}>
           <div className="monitor-close">
             <Server size={17} aria-hidden="true" />
@@ -1710,7 +1719,7 @@ function App() {
                 favoriteError={connectionActionMessage?.operation === "favorite" ? connectionActionMessage : null}
                 onConnect={openOrSelectHost}
                 onCreate={createHomeConnection}
-                onImport={isTauri() ? () => setSshConfigImportOpen(true) : undefined}
+                onImport={isTauri() ? importConnections : undefined}
                 onFind={openWorkspaceSwitcher}
                 onToggleFavorite={toggleFavorite}
                 onRetryLoad={retryConnectionList}

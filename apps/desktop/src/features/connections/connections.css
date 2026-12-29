@@ -42,6 +42,8 @@
 }
 .quick-connect-empty-group { margin: 0; padding: 6px 0 8px 46px; color: var(--app-text-secondary); font-size: 13px; }
 .quick-connect-item { position: relative; flex-wrap: wrap; }
+/* 跳过屏幕外的整段布局，展开的菜单需要跨行显示 */
+.connection-rows:not(:has(.quick-connect-menu[open])) { content-visibility: auto; }
 .quick-connect-item:hover, .quick-connect-item:focus-within, .quick-connect-section-heading:hover { background: var(--app-surface-hover); }
 .quick-connect-entry { display: flex; min-width: 0; min-height: 34px; flex: 1; align-items: center; gap: 8px; padding: 4px 6px; border: 0; border-radius: var(--radius-control); background: transparent; text-align: left; }
 .quick-connect-section-hosts .quick-connect-entry { padding-left: 26px; }
@@ -55,6 +57,7 @@
 .quick-connect-menu { position: relative; }
 .quick-connect-menu[open] { z-index: 5; }
 .quick-connect-menu-items { position: absolute; z-index: 5; top: calc(100% + 2px); right: 0; display: flex; min-width: 148px; flex-direction: column; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-menu); background: var(--app-surface); box-shadow: var(--app-popover-shadow); animation: popup-enter var(--motion-panel) var(--motion-ease) both; }
+.quick-connect-menu-items.opens-above { top: auto; bottom: calc(100% + 2px); }
 .quick-connect-menu-items button { display: flex; min-height: 34px; align-items: center; gap: 8px; padding: 0 8px; border: 0; border-radius: 3px; background: transparent; color: var(--app-text-primary); font-size: 14px; text-align: left; }
 .quick-connect-menu-items button:hover { background: var(--blue-soft); }
 .quick-connect-menu-items button:last-child { margin-top: 3px; border-top: 1px solid var(--line); color: var(--danger); }

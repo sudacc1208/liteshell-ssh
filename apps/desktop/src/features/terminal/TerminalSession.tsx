@@ -251,6 +251,7 @@ export function TerminalSession({
     const sendInput = (value: string) => {
       const sessionId = sessionIdRef.current;
       if (!sessionId || !value) return;
+      if (!/[\r\n]/.test(value)) terminalOutputRef.current?.expectEcho();
       trackCommandHistoryInput(value);
       if (shellPromptDetectedRef.current && !value.startsWith("\u001b[200~") && /[\r\n]/.test(value)) {
         shellPromptDetectedRef.current = false;

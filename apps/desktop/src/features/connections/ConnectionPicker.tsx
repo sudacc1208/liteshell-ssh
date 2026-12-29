@@ -1,36 +1,16 @@
-import { useEffect, useMemo, useRef, type MouseEvent as ReactMouseEvent } from "react";
-import { connectionAddress, type Connection, type ConnectionGroup, type HostSessions, groupConnections } from "./connection";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { connectionAddress, type Connection, type ConnectionGroup, type HostSessions, type SessionStatus, groupConnections } from "./connection";
 import { isCompositionKey } from "../../lib/keyboard";
 import { useLocaleText } from "../../lib/localization";
 import {
   ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, MoreHorizontal, Pencil, Search, Server,
   Star, Trash2, X,
 } from "lucide-react";
+import { renderConnectionRows } from "./renderConnectionRows";
 import { ConnectionState } from "./ConnectionState";
 import { moveConnectionFocus } from "./moveConnectionFocus";
 
-export function ConnectionPicker({
-  hosts,
-  groups,
-  collapsedGroupIds,
-  loading,
-  error,
-  search,
-  actionMessage,
-  searchInputRef,
-  sessionsByHost,
-  onSearchChange,
-  onConnect,
-  onManageGroup,
-  onToggleGroup,
-  onSetCollapsedGroups,
-  onToggleFavorite,
-  onEditConnection,
-  onMoveConnection,
-  onDeleteConnection,
-  onRetryLoad,
-  onClearSearch,
-}: {
+type ConnectionPickerProps = {
   hosts: Connection[];
   groups: ConnectionGroup[];
   collapsedGroupIds: ReadonlySet<string>;
@@ -51,74 +31,35 @@ export function ConnectionPicker({
   onDeleteConnection: (host: Connection) => void;
   onRetryLoad: () => void;
   onClearSearch: () => void;
-}) {
+};
+
+export const ConnectionPicker = memo(function ConnectionPicker({
+  hosts, groups, collapsedGroupIds, loading, error, search, actionMessage, searchInputRef, sessionsByHost,
+  onSearchChange, onConnect, onManageGroup, onToggleGroup, onSetCollapsedGroups, onToggleFavorite,
+  onEditConnection, onMoveConnection, onDeleteConnection, onRetryLoad, onClearSearch,
+}: ConnectionPickerProps) {
   const t = useLocaleText();
   const searching = search.trim().length > 0;
   const { sections, unassigned, visibleCount } = useMemo(() => groupConnections(hosts, groups, search), [hosts, groups, search]);
   const empty = sections.length === 0 && unassigned.length === 0;
-  const pickerRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const expanded = sections.some(section => !collapsedGroupIds.has(section.id));
   const groupAction = t(expanded ? "收起全部分组" : "展开全部分组");
 
-  useEffect(() => {
-    const openMenu = () => pickerRef.current?.querySelector<HTMLDetailsElement>(".quick-connect-menu[open]");
-    const closeOutside = (event: Event) => {
-      const menu = openMenu();
-      if (menu && event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || isCompositionKey(event)) return;
-      const menu = openMenu();
-      if (!menu) return;
-      menu.open = false;
-      menu.querySelector("summary")?.focus();
-    };
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("focusin", closeOutside);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("focusin", closeOutside);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, []);
+  const renderHost = (host: Connection) => <ServerRow
+    key={host.id}
+    host={host}
+    status={sessionsByHost.get(host.id)?.status}
+    error={actionMessage?.hostId === host.id ? actionMessage.message : undefined}
+    canMove={groups.length > 0 || Boolean(host.groupId)}
+    onConnect={onConnect}
+    onToggleFavorite={onToggleFavorite}
+    onEditConnection={onEditConnection}
+    onMoveConnection={onMoveConnection}
+    onDeleteConnection={onDeleteConnection}
+  />;
 
-  const closeConnectionMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    const menu = event.currentTarget.closest("details");
-    if (menu instanceof HTMLDetailsElement) menu.open = false;
-  };
-  const renderHost = (host: Connection) => <div className="quick-connect-item" key={host.id}>
-    <button type="button" className="quick-connect-entry" title={`${host.name}\n${connectionAddress(host)}`}
-      aria-label={t(sessionsByHost.has(host.id) ? "切换到 {name}" : "连接到 {name}").replace("{name}", host.name)}
-      onClick={() => onConnect(host)}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        const menu = event.currentTarget.parentElement?.querySelector("details");
-        if (menu) {
-          menu.open = true;
-          menu.querySelector("summary")?.focus({ preventScroll: true });
-        }
-      }}>
-      <span className="quick-connect-icon"><Server size={15} aria-hidden="true" /></span>
-      <span className="quick-connect-copy"><strong><span>{host.name}</span>{host.favorite && <Star size={12} fill="currentColor" aria-label={t("已收藏")} />}</strong></span>
-      <ConnectionState status={sessionsByHost.get(host.id)?.status} />
-    </button>
-    <details className="quick-connect-menu" name="connection-options" onToggle={(event) => {
-      if (event.currentTarget.open) event.currentTarget.querySelector(".quick-connect-menu-items")?.scrollIntoView({ block: "nearest" });
-    }}>
-      <summary aria-label={t("管理连接 {name}").replace("{name}", host.name)} data-tooltip={t("连接选项")}><MoreHorizontal size={17} /></summary>
-      <div className="quick-connect-menu-items">
-        <button type="button" onClick={(event) => { closeConnectionMenu(event); onToggleFavorite(host); }}><Star size={14} />{host.favorite ? t("取消收藏") : t("收藏")}</button>
-        <button type="button" onClick={(event) => { closeConnectionMenu(event); onEditConnection(host); }}><Pencil size={14} />{t("编辑连接")}</button>
-        {(groups.length > 0 || host.groupId) && <button type="button" onClick={(event) => { closeConnectionMenu(event); onMoveConnection(host); }}><Folder size={14} />{t("移动到分组")}</button>}
-        <button type="button" onClick={(event) => { closeConnectionMenu(event); onDeleteConnection(host); }}><Trash2 size={14} />{t("删除连接")}</button>
-      </div>
-    </details>
-    {actionMessage?.hostId === host.id && <p className="quick-connect-error" role="alert">{t(actionMessage.message)}</p>}
-  </div>;
-
-  return <aside ref={pickerRef} className="connection-picker">
+  return <aside className="connection-picker">
     <section className="connection-picker-content" aria-label={t("服务器列表")}>
       <header className="connection-picker-heading">
         <h2>{t("服务器列表")}</h2>
@@ -177,12 +118,12 @@ export function ConnectionPicker({
             {!collapsed && <div className="quick-connect-section-hosts">
               {groupHosts.length === 0
                 ? <p className="quick-connect-empty-group">{t("分组为空")}</p>
-                : groupHosts.map(renderHost)}
+                : renderConnectionRows(groupHosts, 34, renderHost)}
             </div>}
           </section>;
         })}
         {unassigned.length > 0 && <div className={`quick-connect-unassigned-list${sections.length > 0 ? " quick-connect-unassigned-list-separated" : ""}`}>
-          {unassigned.map(renderHost)}
+          {renderConnectionRows(unassigned, 34, renderHost)}
         </div>}
       </div>}
       {!error && <footer className="connection-picker-count">
@@ -190,4 +131,85 @@ export function ConnectionPicker({
       </footer>}
     </section>
   </aside>;
-}
+});
+
+type ServerRowProps = Pick<ConnectionPickerProps,
+  "onConnect" | "onEditConnection" | "onToggleFavorite" | "onMoveConnection" | "onDeleteConnection"
+> & {
+  host: Connection;
+  status?: SessionStatus;
+  canMove: boolean;
+  error?: string;
+};
+
+const ServerRow = memo(function ServerRow({
+  host, status, canMove, error, onConnect, onEditConnection, onToggleFavorite, onMoveConnection, onDeleteConnection,
+}: ServerRowProps) {
+  const t = useLocaleText();
+  const menuRef = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+
+  // 只在菜单展开时挂载操作项和全局事件，切换终端时无需遍历整棵服务器树
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!open || !menu?.open) return;
+    const items = menu.querySelector<HTMLElement>(".quick-connect-menu-items");
+    const bounds = menu.closest(".quick-connect-list")?.getBoundingClientRect();
+    if (items && bounds) {
+      const anchor = menu.getBoundingClientRect();
+      const height = items.offsetHeight + 8;
+      const above = bounds.bottom - anchor.bottom < height && anchor.top - bounds.top >= height;
+      items.classList.toggle("opens-above", above);
+      if (!above && bounds.bottom - anchor.bottom < height) items.scrollIntoView({ block: "nearest" });
+    }
+
+    const closeOutside = (event: Event) => {
+      if (event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || isCompositionKey(event) || !menu.open) return;
+      menu.open = false;
+      menu.querySelector("summary")?.focus();
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("focusin", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [open]);
+
+  const runAction = (action: (host: Connection) => void) => {
+    if (menuRef.current) menuRef.current.open = false;
+    action(host);
+  };
+  return <div className="quick-connect-item">
+    <button type="button" className="quick-connect-entry" title={`${host.name}\n${connectionAddress(host)}`}
+      aria-label={t(status ? "切换到 {name}" : "连接到 {name}").replace("{name}", host.name)}
+      onClick={() => onConnect(host)}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        const menu = menuRef.current;
+        if (menu) {
+          menu.open = true;
+          menu.querySelector("summary")?.focus({ preventScroll: true });
+        }
+      }}>
+      <span className="quick-connect-icon"><Server size={15} aria-hidden="true" /></span>
+      <span className="quick-connect-copy"><strong><span>{host.name}</span>{host.favorite && <Star size={12} fill="currentColor" aria-label={t("已收藏")} />}</strong></span>
+      <ConnectionState status={status} />
+    </button>
+    <details ref={menuRef} className="quick-connect-menu" name="connection-options" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary aria-label={t("管理连接 {name}").replace("{name}", host.name)} data-tooltip={open ? undefined : t("连接选项")}><MoreHorizontal size={17} /></summary>
+      {open && <div className="quick-connect-menu-items">
+        <button type="button" onClick={() => runAction(onToggleFavorite)}><Star size={14} />{host.favorite ? t("取消收藏") : t("收藏")}</button>
+        <button type="button" onClick={() => runAction(onEditConnection)}><Pencil size={14} />{t("编辑连接")}</button>
+        {canMove && <button type="button" onClick={() => runAction(onMoveConnection)}><Folder size={14} />{t("移动到分组")}</button>}
+        <button type="button" onClick={() => runAction(onDeleteConnection)}><Trash2 size={14} />{t("删除连接")}</button>
+      </div>}
+    </details>
+    {error && <p className="quick-connect-error" role="alert">{t(error)}</p>}
+  </div>;
+});

@@ -35,6 +35,7 @@ export class TerminalOutput {
   private linePrefix = "";
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private awaitingEcho = false;
   private writeRevision = 0;
   private readonly activeAnsiStyles = new Set<string>();
   private pendingSgrSequence = "";
@@ -56,9 +57,18 @@ export class TerminalOutput {
     this.onPromptDetected = onPromptDetected;
   }
 
+  // 不保留输入内容，仅让下一段实际收到的回显跳过合并等待
+  expectEcho() {
+    this.awaitingEcho = true;
+  }
+
   push(data: Uint8Array) {
     if (this.closed) return;
-    this.pending += this.decoder.decode(data, { stream: true });
+    const decoded = this.decoder.decode(data, { stream: true });
+    if (!decoded) return;
+    const echo = this.awaitingEcho && !/[\r\n]/.test(decoded);
+    this.awaitingEcho = false;
+    this.pending += decoded;
     this.writeCompleteLines();
     if (!this.pending) {
       this.clearFlushTimer();
@@ -66,7 +76,7 @@ export class TerminalOutput {
     }
 
     if (this.writePrompt()) return;
-    if (this.pending.length > maxBufferedTextLength) {
+    if (echo || this.pending.length > maxBufferedTextLength) {
       this.writePending();
       return;
     }
@@ -86,22 +96,29 @@ export class TerminalOutput {
   private writeCompleteLines() {
     const lineBreak = /\r\n|\r|\n/g;
     let consumed = 0;
+    let batch = "";
     let match: RegExpExecArray | null;
     while ((match = lineBreak.exec(this.pending))) {
       const end = match.index + match[0].length;
       const text = this.pending.slice(consumed, end);
       const canHighlight = !this.linePrefix && !this.ansiStyleMayBeActive
         && !text.includes(terminalEscapeCharacter) && !hasUnsupportedTerminalControl(text);
-      this.write(canHighlight ? colorizeTerminalSeverityKeywords(text) : text);
+      // 逐行判断远端样式，整批只编码和提交一次
+      batch += canHighlight ? colorizeTerminalSeverityKeywords(text) : text;
+      if (!canHighlight) this.trackAnsiStyles(text);
       this.linePrefix = "";
       consumed = end;
     }
-    if (consumed > 0) this.pending = this.pending.slice(consumed);
+    if (consumed > 0) {
+      this.write(batch);
+      this.pending = this.pending.slice(consumed);
+    }
   }
 
   private writePending() {
     const line = this.linePrefix + this.pending;
     this.linePrefix = line.length <= maxBufferedTextLength ? line : "";
+    this.trackAnsiStyles(this.pending);
     this.write(this.pending);
     this.pending = "";
     this.clearFlushTimer();
@@ -111,7 +128,6 @@ export class TerminalOutput {
     if (!text) return;
     this.writeRevision += 1;
     this.terminal.write(this.encoder.encode(text), onParsed);
-    this.trackAnsiStyles(text);
   }
 
   private writePrompt(): boolean {
@@ -124,6 +140,7 @@ export class TerminalOutput {
     this.linePrefix = "";
     this.pending = "";
     this.clearFlushTimer();
+    this.trackAnsiStyles(text);
     const revision = this.writeRevision + 1;
     this.write(text, () => {
       if (this.closed || this.terminal.buffer.active.type !== "normal" || terminalInputLine(this.terminal) !== prompt) return;
@@ -135,6 +152,7 @@ export class TerminalOutput {
   }
 
   private trackAnsiStyles(text: string) {
+    if (!this.pendingSgrSequence && !text.includes(terminalEscapeCharacter)) return;
     const combined = this.pendingSgrSequence + text;
     for (const match of combined.matchAll(sgrSequence)) {
       applySgrParameters(this.activeAnsiStyles, match[1] ?? "");

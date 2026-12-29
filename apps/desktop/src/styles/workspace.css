@@ -38,7 +38,8 @@
 .workspace-sidebar-resizer:hover::after, .workspace-sidebar-resizer:focus-visible::after, .desktop-layout.is-resizing-sidebar .workspace-sidebar-resizer::after { opacity: 1; }
 .workspace-sidebar-resizer:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 #workspace-panel.is-resizing-sidebar, #workspace-panel.is-resizing-sidebar * { cursor: col-resize !important; user-select: none !important; }
-.workspace-sidebar > .connection-picker, .workspace-sidebar > .monitor-details { flex: 1; }
+.workspace-sidebar > .monitor-details, .connection-picker-slot, .connection-picker-slot > .connection-picker { flex: 1; }
+.connection-picker-slot:not([hidden]) { display: flex; min-height: 0; }
 .desktop-layout.settings-open .workbench { overflow: hidden; }
 .desktop-layout.settings-open .terminal-panel, .monitor-details[hidden] { display: none; }
 

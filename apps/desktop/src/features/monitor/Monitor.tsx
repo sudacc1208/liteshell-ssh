@@ -1,6 +1,6 @@
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { MonitorSessionStatus } from "./monitorSampling";
+import { monitorStartDelayMs, type MonitorSessionStatus } from "./monitorSampling";
 import { MonitorNetworkTrend, MonitorTrend } from "./MonitorTrend";
 import { connectionAddress, type Connection } from "../connections/connection";
 import type { SftpHostKeyEvent } from "../sftp/RemoteDirectoryPane";
@@ -31,6 +31,9 @@ export function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cached
   const [historyOpen, setHistoryOpen] = useState(false);
   const [networkInterface, setNetworkInterface] = useState("");
   const [refreshCount, setRefreshCount] = useState(0);
+  const lastRequest = useRef({ refreshCount, reloadKey });
+  // 样本更新由当前轮询处理，不因每次收到数据而重启计时器
+  const readSampleTime = useEffectEvent(() => cachedSample?.updatedAt);
   const [copiedAddress, setCopiedAddress] = useState("");
   const [copyError, setCopyError] = useState("");
   const refreshIntervalMs = preferences.refreshIntervalSecs * 1000;
@@ -85,7 +88,11 @@ export function Monitor({ host, sessionStatus, samplingEnabled, cacheKey, cached
         }
       }
     };
-    void loadMetrics();
+    const forced = lastRequest.current.refreshCount !== refreshCount || lastRequest.current.reloadKey !== reloadKey;
+    lastRequest.current = { refreshCount, reloadKey };
+    const delay = monitorStartDelayMs(readSampleTime(), Date.now(), refreshIntervalMs, forced);
+    if (delay) timer = window.setTimeout(loadMetrics, delay);
+    else void loadMetrics();
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
