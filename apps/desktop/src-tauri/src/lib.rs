@@ -137,7 +137,7 @@ fn record_remote_file_operation_outcome(
 
 fn record_file_transfer_outcome(operation: &'static str, result: &FileTransferResult) {
     match result {
-        FileTransferResult::Completed => record_operation_completed(operation),
+        FileTransferResult::Completed { .. } => record_operation_completed(operation),
         FileTransferResult::Paused { error: Some(_), .. } => {
             record_operation_warning(operation, "transfer_interrupted")
         }
@@ -145,7 +145,7 @@ fn record_file_transfer_outcome(operation: &'static str, result: &FileTransferRe
             record_operation_completed("pause_file_transfer")
         }
         FileTransferResult::Failed { .. } => record_operation_failed(operation, "transfer_failed"),
-        FileTransferResult::Cancelled => record_operation_cancelled(operation),
+        FileTransferResult::Cancelled { .. } => record_operation_cancelled(operation),
         FileTransferResult::AuthenticationRejected => {
             record_operation_warning(operation, "authentication_rejected");
         }

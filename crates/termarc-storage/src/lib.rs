@@ -584,6 +584,30 @@ impl Store {
         Ok(())
     }
 
+    /// 原子地接手或推进断点。旧版本已被其他窗口更新或放弃时禁止重新创建
+    pub async fn replace_file_resume(
+        &self,
+        connection_id: &str,
+        previous_id: &str,
+        previous_payload: &str,
+        next_id: &str,
+        next_payload: &str,
+    ) -> sqlx::Result<bool> {
+        let prefix = file_resume_prefix(connection_id);
+        let result = sqlx::query(
+            "UPDATE app_settings SET key = ?, value_json = ?, updated_at = datetime('now') \
+             WHERE key = ? AND value_json = ? AND EXISTS (SELECT 1 FROM hosts WHERE id = ?)",
+        )
+        .bind(format!("{prefix}{next_id}"))
+        .bind(next_payload)
+        .bind(format!("{prefix}{previous_id}"))
+        .bind(previous_payload)
+        .bind(connection_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// 仅读取指定连接的断点，可按编号选取一项
     pub async fn file_resumes(
         &self,
@@ -1981,6 +2005,45 @@ mod tests {
             Err(error) => error,
         };
         assert!(mcp_error.to_string().contains("integrity check failed"));
+    }
+
+    #[tokio::test]
+    async fn only_one_window_can_advance_a_saved_transfer() -> sqlx::Result<()> {
+        let database = TestDatabase::new();
+        let first = create_current_database(database.path()).await;
+        insert_test_host(&first).await;
+        first.insert_file_resume("host-1", "initial", "[1]").await?;
+        let peer = Store::open_writable(database.path()).await?;
+        let (a, b) = tokio::join!(
+            first.replace_file_resume("host-1", "initial", "[1]", "a", "[2]"),
+            peer.replace_file_resume("host-1", "initial", "[1]", "b", "[2]")
+        );
+        assert_ne!(a?, b?);
+        let rows = peer.file_resumes("host-1", None).await?;
+        assert_eq!(rows.len(), 1);
+        let (id, payload) = &rows[0];
+        assert_eq!(payload, "[2]");
+        assert!(
+            first
+                .replace_file_resume("host-1", id, payload, id, "[3]")
+                .await?
+        );
+        assert!(
+            !peer
+                .replace_file_resume("host-1", id, payload, "late", "[4]")
+                .await?
+        );
+        assert!(!peer.consume_file_resume("host-1", id, payload).await?);
+        assert!(peer.consume_file_resume("host-1", id, "[3]").await?);
+        assert!(
+            !first
+                .replace_file_resume("host-1", id, "[3]", id, "[5]")
+                .await?
+        );
+        assert!(first.file_resumes("host-1", None).await?.is_empty());
+        first.close().await;
+        peer.close().await;
+        Ok(())
     }
 
     #[tokio::test]

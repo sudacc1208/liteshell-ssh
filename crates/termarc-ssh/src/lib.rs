@@ -889,6 +889,7 @@ const TRANSFER_RUNNING: u8 = 0;
 const TRANSFER_CANCELLED: u8 = 1;
 const TRANSFER_COMMITTING: u8 = 2;
 const TRANSFER_PAUSED: u8 = 3;
+const TRANSFER_FINISHED: u8 = 4;
 
 impl SftpTransferControl {
     /// 创建新的可取消传输控制句柄
@@ -911,6 +912,16 @@ impl SftpTransferControl {
 
     pub fn is_paused(&self) -> bool {
         self.state.load(Ordering::Acquire) == TRANSFER_PAUSED
+    }
+
+    // 传输出错时也要关闭控制入口，不能在 Core 等待断点落盘期间误报取消成功
+    fn finish(&self) -> bool {
+        self.state.compare_exchange(
+            TRANSFER_RUNNING,
+            TRANSFER_FINISHED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) == Err(TRANSFER_CANCELLED)
     }
 
     fn stop(&self, next: u8) -> bool {
@@ -3321,7 +3332,7 @@ pub async fn transfer_file(
     control: SftpTransferControl,
     progress: mpsc::Sender<SftpTransferProgress>,
 ) -> std::result::Result<SftpTransferOutcome, SftpTransferError> {
-    transfer_file_inner(request, control, progress, None).await
+    transfer_file_inner(request, control, progress, None, None).await
 }
 
 /// 为桌面队列保留可续传的临时文件。每次继续都走完整的连接和路径校验
@@ -3331,12 +3342,31 @@ pub async fn transfer_with_resume(
     progress: mpsc::Sender<SftpTransferProgress>,
     resume: &mut SftpResumeState,
 ) -> std::result::Result<SftpTransferOutcome, SftpTransferError> {
-    if resume.point.is_some() {
-        resume
-            .validate_checkpoint(request.direction)
-            .map_err(|error| SftpTransferError::Failed(error.to_string()))?;
+    transfer_file_inner(request, control, progress, Some(resume), None).await
+}
+
+/// 在上传或下载仍运行时向 Core 发布可持久化的断点。调用方须并行消费通道
+pub async fn transfer_with_checkpoints(
+    request: SftpTransferRequest<'_>,
+    control: SftpTransferControl,
+    progress: mpsc::Sender<SftpTransferProgress>,
+    resume: &mut SftpResumeState,
+    checkpoints: mpsc::Sender<SftpResumeState>,
+) -> std::result::Result<SftpTransferOutcome, SftpTransferError> {
+    let outcome = transfer_file_inner(
+        request,
+        control.clone(),
+        progress,
+        Some(resume),
+        Some(checkpoints),
+    )
+    .await;
+    // 取消与网络错误同时出现时，交回仍在手里的断点由 Core 清理
+    if control.finish() && resume.progress().is_some() {
+        Ok(SftpTransferOutcome::Cancelled)
+    } else {
+        outcome
     }
-    transfer_file_inner(request, control, progress, Some(resume)).await
 }
 
 async fn transfer_file_inner(
@@ -3344,7 +3374,15 @@ async fn transfer_file_inner(
     control: SftpTransferControl,
     progress: mpsc::Sender<SftpTransferProgress>,
     resume: Option<&mut SftpResumeState>,
+    checkpoints: Option<mpsc::Sender<SftpResumeState>>,
 ) -> std::result::Result<SftpTransferOutcome, SftpTransferError> {
+    if let Some(state) = resume.as_deref()
+        && state.point.is_some()
+    {
+        state
+            .validate_checkpoint(request.direction)
+            .map_err(|error| SftpTransferError::Failed(error.to_string()))?;
+    }
     let mut cancelled = control.subscribe();
     if *cancelled.borrow() {
         return Ok(SftpTransferOutcome::Cancelled);
@@ -3481,6 +3519,7 @@ async fn transfer_file_inner(
         cancelled: &mut cancelled,
         progress: &progress,
         resume,
+        checkpoints: checkpoints.as_ref(),
     };
     let transfer = match request.direction {
         SftpTransferDirection::Upload => match local_source {
@@ -3553,6 +3592,7 @@ struct TransferRuntime<'a> {
     cancelled: &'a mut watch::Receiver<bool>,
     progress: &'a mpsc::Sender<SftpTransferProgress>,
     resume: Option<&'a mut SftpResumeState>,
+    checkpoints: Option<&'a mpsc::Sender<SftpResumeState>>,
 }
 
 impl TransferFailure {
@@ -3742,7 +3782,7 @@ async fn upload_file(
             runtime.progress,
             point
                 .as_mut()
-                .map(|point| CheckpointWriter::new(point, rolling)),
+                .map(|point| CheckpointWriter::new(point, rolling, runtime.checkpoints)),
         )
         .await?;
         remote_file
@@ -3979,7 +4019,7 @@ async fn download_file(
             runtime.progress,
             point
                 .as_mut()
-                .map(|point| CheckpointWriter::new(point, rolling)),
+                .map(|point| CheckpointWriter::new(point, rolling, runtime.checkpoints)),
         )
         .await?;
         remote_file
@@ -4055,7 +4095,7 @@ async fn copy_stream<R, W>(
 ) -> std::result::Result<u64, TransferFailure>
 where
     R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    W: resume::CheckpointTarget,
 {
     let mut buffer = vec![0u8; 64 * 1024];
     let mut transferred_bytes = checkpoint.as_ref().map_or(0, CheckpointWriter::offset);
@@ -4066,7 +4106,17 @@ where
                 total_bytes,
             })
             .await
-            .map_err(|_| TransferFailure::Cancelled)?;
+            .map_err(|_| {
+                // 失去界面反馈不代表用户同意删除已写入的数据
+                if checkpoint
+                    .as_ref()
+                    .is_some_and(|writer| writer.offset() > 0)
+                {
+                    TransferFailure::Failed("进度窗口已关闭，传输已中断。".to_owned())
+                } else {
+                    TransferFailure::Cancelled
+                }
+            })?;
         let read = reader
             .read(&mut buffer)
             .await
@@ -6638,6 +6688,21 @@ mod tests {
                 "exactly one of cancellation and commit must win"
             );
         }
+    }
+
+    #[test]
+    fn transfer_stops_accepting_requests_while_the_journal_drains() {
+        let control = SftpTransferControl::new();
+        assert!(!control.finish());
+        assert!(!control.cancel());
+        assert!(!control.pause());
+        let cancelled = SftpTransferControl::new();
+        assert!(cancelled.cancel());
+        assert!(cancelled.finish());
+        let paused = SftpTransferControl::new();
+        assert!(paused.pause());
+        assert!(!paused.finish());
+        assert!(paused.is_paused());
     }
 
     #[test]

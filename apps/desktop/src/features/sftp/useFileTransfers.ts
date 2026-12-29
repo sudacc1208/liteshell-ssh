@@ -215,7 +215,10 @@ export function useFileTransfers({
     switch (result.status) {
       case "completed":
       case "cancelled":
-        finish(task, result.status);
+        finish(task, result.status, result.warning ?? "");
+        if (result.warning) {
+          notifyToast({ kind: "error", title: t("传输清理未完成"), message: t(result.warning) });
+        }
         return;
       case "paused":
         park(task, result.resumeId, result);
@@ -271,6 +274,7 @@ export function useFileTransfers({
     const changedHosts = new Set<string>();
     const failedIds = new Set<string>();
     let completed = 0;
+    let cleanupWarning = false;
     let refreshTimer: number | undefined;
     function refresh() {
       window.clearTimeout(refreshTimer);
@@ -288,7 +292,9 @@ export function useFileTransfers({
         } catch (error) {
           stopBeforeTransfer(task, "failed", String(error));
         }
-        const status = find(id)?.status;
+        const row = find(id);
+        const status = row?.status;
+        if ((status === "completed" || status === "cancelled") && row?.error) cleanupWarning = true;
         if (status === "failed") failedIds.add(id);
         if (status === "completed") {
           completed++;
@@ -310,7 +316,7 @@ export function useFileTransfers({
       .map(({ id, fileName }) => ({ id, fileName }));
     if (failed.length) {
       notifyToast(transferFailureNotice(t, failed, completed));
-    } else if (completed && !pausedFor.current) {
+    } else if (completed && !cleanupWarning && !pausedFor.current) {
       notifyToast({
         kind: "success",
         title: t("文件传输完成"),

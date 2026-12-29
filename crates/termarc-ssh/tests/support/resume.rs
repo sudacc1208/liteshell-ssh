@@ -4,7 +4,9 @@ use super::*;
 use russh_sftp::protocol::OpenFlags;
 use sha2::{Digest, Sha256};
 use std::fs;
-use termarc_ssh::{SftpResumeState, SftpTransferProgress, transfer_with_resume};
+use termarc_ssh::{
+    SftpResumeState, SftpTransferProgress, transfer_with_checkpoints, transfer_with_resume,
+};
 
 const REMOTE: &str = "/resume.bin";
 const INTERRUPT_AT: u64 = 1280 * 1024;
@@ -264,6 +266,159 @@ async fn desktop_resume_fixture() -> anyhow::Result<()> {
         fingerprint
     );
     std::future::pending::<anyhow::Result<()>>().await
+}
+
+#[tokio::test]
+async fn resume_from_live_checkpoint_after_dropping_transfer() -> anyhow::Result<()> {
+    for direction in [
+        SftpTransferDirection::Upload,
+        SftpTransferDirection::Download,
+    ] {
+        let mut test = Scenario::start(direction).await?;
+        test.remote.lock().unwrap().fail_read_at = None;
+        let request = SftpTransferRequest {
+            direction,
+            remote_path: REMOTE.to_owned(),
+            ..loopback_download_request(test.address, &test.fingerprint, &test.local)
+        };
+        // 首条普通进度保留在队列中，下一条会阻塞，确保拿到断点时传输还没有收尾
+        let (progress, mut events) = tokio::sync::mpsc::channel(1);
+        let (checkpoints, mut snapshots) = tokio::sync::mpsc::channel(1);
+        let mut live = SftpResumeState::default();
+        let snapshot = timeout(Duration::from_secs(15), async {
+            tokio::select! {
+                outcome = transfer_with_checkpoints(request, SftpTransferControl::new(), progress, &mut live, checkpoints) => {
+                    panic!("transfer returned before first checkpoint: {outcome:?}")
+                }
+                state = snapshots.recv() => state.context("missing live checkpoint"),
+            }
+        }).await??;
+        // 上面的 future 已被丢弃，不调用暂停、取消或正常保存流程
+        assert_eq!(events.try_recv()?.transferred_bytes, 0);
+        assert!(live.progress().is_none());
+        let saved = snapshot.progress().context("empty checkpoint")?;
+        assert!((1..=64 * 1024).contains(&saved.transferred_bytes));
+        assert_eq!(saved.total_bytes, Some(test.data.len() as u64));
+        test.state = snapshot;
+        test.reload(saved)?;
+        let partial = if let Some(path) = test.state.remote_partial() {
+            let remote = test.remote.lock().unwrap();
+            assert!(!remote.files.contains_key(REMOTE));
+            remote.files[path].clone()
+        } else {
+            assert!(!test.local.exists());
+            fs::read(test.local_partial()?)?
+        };
+        anyhow::ensure!(partial == test.data[..saved.transferred_bytes as usize]);
+        test.finish(saved).await?;
+        let remote = test.remote.lock().unwrap();
+        assert_eq!(remote.sessions.len(), 2);
+        if direction == SftpTransferDirection::Upload {
+            assert_eq!(
+                remote.sessions[1].writes.first(),
+                Some(&saved.transferred_bytes)
+            );
+            assert_eq!(remote.files.len(), 1);
+            anyhow::ensure!(remote.files[REMOTE] == test.data);
+        } else {
+            assert!(!remote.sessions[1].reads.is_empty());
+            anyhow::ensure!(fs::read(&test.local)? == test.data);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn resume_keeps_the_partial_file_when_the_progress_view_closes() -> anyhow::Result<()> {
+    for direction in [
+        SftpTransferDirection::Upload,
+        SftpTransferDirection::Download,
+    ] {
+        let mut test = Scenario::start(direction).await?;
+        test.remote.lock().unwrap().fail_read_at = None;
+        let request = SftpTransferRequest {
+            direction,
+            remote_path: REMOTE.to_owned(),
+            ..loopback_download_request(test.address, &test.fingerprint, &test.local)
+        };
+        let (progress, events) = tokio::sync::mpsc::channel(1);
+        let (checkpoints, mut snapshots) = tokio::sync::mpsc::channel(1);
+        let sender = transfer_with_checkpoints(
+            request,
+            SftpTransferControl::new(),
+            progress,
+            &mut test.state,
+            checkpoints,
+        );
+        let close_view = async {
+            let saved = snapshots.recv().await.unwrap();
+            drop(events);
+            saved
+        };
+        let (result, snapshot) = timeout(Duration::from_secs(15), async {
+            tokio::join!(sender, close_view)
+        })
+        .await?;
+        assert!(matches!(result, Err(SftpTransferError::Failed(_))));
+        let saved = snapshot.progress().context("no confirmed prefix")?;
+        assert_eq!(test.state.progress(), Some(saved));
+        test.finish(saved).await?;
+        if direction == SftpTransferDirection::Upload {
+            anyhow::ensure!(test.remote.lock().unwrap().files[REMOTE] == test.data);
+        } else {
+            anyhow::ensure!(fs::read(&test.local)? == test.data);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn resume_publishes_advancing_checkpoints_without_exposing_a_completed_file()
+-> anyhow::Result<()> {
+    let mut test =
+        Scenario::with_size(SftpTransferDirection::Download, 6 * 1024 * 1024 + 23).await?;
+    test.remote.lock().unwrap().fail_read_at = None;
+    let request = SftpTransferRequest {
+        remote_path: REMOTE.to_owned(),
+        ..loopback_download_request(test.address, &test.fingerprint, &test.local)
+    };
+    let (progress, mut events) = tokio::sync::mpsc::channel(1);
+    let (checkpoints, mut snapshots) = tokio::sync::mpsc::channel(1);
+    let transfer = transfer_with_checkpoints(
+        request,
+        SftpTransferControl::new(),
+        progress,
+        &mut test.state,
+        checkpoints,
+    );
+    let collect = async {
+        let mut offsets = Vec::new();
+        while let Some(snapshot) = snapshots.recv().await {
+            snapshot
+                .validate_checkpoint(SftpTransferDirection::Download)
+                .unwrap();
+            offsets.push(snapshot.progress().unwrap().transferred_bytes);
+        }
+        offsets
+    };
+    let drain = async { while events.recv().await.is_some() {} };
+    let (result, offsets, ()) = timeout(Duration::from_secs(20), async {
+        tokio::join!(transfer, collect, drain)
+    })
+    .await?;
+    anyhow::ensure!(
+        matches!(result, Ok(SftpTransferOutcome::Completed)),
+        "{result:?}"
+    );
+    assert!(offsets.len() >= 2, "{offsets:?}");
+    assert!(
+        offsets
+            .windows(2)
+            .all(|pair| pair[1] >= pair[0] + 1024 * 1024)
+    );
+    assert!(test.state.progress().is_none());
+    anyhow::ensure!(fs::read(&test.local)? == test.data);
+    Ok(())
 }
 
 #[tokio::test]

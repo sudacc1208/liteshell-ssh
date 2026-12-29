@@ -3,6 +3,11 @@
 mod transfer_checkpoint;
 pub use transfer_checkpoint::{protect_transfer_checkpoint, unprotect_transfer_checkpoint};
 
+#[cfg(windows)]
+mod transfer_marker;
+#[cfg(windows)]
+pub use transfer_marker::TransferMarker;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use keyring::{Entry, Error, Result};

@@ -11,6 +11,7 @@ export type TransferSession = {
 type SavedTransfer = {
   resumeId: string;
   connectionId: string;
+  interrupted?: boolean;
   direction: "upload" | "download";
   localPath: string;
   remotePath: string;
@@ -39,7 +40,7 @@ export function restorePausedTransfers(
     const name = direction === "upload" ? localPath.split(/[\\/]/).at(-1) : remotePath.split("/").at(-1);
     restored.push({
       id, direction, sessionKey: session.clientKey, hostName: session.host.name, fileName: name || remotePath,
-      status: "paused", persisted: true, transferredBytes, totalBytes, error: "",
+      status: "paused", persisted: true, interrupted: record.interrupted === true, transferredBytes, totalBytes, error: "",
       request: { transferId: id, resumeId, connectionId, sessionId: "", direction, localPath, remotePath, overwrite: false },
     });
   }
@@ -87,6 +88,7 @@ export function prepareTransferRetry(
   return {
     ...task,
     status: "queued",
+    interrupted: false,
     transferredBytes: resuming ? task.transferredBytes : 0,
     totalBytes: resuming ? task.totalBytes : null,
     waitingForData: false,

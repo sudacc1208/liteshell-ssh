@@ -25,6 +25,32 @@ const savedUpload = {
   localPath: "C:\\demo\\report.txt", remotePath: "/tmp/report.txt", transferredBytes: 23, totalBytes: 40,
 };
 
+test("仅异常中断的记录显示恢复提示，手动续传时清除标记并重新确认覆盖", () => {
+  const [interrupted, paused, legacy] = restorePausedTransfers(original, [
+    { ...savedUpload, interrupted: true },
+    { ...savedUpload, resumeId: "manual", interrupted: false },
+    { ...savedUpload, resumeId: "legacy" },
+  ], new Set());
+  assert.ok(interrupted);
+  assert.equal(interrupted.interrupted, true);
+  assert.equal(interrupted.status, "paused");
+  assert.equal(interrupted.error, "");
+  assert.equal(paused?.interrupted, false);
+  assert.equal(legacy?.interrupted, false);
+  const [moved] = releasePausedTransfers([interrupted], original.clientKey, [otherTab]);
+  assert.ok(moved?.interrupted);
+  const retry = prepareTransferRetry(moved, [otherTab]);
+  assert.ok(retry);
+  assert.equal(retry.interrupted, false);
+  assert.equal(retry.request.sessionId, otherTab.sessionId);
+  assert.equal(retry.request.resumeId, savedUpload.resumeId);
+  assert.equal(retry.request.localPath, savedUpload.localPath);
+  assert.equal(retry.request.remotePath, savedUpload.remotePath);
+  assert.equal(retry.request.overwrite, false);
+  assert.equal(canConfirmOverwrite(retry), true);
+  assert.equal("interrupted" in retry.request, false);
+});
+
 test("离线读取只建立本机暂停行，按主机、断点编号过滤重复项和查询期间已处理的任务", () => {
   const offline = { ...original, status: "connecting" as const, sessionId: "" };
   const rows = restorePausedTransfers(offline, [

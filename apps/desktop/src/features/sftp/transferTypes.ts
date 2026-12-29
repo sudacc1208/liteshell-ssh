@@ -14,10 +14,10 @@ export type FileTransferRequest = {
 };
 
 export type FileTransferResult =
-  | { status: "completed" }
+  | { status: "completed"; warning?: string }
   | { status: "paused"; resumeId: string; persisted: boolean; transferredBytes: number; totalBytes: number; error: string | null }
   | { status: "failed"; error: string }
-  | { status: "cancelled" }
+  | { status: "cancelled"; warning?: string }
   | { status: "authentication_rejected" }
   | { status: "host_key_confirmation_required"; algorithm: string; fingerprint: string }
   | { status: "host_key_changed"; algorithm: string; previousFingerprint: string; fingerprint: string }
@@ -43,6 +43,7 @@ export type FileTransferQueueItem = {
   error: string;
   retryable?: boolean;
   persisted?: boolean;
+  interrupted?: boolean;
 };
 
 export type QueuedFileTransfer = FileTransferQueueItem & {

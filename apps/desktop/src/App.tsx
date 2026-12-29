@@ -2169,7 +2169,7 @@ function App() {
                 {panes.map((pane, index) => {
                   const PaneIcon = paneIcons[pane];
                   const pausedHint = pane === "传输" && pausedCount
-                    ? t("{count} 项传输已暂停，可手动继续或放弃。").replace("{count}", String(pausedCount))
+                    ? t("有 {count} 项传输可手动继续或放弃。").replace("{count}", String(pausedCount))
                     : undefined;
                   const paneTabId = `workspace-tab-${session.clientKey}-${index}`;
                   const selectPane = (nextPane: UtilityPane) => {

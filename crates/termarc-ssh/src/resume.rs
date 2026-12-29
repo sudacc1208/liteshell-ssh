@@ -5,15 +5,17 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const CHECKPOINT_STEP: u64 = 1024 * 1024;
+const PUBLISH_STEP: u64 = 4 * CHECKPOINT_STEP;
+const PUBLISH_INTERVAL: Duration = Duration::from_secs(2);
 
 /// 每个暂停的传输独占一份状态，由 Core 绑定原连接、路由和文件
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SftpResumeState {
     pub(super) point: Option<ResumePoint>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) enum PartialFile {
     Download {
@@ -29,7 +31,7 @@ pub(super) enum PartialFile {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ResumePoint {
     pub file: PartialFile,
@@ -402,21 +404,53 @@ impl ResumePoint {
     }
 }
 
+// SFTP 的 flush 已等待写入确认，本地下载还需在原写入句柄上同步数据
+pub(super) trait CheckpointTarget: AsyncWrite + Unpin {
+    fn sync_checkpoint(&mut self) -> impl Future<Output = std::io::Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
+}
+
+impl CheckpointTarget for russh_sftp::client::fs::File {}
+
+impl CheckpointTarget for async_fs::File {
+    async fn sync_checkpoint(&mut self) -> std::io::Result<()> {
+        self.sync_data().await
+    }
+}
+
+#[cfg(test)]
+impl CheckpointTarget for tokio::io::Sink {}
+
+#[cfg(test)]
+impl CheckpointTarget for Vec<u8> {}
+
 pub(super) struct CheckpointWriter<'a> {
     point: &'a mut ResumePoint,
     rolling: Sha256,
+    checkpoints: Option<&'a mpsc::Sender<SftpResumeState>>,
+    published: Option<(u64, Instant)>,
 }
 
 impl<'a> CheckpointWriter<'a> {
-    pub fn new(point: &'a mut ResumePoint, rolling: Sha256) -> Self {
-        Self { rolling, point }
+    pub fn new(
+        point: &'a mut ResumePoint,
+        rolling: Sha256,
+        checkpoints: Option<&'a mpsc::Sender<SftpResumeState>>,
+    ) -> Self {
+        Self {
+            rolling,
+            point,
+            checkpoints,
+            published: None,
+        }
     }
 
     pub fn offset(&self) -> u64 {
         self.point.offset
     }
 
-    pub async fn written<W: AsyncWrite + Unpin>(
+    pub async fn written<W: CheckpointTarget>(
         &mut self,
         writer: &mut W,
         data: &[u8],
@@ -431,8 +465,28 @@ impl<'a> CheckpointWriter<'a> {
                 .flush()
                 .await
                 .map_err(|error| TransferFailure::Failed(format!("刷新传输数据失败：{error}")))?;
+            // 首个有效断点尽早送出，之后只在检查点按传输量或耗时决定是否同步
+            let publish = self.checkpoints.filter(|_| {
+                self.published.is_none_or(|(offset, time)| {
+                    bytes - offset >= PUBLISH_STEP || time.elapsed() >= PUBLISH_INTERVAL
+                })
+            });
+            if publish.is_some() {
+                writer.sync_checkpoint().await.map_err(|error| {
+                    TransferFailure::Failed(format!("同步断点数据失败：{error}"))
+                })?;
+            }
             self.point.offset = bytes;
             self.point.digest = self.rolling.clone().finalize().into();
+            if let Some(sender) = publish {
+                sender
+                    .send(SftpResumeState {
+                        point: Some(self.point.clone()),
+                    })
+                    .await
+                    .map_err(|_| TransferFailure::Failed("文件断点保存通道已关闭".to_owned()))?;
+                self.published = Some((bytes, Instant::now()));
+            }
         }
         Ok(())
     }
@@ -510,7 +564,7 @@ mod tests {
                 8,
             );
             let mut writer = tokio::io::sink();
-            let mut checkpoint = CheckpointWriter::new(&mut point, Sha256::new());
+            let mut checkpoint = CheckpointWriter::new(&mut point, Sha256::new(), None);
             checkpoint.written(&mut writer, b"abcd", 4).await.unwrap();
             checkpoint.written(&mut writer, b"efgh", 8).await.unwrap();
             let control = SftpTransferControl::new();

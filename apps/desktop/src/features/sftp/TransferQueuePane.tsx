@@ -79,6 +79,7 @@ export function TransferQueuePane({ items, connected, onPause, onCancel, onRetry
           const retryable = canRetryFileTransfer(item.status, item.retryable);
           const paused = item.status === "paused";
           const saveWarning = paused && !isSavedFileResume(item) ? "保存断点失败，当前只能在本次运行中继续传输。" : "";
+          const interrupted = paused && !saveWarning && item.interrupted;
           const localPath = paused && item.request.localPath ? formatLocalPathForDisplay(item.request.localPath) : undefined;
           const paths = localPath
             ? item.direction === "upload" ? `${localPath} → ${item.request.remotePath}` : `${item.request.remotePath} → ${localPath}`
@@ -86,7 +87,7 @@ export function TransferQueuePane({ items, connected, onPause, onCancel, onRetry
           const errorText = transferErrorText(item.error, paused);
           const retryLabel = paused ? t("继续传输") : t("重试");
           const cancelLabel = paused ? t("放弃续传") : t("取消");
-          let statusLabel = transferStatusLabels[item.status];
+          let statusLabel = interrupted ? "待续传" : transferStatusLabels[item.status];
           if (retryable && !connected) statusLabel = paused ? "重连后继续" : "重连后重试";
           if (item.status === "running" && item.waitingForData) statusLabel = "等待响应";
           if (item.status === "running" && item.verifying) statusLabel = "正在校验断点";
@@ -134,9 +135,11 @@ export function TransferQueuePane({ items, connected, onPause, onCancel, onRetry
                 aria-valuenow={hasDeterminateProgress ? progress : undefined}
               ><span style={hasDeterminateProgress ? { width: `${progress}%` } : undefined} /></div>}
               <div className="transfer-queue-meta">
-                <span>{formatSize(displayedTransferredBytes)}{item.totalBytes === null ? "" : ` / ${formatSize(item.totalBytes)}`}</span>
+                <span>{formatTransferSize(displayedTransferredBytes, item.totalBytes, t)}</span>
                 {transferSpeed !== null && <span className="transfer-queue-rate">{t("速度")} {formatSize(transferSpeed)}/s{remainingSeconds === null ? "" : ` · ${t("剩余")} ${formatDuration(remainingSeconds)}`}</span>}
-                {paused && !saveWarning && !item.error && <span className="transfer-queue-hint">{t("进度已保存，重新打开此连接后可继续。")}</span>}
+                {paused && !saveWarning && !item.error && <span className="transfer-queue-hint">{t(interrupted
+                  ? "上次传输中断，已恢复到最近的保存点。请手动继续。"
+                  : "进度已保存，重新打开此连接后可继续。")}</span>}
                 {saveWarning && <span className="transfer-queue-error" role="alert">{t(saveWarning)}</span>}
                 {item.error && item.error !== saveWarning && <span className={paused && errorText !== item.error ? "transfer-queue-hint" : "transfer-queue-error"} role="alert" title={item.error}>{t(errorText)}</span>}
               </div>
@@ -146,6 +149,15 @@ export function TransferQueuePane({ items, connected, onPause, onCancel, onRetry
       </div>
     </div>
   );
+}
+
+function formatTransferSize(transferred: number, total: number | null, t: (text: string) => string): string {
+  const done = formatSize(transferred);
+  if (total === null) return done;
+  const size = formatSize(total);
+  // 接近完成时两边的大小可能舍入成同一数值，此时直接显示剩余量
+  if (transferred < total && done === size) return `${size} · ${t("剩余")} ${formatSize(total - transferred)}`;
+  return `${done} / ${size}`;
 }
 
 function formatSize(size: number): string {
