@@ -40,7 +40,10 @@
   .toolbar-button { width: 29px; padding: 0; justify-content: center; font-size: 0; gap: 0; }
   .app-toolbar-main .toolbar-button { width: 29px; padding: 0; gap: 0; font-size: 0; }
   .monitor { padding-right: 6px; padding-left: 6px; }
-  .session-tab { min-width: 140px; padding-right: 10px; padding-left: 10px; font-size: 14px; }
+  .session-tab { min-width: 120px; }
+  .session-tab-home { min-width: 76px; }
+  .session-tab-home .session-tab-select { padding: 0 8px; }
+  .session-tab-settings { min-width: 102px; }
   .terminal-search-bar { top: 8px; right: 8px; width: calc(100% - 16px); gap: 2px; padding-right: 4px; padding-left: 7px; }
   .terminal-search-count { min-width: 44px; font-size: 12px; }
   .terminal-search-action, .terminal-search-close { width: 27px; height: 27px; flex-basis: 27px; }
@@ -68,11 +71,14 @@
 }
 @media (max-width: 760px) {
   .desktop-layout.without-connection-picker { grid-template-columns: minmax(0, 1fr) !important; }
-  .desktop-layout.without-connection-picker > .workspace-sidebar { position: absolute; z-index: 3; inset: 0 auto 0 0; width: min(var(--workspace-sidebar-width), calc(100vw - 12px)); box-shadow: 7px 0 20px #33465b17; }
+  .desktop-layout.without-connection-picker > .workspace-sidebar { position: absolute; z-index: 3; inset: 0 auto 0 0; box-shadow: 7px 0 20px #33465b17; }
 }
 @media (max-width: 520px) {
-  :root { --workspace-sidebar-width: 58px; }
   .workspace-sidebar-resizer { display: none; }
+  .settings-navigation { padding: 8px 7px; }
+  .settings-navigation h2 { display: none; }
+  .settings-tabs button { justify-content: center; gap: 0; padding: 0; font-size: 0; }
+  .settings-tabs button svg { width: 18px; height: 18px; }
   .desktop-layout.without-connection-picker > .workspace-sidebar { width: min(310px, calc(100vw - 12px)); }
   .connection-picker { padding: 8px 5px; }
   .connection-picker-heading { align-items: center; }
@@ -99,7 +105,6 @@
   .toast-viewport { --toast-top: calc(48px + var(--session-strip-height, 0px)); right: 10px; width: min(380px, calc(100vw - 20px)); max-height: calc(100dvh - var(--toast-top) - 10px); }
 }
 @media (min-width: 521px) and (max-width: 760px) {
-  :root { --workspace-sidebar-width: 222px; }
   .home-dashboard { padding: 22px; }
 }
 @media (prefers-reduced-motion: reduce) {

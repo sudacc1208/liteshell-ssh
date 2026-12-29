@@ -212,11 +212,11 @@
 .primary-button:disabled > svg { color: var(--app-disabled); }
 .danger-button { display: inline-flex; height: var(--control-height); align-items: center; justify-content: center; gap: 6px; padding: 0 12px; border: 1px solid var(--app-danger-border); border-radius: var(--radius-control); background: var(--danger-soft); color: var(--danger); font-size: 14px; }
 .danger-button > svg { color: var(--danger); }
-.danger-button:hover:not(:disabled) { transform: translateY(-1px); border-color: var(--danger); background: var(--app-danger-hover); box-shadow: 0 2px 5px rgb(180 35 24 / 12%); }
+.danger-button:hover:not(:disabled) { border-color: var(--danger); background: var(--app-danger-hover); }
 .primary-button:active:not(:disabled), .secondary-button:active:not(:disabled), .danger-button:active:not(:disabled), .remote-directory-button:active:not(:disabled), .directory-sync-cancel:active:not(:disabled) { transform: translateY(0); box-shadow: none; }
 
-@keyframes popup-enter { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes dialog-enter { from { opacity: 0; transform: translateY(8px) scale(.995); } to { opacity: 1; transform: none; } }
+@keyframes popup-enter { from { opacity: 0; } to { opacity: 1; } }
+@keyframes dialog-enter { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @keyframes modal-backdrop-enter { from { background-color: transparent; } to { background-color: var(--app-backdrop); } }
 @keyframes feedback-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes toast-enter-right { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: translateX(0); } }

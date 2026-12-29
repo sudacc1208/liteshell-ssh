@@ -20,7 +20,7 @@ type Props = {
 };
 
 // 滚动和视口变化只更新表体，不触发目录树、工具栏和搜索框重绘
-export function RemoteDirectoryRows({
+export const RemoteDirectoryRows = memo(function RemoteDirectoryRows({
   ref, scrollRef, entries, selectedPaths, columnCount, disabled, onSelect, onContextMenu, onOpen, onFocusList,
 }: Props) {
   const locale = useContext(LocaleContext);
@@ -95,7 +95,7 @@ export function RemoteDirectoryRows({
     })}
     {end < entries.length && <tr className="remote-directory-virtual-spacer" aria-hidden="true"><td colSpan={columnCount} style={{ height: (entries.length - end) * remoteDirectoryRowHeight }} /></tr>}
   </tbody>;
-}
+});
 
 type CellsProps = {
   entry: RemoteDirectoryEntry;

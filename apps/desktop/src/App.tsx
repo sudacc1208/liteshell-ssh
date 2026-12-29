@@ -1,7 +1,6 @@
-import {
-  lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
-} from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { WorkspaceLayout, Workbench } from "./features/workspace/WorkspaceLayout";
+import { useWorkspaceLayout } from "./features/workspace/useWorkspaceLayout";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useWorkspaceClose } from "./features/terminal/useWorkspaceClose";
 import { resolveTerminalDirectory, type TerminalDirectory } from "./features/terminal/terminalDirectory";
@@ -14,8 +13,8 @@ import { WorkspaceSwitcher, type SwitcherTarget } from "./features/connections/W
 import { HomeDashboard } from "./features/connections/HomeDashboard";
 import { type Connection, type SshAddress, type ConnectionGroup, preferredSessionsByHost } from "./features/connections/connection";
 import { SessionTabs } from "./features/terminal/SessionTabs";
-import { UtilityTabs, type UtilityPane } from "./features/terminal/UtilityTabs";
-import { SessionLog, type SessionOperationLogEntry, type SessionOperationLogInput } from "./features/terminal/SessionLog";
+import type { UtilityPane } from "./features/terminal/UtilityTabs";
+import type { SessionOperationLogEntry, SessionOperationLogInput } from "./features/terminal/SessionLog";
 import type { TerminalSessionEntry } from "./features/terminal/sessionEntry";
 import { ConnectionDialog, type ConnectionDialogInitialValues } from "./features/connections/ConnectionDialog";
 import { ConnectionPicker } from "./features/connections/ConnectionPicker";
@@ -30,12 +29,12 @@ import { McpSettings, type McpView } from "./features/settings/McpSettings";
 import { completeTerminalPreferences, defaultTerminalPreferences, terminalFontFamilies, type TerminalPreferences } from "./features/terminal/terminalPreferences";
 import type { OpenSshConfigHost } from "./features/connections/openSshConfig";
 import type { RemoteFileClipboard, SftpHostKeyEvent } from "./features/sftp/RemoteDirectoryPane";
-import { SessionFiles } from "./features/sftp/SessionFiles";
+import { SessionTools } from "./features/workspace/SessionTools";
 import { sftpSessionKeysForHostKeyConfirmation } from "./features/sftp/sftpHostKeyRefresh";
 import { TransferQueuePane } from "./features/sftp/TransferQueuePane";
 import { dismissTransferFailures, type TransferNotice, type TransferNoticeInput } from "./features/sftp/transferNotices";
 import { useFileTransfers } from "./features/sftp/useFileTransfers";
-import { ForwardPane, type PortForwardInfo } from "./features/forwarding/ForwardPane";
+import type { PortForwardInfo } from "./features/forwarding/ForwardPane";
 import { useSavedForwardRules, type PortForwardDraft } from "./features/forwarding/savedForwardRules";
 import { defaultApplicationPreferences, resolveLoadedApplicationPreferences, type ApplicationPreferences } from "./lib/applicationPreferences";
 import { isCompositionKey, preserveInputFocus } from "./lib/keyboard";
@@ -53,46 +52,9 @@ import {
 } from "lucide-react";
 
 const terminalCopySuffixPattern = /(?:（副本(?:\s+(\d+))?）|\s+\(copy(?:\s+(\d+))?\)|\s*\((\d+)\))$/i;
-const workspaceSidebarWidthStorageKey = "termarc.workspace-sidebar-width.v1";
-const minWorkspaceSidebarWidth = 220;
-const maxWorkspaceSidebarWidth = 420;
-const compactWorkspaceQuery = "(width < 1160px)";
 const emptySelectedRemotePaths: string[] = [];
 const emptyApprovalRequests: McpApprovalRequest[] = [];
 const emptyForwards: PortForwardInfo[] = [];
-
-function defaultWorkspaceSidebarWidth(viewportWidth: number) {
-  if (viewportWidth <= 520) return 58;
-  if (viewportWidth <= 760) return 222;
-  return 300;
-}
-
-function clampWorkspaceSidebarWidth(width: number, viewportWidth: number) {
-  const maxWidth = Math.max(minWorkspaceSidebarWidth, Math.min(maxWorkspaceSidebarWidth, viewportWidth - 300));
-  return Math.round(Math.max(minWorkspaceSidebarWidth, Math.min(maxWidth, width)));
-}
-
-function readWorkspaceSidebarWidth() {
-  try {
-    const stored = window.localStorage.getItem(workspaceSidebarWidthStorageKey);
-    if (stored === null) return null;
-    const width = Number(stored);
-    return Number.isFinite(width)
-      ? Math.round(Math.max(minWorkspaceSidebarWidth, Math.min(maxWorkspaceSidebarWidth, width)))
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-function persistWorkspaceSidebarWidth(width: number | null) {
-  try {
-    if (width === null) window.localStorage.removeItem(workspaceSidebarWidthStorageKey);
-    else window.localStorage.setItem(workspaceSidebarWidthStorageKey, String(width));
-  } catch {
-    // 浏览器存储不可用时保留本次运行的宽度
-  }
-}
 
 type ImportedSshConnection = { alias: string; connection: Connection };
 type PortForwardStartResult =
@@ -110,14 +72,6 @@ type HostKeyPrompt = {
   sessionClientKey?: string;
   transferId?: string;
   forwardRequest?: PortForwardDraft;
-};
-
-type WorkspacePaneKey = "files" | "transfers" | "forwards" | "logs";
-type WorkspaceLayoutPreferences = {
-  filePaneSharePercent: number;
-  terminalExpanded: boolean;
-  monitorOpen: boolean;
-  activePane: WorkspacePaneKey;
 };
 
 type McpApprovalRequest = {
@@ -143,48 +97,23 @@ function removeSessionKey<T>(state: Record<string, T>, clientKey: string) {
 
 type TerminalTextInsertRequest = { requestId: number; clientKey: string; text: string };
 
-const workspacePaneLabels: Record<WorkspacePaneKey, UtilityPane> = {
-  files: "文件",
-  transfers: "传输",
-  forwards: "转发",
-  logs: "日志",
-};
-const defaultWorkspaceLayoutPreferences: WorkspaceLayoutPreferences = {
-  filePaneSharePercent: 38,
-  terminalExpanded: false,
-  monitorOpen: true,
-  activePane: "files",
-};
 const TerminalSession = memo(lazy(() => import("./features/terminal/TerminalSession").then((module) => ({ default: module.TerminalSession }))));
 
 function App() {
   const { confirm } = useMessageDialogs();
   const [hosts, setHosts] = useState<Connection[]>([]);
   const [groups, setGroups] = useState<ConnectionGroup[]>([]);
-  const [storedWorkspaceLayout, setStoredWorkspaceLayout] = useState<WorkspaceLayoutPreferences | null>(null);
-  const [workspaceLayoutEdits, setWorkspaceLayoutEdits] = useState<Partial<WorkspaceLayoutPreferences>>({});
-  const workspaceLayout = useMemo(() => ({
-    ...defaultWorkspaceLayoutPreferences,
-    ...storedWorkspaceLayout,
-    ...workspaceLayoutEdits,
-  }), [storedWorkspaceLayout, workspaceLayoutEdits]);
-  const { filePaneSharePercent: fileShare, terminalExpanded, monitorOpen } = workspaceLayout;
-  const defaultActivePane = workspacePaneLabels[workspaceLayout.activePane];
-  const setMonitorOpen = useCallback((open: boolean) => {
-    setWorkspaceLayoutEdits((current) => current.monitorOpen === open ? current : { ...current, monitorOpen: open });
-  }, []);
+  const {
+    fileShare, terminalExpanded, defaultActivePane, workspaceLayoutError, restoreLayout, workspaceSidebarWidth,
+    saveSidebarWidth, monitorVisible, setMonitorDetailsOpen, setTerminalExpanded, setFileShare,
+  } = useWorkspaceLayout();
   const [activePaneBySession, setActivePaneBySession] = useState<Record<string, UtilityPane>>({});
   const [visitedFilePaneBySession, setVisitedFilePaneBySession] = useState<Record<string, boolean>>({});
   const [monitorReloadCount, setMonitorReloadCount] = useState(0);
   const [monitorSamples, setMonitorSamples] = useState<Record<string, MonitorSample>>({});
   const [settingsSidebar, setSettingsSidebar] = useState<HTMLElement | null>(null);
   const settingsOpen = settingsSidebar !== null;
-  const [workspaceSidebarWidth, setWorkspaceSidebarWidth] = useState<number | null>(readWorkspaceSidebarWidth);
-  const [compactSidebarViewport, setCompactSidebarViewport] = useState(() => window.matchMedia("(max-width: 520px)").matches);
-  const [compactWorkspace, setCompactWorkspace] = useState(() => window.matchMedia(compactWorkspaceQuery).matches);
-  const [compactMonitorOpen, setCompactMonitorOpen] = useState(false);
   const monitorToggleRef = useRef<HTMLButtonElement>(null);
-  const [resizingWorkspaceSidebar, setResizingWorkspaceSidebar] = useState(false);
   const [applicationInfo, setApplicationInfo] = useState<ApplicationInfo | null>(null);
   const [applicationInfoError, setApplicationInfoError] = useState("");
   const [applicationPreferences, setApplicationPreferences] = useState(defaultApplicationPreferences);
@@ -209,7 +138,6 @@ function App() {
   const serverPreferences = useServerPreferences();
   const connectionPreferences = serverPreferences.connectionForm.value;
   const [mcpView, setMcpView] = useState<McpView>({ section: "connection", client: "codex" });
-  const [workspaceLayoutError, setWorkspaceLayoutError] = useState("");
   const [hostOperationLogs, setHostOperationLogs] = useState<Record<string, SessionOperationLogEntry[]>>({});
   const [mcpApprovalRequests, setMcpApprovalRequests] = useState<McpApprovalRequest[]>(emptyApprovalRequests);
   const [mcpApprovalClock, setMcpApprovalClock] = useState<{ requestId: string; now: number } | null>(null);
@@ -303,7 +231,6 @@ function App() {
   const workspaceSwitcherButtonRef = useRef<HTMLButtonElement>(null);
   const restoreConnectionFocusAfterCloseRef = useRef(false);
   const workspaceSidebarRef = useRef<HTMLElement>(null);
-  const workspaceSidebarResizeStartRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const hostKeyDialogRef = useRef<HTMLDialogElement>(null);
   const mcpApprovalDialogRef = useRef<HTMLDialogElement>(null);
   const mcpApprovalRefreshVersionRef = useRef(0);
@@ -311,10 +238,8 @@ function App() {
   const resolvingMcpApprovalRef = useRef(false);
   const hostKeyPromptRef = useRef<HostKeyPrompt | null>(null);
   const hostKeyPromptQueueRef = useRef<HostKeyPrompt[]>([]);
-  const workbenchRef = useRef<HTMLElement>(null);
   const applicationPreferencesDirtyRef = useRef(false);
   const applicationPreferencesSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const workspaceLayoutSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingApplicationThemeRef = useRef<ApplicationPreferences["theme"] | null>(null);
   const terminalPreferencesDirtyRef = useRef(false);
   const applicationThemeTransitionTimerRef = useRef<number | null>(null);
@@ -377,7 +302,8 @@ function App() {
       [sessionKey]: { error: current[sessionKey]?.error ?? "", message: current[sessionKey]?.message ?? "", ...changes },
     }));
   }, []);
-  const selectedHost = hosts.find((host) => host.id === activeTerminal?.host.id) ?? activeTerminal?.host;
+  const hostsById = useMemo(() => new Map(hosts.map(host => [host.id, host])), [hosts]);
+  const selectedHost = activeTerminal ? hostsById.get(activeTerminal.host.id) ?? activeTerminal.host : undefined;
   const selectedHostMonitorCacheKey = selectedHost ? getMonitorCacheKey(selectedHost) : "";
   const selectedHostMonitorSample = selectedHostMonitorCacheKey ? monitorSamples[selectedHostMonitorCacheKey] ?? null : null;
   const showSessionTabs = settingsOpen || terminalSessions.length > 0;
@@ -386,31 +312,16 @@ function App() {
   const selectedHostConnected = Boolean(selectedHostConnectionKey);
   const hasActiveServer = !showSessionPicker && Boolean(activeTerminal && selectedHost);
   const workspaceToolsVisible = hasActiveServer && !terminalExpanded && !settingsOpen;
-  const workbenchRows = workspaceToolsVisible
-    ? `minmax(140px, 1fr) 5px minmax(180px, ${fileShare}%)`
-    : "minmax(0, 1fr)";
   const commandSnippetsVisible = hasActiveServer && selectedHostConnected && !settingsOpen;
   const commandHistory = useMemo(() => commandSnippetsVisible ? {
     commands: terminalCommandHistory[activeTerminalKey] ?? [],
     open: commandHistoryDialogOpen,
     onOpenChange: setCommandHistoryDialogOpen,
   } : null, [activeTerminalKey, commandSnippetsVisible, commandHistoryDialogOpen, terminalCommandHistory]);
-  const showMonitor = hasActiveServer && !settingsOpen && (compactWorkspace ? compactMonitorOpen : monitorOpen);
+  const showMonitor = hasActiveServer && !settingsOpen && monitorVisible;
   const monitorToggleLabel = t(showMonitor ? "隐藏服务器状态" : "显示服务器状态");
-  const setMonitorDetailsOpen = (open: boolean) => {
-    if (compactWorkspace) setCompactMonitorOpen(open);
-    else setMonitorOpen(open);
-  };
   const firstConnection = !loadingConnections && !connectionError && hosts.length === 0 && terminalSessions.length === 0;
   const showConnectionPicker = firstConnection ? groups.length > 0 : showSessionPicker || !selectedHost || !activeTerminal;
-  const showWorkspaceSidebar = settingsOpen || showConnectionPicker || showMonitor;
-  const maxResizableSidebarWidth = Math.max(minWorkspaceSidebarWidth, Math.min(maxWorkspaceSidebarWidth, window.innerWidth - 300));
-  const effectiveWorkspaceSidebarWidth = workspaceSidebarWidth === null
-    ? defaultWorkspaceSidebarWidth(window.innerWidth)
-    : clampWorkspaceSidebarWidth(workspaceSidebarWidth, window.innerWidth);
-  const appShellStyle = workspaceSidebarWidth !== null && !compactSidebarViewport
-    ? { "--workspace-sidebar-width": `${effectiveWorkspaceSidebarWidth}px` } as CSSProperties
-    : undefined;
   const sampleSelectedHostMetrics = shouldSampleSelectedHostMetrics({
     hostId: selectedHost?.id ?? null,
     sessionStatus: activeTerminal?.status ?? null,
@@ -585,21 +496,14 @@ function App() {
     },
   });
 
-  useEffect(() => {
-    const compactSidebar = window.matchMedia("(max-width: 520px)");
-    const compactWorkbench = window.matchMedia(compactWorkspaceQuery);
-    const syncCompactSidebar = () => setCompactSidebarViewport(compactSidebar.matches);
-    const syncCompactWorkspace = () => {
-      setCompactWorkspace(compactWorkbench.matches);
-      if (!compactWorkbench.matches) setCompactMonitorOpen(false);
-    };
-    compactSidebar.addEventListener("change", syncCompactSidebar);
-    compactWorkbench.addEventListener("change", syncCompactWorkspace);
-    return () => {
-      compactSidebar.removeEventListener("change", syncCompactSidebar);
-      compactWorkbench.removeEventListener("change", syncCompactWorkspace);
-    };
-  }, []);
+  const pausedTransfers = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of fileTransfers) {
+      if (item.status === "paused" && item.sessionKey) counts.set(item.sessionKey, (counts.get(item.sessionKey) ?? 0) + 1);
+    }
+    return counts;
+  }, [fileTransfers]);
+
   const focusConnectionSearchOrSwitcher = useCallback((searchAvailable: boolean) => {
     const input = searchInputRef.current;
     if (searchAvailable && input?.getClientRects().length) input.focus();
@@ -739,46 +643,8 @@ function App() {
     };
   }, [applicationPreferences, applicationPreferencesLoaded]);
 
-  useEffect(() => {
-    if (!isTauri()) return;
-    let cancelled = false;
-    void invoke<WorkspaceLayoutPreferences>("get_workspace_layout_preferences")
-      .then((preferences) => {
-        if (cancelled) return;
-        setStoredWorkspaceLayout((current) => current ?? preferences);
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) setWorkspaceLayoutError(`读取工作区布局失败：${String(error)}`);
-      });
-    return () => { cancelled = true; };
-  }, []);
-
-  useEffect(() => {
-    if (!isTauri() || storedWorkspaceLayout === null || Object.keys(workspaceLayoutEdits).length === 0) return;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      workspaceLayoutSaveQueueRef.current = workspaceLayoutSaveQueueRef.current
-        .then(async () => {
-          if (cancelled) return;
-          await invoke<WorkspaceLayoutPreferences>("save_workspace_layout_preferences", { preferences: workspaceLayout });
-          if (!cancelled) setWorkspaceLayoutError("");
-        })
-        .catch((error: unknown) => {
-          if (!cancelled) setWorkspaceLayoutError(`保存工作区布局失败：${String(error)}`);
-        });
-    }, 300);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [storedWorkspaceLayout, workspaceLayout, workspaceLayoutEdits]);
-
   const restoreDefaultWorkspaceLayout = () => {
-    setWorkspaceSidebarWidth(null);
-    persistWorkspaceSidebarWidth(null);
-    setWorkspaceLayoutEdits({ ...defaultWorkspaceLayoutPreferences });
-    setStoredWorkspaceLayout((current) => current ?? defaultWorkspaceLayoutPreferences);
-    setCompactMonitorOpen(false);
+    restoreLayout();
     setActivePaneBySession({});
     setVisitedFilePaneBySession({});
   };
@@ -929,48 +795,6 @@ function App() {
     else workspaceSwitcherButtonRef.current?.focus();
   }, [settingsOpen, terminalSessions.length]);
 
-  const beginWorkspaceSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || compactSidebarViewport) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    workspaceSidebarResizeStartRef.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startWidth: workspaceSidebarRef.current?.getBoundingClientRect().width ?? effectiveWorkspaceSidebarWidth,
-    };
-    setResizingWorkspaceSidebar(true);
-  };
-
-  const moveWorkspaceSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const start = workspaceSidebarResizeStartRef.current;
-    if (!start || start.pointerId !== event.pointerId) return;
-    setWorkspaceSidebarWidth(clampWorkspaceSidebarWidth(start.startWidth + event.clientX - start.startX, window.innerWidth));
-  };
-
-  const endWorkspaceSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const start = workspaceSidebarResizeStartRef.current;
-    if (!start || start.pointerId !== event.pointerId) return;
-    const width = clampWorkspaceSidebarWidth(start.startWidth + event.clientX - start.startX, window.innerWidth);
-    setWorkspaceSidebarWidth(width);
-    persistWorkspaceSidebarWidth(width);
-    workspaceSidebarResizeStartRef.current = null;
-    setResizingWorkspaceSidebar(false);
-  };
-
-  const handleWorkspaceSidebarResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const currentWidth = workspaceSidebarWidth ?? effectiveWorkspaceSidebarWidth;
-    let nextWidth: number;
-    if (event.key === "ArrowLeft") nextWidth = currentWidth - 16;
-    else if (event.key === "ArrowRight") nextWidth = currentWidth + 16;
-    else if (event.key === "Home") nextWidth = minWorkspaceSidebarWidth;
-    else if (event.key === "End") nextWidth = maxResizableSidebarWidth;
-    else return;
-    event.preventDefault();
-    const width = clampWorkspaceSidebarWidth(nextWidth, window.innerWidth);
-    setWorkspaceSidebarWidth(width);
-    persistWorkspaceSidebarWidth(width);
-  };
-
   useEffect(() => {
     const dialog = hostKeyDialogRef.current;
     if (hostKeyPrompt && !dialog?.open) dialog?.showModal();
@@ -1099,7 +923,7 @@ function App() {
     setSettingsSidebar(workspaceSidebarRef.current);
   };
 
-  const startPortForward = async (request: PortForwardDraft, sessionClientKey: string = activeTerminalKey) => {
+  const startPortForward = useCallback(async (request: PortForwardDraft, sessionClientKey: string) => {
     if (!isTauri()) {
       updateForwardFeedback(sessionClientKey, { error: "请在 LiteShell 桌面应用中启动 SSH 端口转发" });
       return;
@@ -1144,7 +968,7 @@ function App() {
           break;
         case "host_key_confirmation_required":
         case "host_key_changed": {
-          const host = hosts.find((item) => item.id === request.connectionId);
+          const host = hostsById.get(request.connectionId);
           if (!host) {
             updateForwardFeedback(sessionClientKey, { error: "连接配置已不存在，无法确认主机密钥" });
             break;
@@ -1169,9 +993,9 @@ function App() {
     } finally {
       setStartingLocalForwardBySession((current) => ({ ...current, [sessionClientKey]: false }));
     }
-  };
+  }, [appendHostOperationLog, hostsById, queueHostKeyPrompt, updateForwardFeedback]);
 
-  const stopPortForward = async (forwardId: string, sessionClientKey: string = activeTerminalKey) => {
+  const stopPortForward = useCallback(async (forwardId: string, sessionClientKey: string) => {
     const forward = portForwards.find((item) => item.id === forwardId);
     updateForwardFeedback(sessionClientKey, { error: "", message: "" });
     try {
@@ -1184,7 +1008,12 @@ function App() {
       updateForwardFeedback(sessionClientKey, { error: `停止转发失败：${String(error)}` });
       if (forward) appendHostOperationLog(forward.connectionId, { operation: "停止端口转发", detail: forward.listenAddress, status: "failure" });
     }
-  };
+  }, [appendHostOperationLog, portForwards, updateForwardFeedback]);
+
+  const forwarding = useMemo(() => ({
+    forwards: portForwards, savedRules: savedForwardRules, onSaveRule: saveForwardRule, onRemoveRule: removeForwardRule,
+    start: startPortForward, stop: stopPortForward,
+  }), [portForwards, savedForwardRules, saveForwardRule, removeForwardRule, startPortForward, stopPortForward]);
 
   const confirmHostKey = async () => {
     const prompt = hostKeyPromptRef.current;
@@ -1215,7 +1044,7 @@ function App() {
         if (prompt.transferId) resumeAfterHostKey(prompt.transferId);
       }
       if (prompt.origin === "monitor") setMonitorReloadCount((value) => value + 1);
-      if (prompt.origin === "forward" && prompt.forwardRequest) await startPortForward(prompt.forwardRequest, prompt.sessionClientKey);
+      if (prompt.origin === "forward" && prompt.forwardRequest) await startPortForward(prompt.forwardRequest, prompt.sessionClientKey ?? activeTerminalKey);
       if (prompt.origin === "terminal" && prompt.sessionClientKey) {
         updateTerminalSessions((sessions) => sessions.map((session) => session.clientKey === prompt.sessionClientKey
           ? { ...session, attempt: session.attempt + 1, status: "connecting", message: "正在建立 SSH 终端…" }
@@ -1470,7 +1299,7 @@ function App() {
       if (!terminalSessionsRef.current.some((session) => session.clientKey === clientKey)) return;
       selectTerminalSession(clientKey, false);
       if (showTransfers) {
-        setWorkspaceLayoutEdits((current) => ({ ...current, terminalExpanded: false }));
+        setTerminalExpanded(false);
         setActivePaneBySession((current) => ({ ...current, [clientKey]: "传输" }));
       }
     },
@@ -1509,7 +1338,7 @@ function App() {
 
   return (
     <LocaleContext.Provider value={applicationPreferences.locale}>
-    <main className={`app-shell theme-${terminalPreferences.theme}${applicationPreferences.theme === "dark" ? " app-theme-dark" : ""}${appThemeTransitioning ? " app-theme-transitioning" : ""}`} style={appShellStyle}>
+    <main className={`app-shell theme-${terminalPreferences.theme}${applicationPreferences.theme === "dark" ? " app-theme-dark" : ""}${appThemeTransitioning ? " app-theme-transitioning" : ""}`}>
       <AppToolbar
         switcherRef={workspaceSwitcherButtonRef}
         settingsRef={settingsButtonRef}
@@ -1523,8 +1352,8 @@ function App() {
         onToggleTheme={() => transitionApplicationTheme(applicationPreferences.theme === "dark" ? "light" : "dark")}
       />
 
-      <div id="workspace-panel" role="region" aria-label={t("工作区")} className={`desktop-layout${settingsOpen ? " settings-open" : ""}${showMonitor ? " has-monitor" : ""}${showConnectionPicker || settingsOpen ? "" : " without-connection-picker"}${resizingWorkspaceSidebar ? " is-resizing-sidebar" : ""}`} style={{gridTemplateColumns:`${showWorkspaceSidebar ? "var(--workspace-sidebar-width) " : ""}minmax(0, 1fr)`}}>
-        <aside ref={workspaceSidebarRef} className="workspace-sidebar" style={{ display: showWorkspaceSidebar ? undefined : "none" }}>
+      <WorkspaceLayout sidebarRef={workspaceSidebarRef} width={workspaceSidebarWidth} onWidth={saveSidebarWidth}
+        picker={showConnectionPicker} monitor={showMonitor} settings={settingsOpen} sidebar={<>
         <div className="connection-picker-slot" hidden={!showConnectionPicker || settingsOpen}>
           <ConnectionPicker
             hosts={hosts}
@@ -1574,23 +1403,7 @@ function App() {
             onHostKeyRequired={onMonitorHostKeyRequired}
           />
         </section>}
-        </aside>
-        {showWorkspaceSidebar && !compactSidebarViewport && <div
-          className="workspace-sidebar-resizer"
-          role="separator"
-          aria-label={t("调整侧边栏宽度")}
-          aria-orientation="vertical"
-          aria-valuemin={minWorkspaceSidebarWidth}
-          aria-valuemax={maxResizableSidebarWidth}
-          aria-valuenow={effectiveWorkspaceSidebarWidth}
-          tabIndex={0}
-          onPointerDown={beginWorkspaceSidebarResize}
-          onPointerMove={moveWorkspaceSidebarResize}
-          onPointerUp={endWorkspaceSidebarResize}
-          onPointerCancel={endWorkspaceSidebarResize}
-          onKeyDown={handleWorkspaceSidebarResizeKeyDown}
-        />}
-      <div className="workspace-main">
+      </>}>
       {showSessionTabs && <div className="session-strip">
         <SessionTabs
           sessions={terminalSessions}
@@ -1652,11 +1465,12 @@ function App() {
               if (!terminalExpanded && activeTerminal && document.activeElement?.matches(".terminal-command-bar > input")) {
                 requestTerminalFocus(activeTerminal.clientKey);
               }
-              setWorkspaceLayoutEdits((current) => ({ ...current, terminalExpanded: !(current.terminalExpanded ?? terminalExpanded) }));
+              setTerminalExpanded(!terminalExpanded);
             }}>{terminalExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>}
         </div>}
       </div>}
-      <section ref={workbenchRef} className={`workbench${terminalExpanded ? " terminal-expanded" : ""}`} aria-label={t("服务器工作区")} style={{ gridTemplateRows: workbenchRows }}>
+      <Workbench expanded={terminalExpanded} toolsVisible={workspaceToolsVisible}
+        fileShare={fileShare} onShare={setFileShare} terminal={
           <section id="session-panel" className={`terminal-panel${!activeTerminal && showSessionPicker ? " terminal-panel--dashboard" : ""}`} role={showSessionTabs ? "tabpanel" : "region"} aria-labelledby={showSessionTabs ? showSessionPicker ? "session-picker-tab" : `session-${activeTerminalKey}` : undefined} aria-label={activeTerminal ? undefined : showSessionPicker ? t("选择服务器") : t("终端会话")}>
             {terminalSessions.map((session) => {
               const isVisible = !settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey;
@@ -1713,90 +1527,35 @@ function App() {
             </div>
             {!activeTerminal && terminalSessions.length > 0 && !sessionPickerOpen && <div className="terminal-offline"><SquareTerminal size={29} /><strong>{t("没有可显示的终端")}</strong><p>{t("请从上方标签中选择会话，或关闭断开的标签后重新连接。")}</p></div>}
           </section>
-
-          <div className="pane-splitter" style={{ display: workspaceToolsVisible ? undefined : "none" }} role="separator" aria-label={t("调整文件区高度")} aria-orientation="horizontal" aria-valuemin={24} aria-valuemax={55} aria-valuenow={fileShare} tabIndex={0}
-              onPointerDown={(event) => {
-                if (event.button !== 0) return;
-                // 拖动时保留当前焦点，键盘仍可通过 Tab 聚焦分隔条
-                event.preventDefault();
-                event.currentTarget.setPointerCapture(event.pointerId);
-              }}
-              onPointerMove={(event) => {
-                if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-                const rect = workbenchRef.current?.getBoundingClientRect();
-                if (!rect) return;
-                const share = Math.round(Math.max(24, Math.min(55, (rect.bottom - event.clientY) / rect.height * 100)));
-                setWorkspaceLayoutEdits((current) => current.filePaneSharePercent === share ? current : { ...current, filePaneSharePercent: share });
-              }}
-              onPointerUp={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }}
-              onKeyDown={(event) => {
-                if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-                event.preventDefault();
-                const step = event.key === "ArrowUp" ? 2 : -2;
-                setWorkspaceLayoutEdits((current) => {
-                  const share = Math.max(24, Math.min(55, (current.filePaneSharePercent ?? fileShare) + step));
-                  return current.filePaneSharePercent === share ? current : { ...current, filePaneSharePercent: share };
-                });
-              }}><span /></div>
-          {terminalSessions.map((session) => {
-            const sessionHost = hosts.find((host) => host.id === session.host.id) ?? session.host;
-            const sessionPane = activePaneBySession[session.clientKey] ?? defaultActivePane;
-            const sessionIsActive = workspaceToolsVisible && activeTerminalKey === session.clientKey;
-            const sessionSshSessionId = session.status === "connected" ? session.sessionId : null;
-            const sessionSelectedPaths = selectedRemotePathsBySession[session.clientKey] ?? emptySelectedRemotePaths;
-            const sessionClipboard = remoteFileClipboardsBySession[session.clientKey] ?? null;
-            const sessionTransfers = fileTransfers.filter((item) => item.sessionKey === session.clientKey);
-            const pausedCount = sessionTransfers.filter((item) => item.status === "paused").length;
-            const sessionForwardFeedback = localForwardFeedbackBySession[session.clientKey] ?? { error: "", message: "" };
-            const sessionForwardListError = forwardListFailure?.sessionKey === session.clientKey ? forwardListFailure.message : "";
-            const operationLogEntries = hostOperationLogs[sessionHost.id] ?? [];
-            const monitorKey = getMonitorCacheKey(session.host);
-            const terminalDirectory = sessionIsActive && sessionPane === "文件" && sessionSshSessionId && monitorKey === getMonitorCacheKey(sessionHost)
-              ? resolveTerminalDirectory(session.directory, session.host, monitorSamples[monitorKey]?.metrics.hostname)
-              : null;
-            const shouldMountFilePane = sessionIsActive && sessionPane === "文件" || Boolean(visitedFilePaneBySession[session.clientKey]);
-            return <section key={session.clientKey} className="utility-panel" style={{ display: sessionIsActive ? undefined : "none" }} aria-label={`${getTerminalLabel(session)} ${t("会话工具")}`}>
-              <UtilityTabs clientKey={session.clientKey} label={getTerminalLabel(session)} active={sessionPane}
-                pausedCount={pausedCount} onSelect={selectUtilityPane}>
-                <div className="file-manager-split" hidden={sessionPane !== "文件"}>
-                  {shouldMountFilePane && <SessionFiles key={sessionHost.id} session={session} host={sessionHost}
-                    terminalDirectory={terminalDirectory} appTheme={applicationPreferences.theme}
-                    connectionContextVersion={sftpConnectionContextVersionsByHost[sessionHost.id] ?? 0}
-                    reloadKey={sftpReloadCountsBySession[session.clientKey] ?? 0}
-                    selectedPaths={sessionSelectedPaths} clipboard={sessionClipboard}
-                    onSelectPaths={selectRemotePaths} onClipboardChange={changeRemoteClipboard}
-                    onTransfer={enqueueFileTransfer} onOperation={appendHostOperationLog}
-                    onHostKeyRequired={onSftpHostKeyRequired} />}
-                </div>
-                <div className="transfer-panel-wrapper" hidden={sessionPane !== "传输"}>
-                  {sessionPane === "传输" && <TransferQueuePane
-                    items={sessionTransfers}
-                    connected={Boolean(sessionSshSessionId)}
-                    onPause={pauseFileTransfer}
-                    onCancel={cancelFileTransfer}
-                    onRetry={retryFileTransfer}
-                    onClearFinished={() => clearFinishedFileTransfers(session.clientKey)}
-                  />}
-                </div>
-                <div hidden={sessionPane !== "转发"}>
-                  <ForwardPane visible={sessionPane === "转发"}
-                    host={sessionHost}
-                    forwards={portForwards.filter((forward) => forward.connectionId === sessionHost.id)}
-                    savedRules={savedForwardRules}
-                    onSaveRule={saveForwardRule}
-                    onRemoveRule={removeForwardRule}
-                    isTauri={isTauri()}
-                    starting={Boolean(startingLocalForwardBySession[session.clientKey])}
-                    error={sessionForwardFeedback.error || sessionForwardListError}
-                    message={sessionForwardFeedback.message}
-                    onStart={(request) => void startPortForward(request, session.clientKey)}
-                    onStop={(forwardId) => void stopPortForward(forwardId, session.clientKey)}
-                  />
-                </div>
-                <SessionLog hostName={sessionHost.name} entries={operationLogEntries} visible={sessionPane === "日志"} />
-              </UtilityTabs>
-            </section>;
-          })}
+      }>
+        {terminalSessions.map(session => {
+          const { clientKey } = session;
+          const host = hostsById.get(session.host.id) ?? session.host;
+          const pane = activePaneBySession[clientKey] ?? defaultActivePane;
+          const visible = workspaceToolsVisible && activeTerminalKey === clientKey;
+          const connected = session.status === "connected" && Boolean(session.sessionId);
+          const feedback = localForwardFeedbackBySession[clientKey];
+          const listError = forwardListFailure?.sessionKey === clientKey ? forwardListFailure.message : "";
+          const follow = visible && pane === "文件" && connected && getMonitorCacheKey(session.host) === selectedHostMonitorCacheKey;
+          return <SessionTools key={clientKey} label={getTerminalLabel(session)} visible={visible}
+            session={session} host={host} pane={pane} onSelect={selectUtilityPane}
+            filesVisited={Boolean(visitedFilePaneBySession[clientKey])} appTheme={applicationPreferences.theme}
+            terminalDirectory={follow ? resolveTerminalDirectory(session.directory, session.host, selectedHostMonitorSample?.metrics.hostname) : null}
+            connectionContextVersion={sftpConnectionContextVersionsByHost[host.id] ?? 0}
+            reloadKey={sftpReloadCountsBySession[clientKey] ?? 0}
+            selectedPaths={selectedRemotePathsBySession[clientKey] ?? emptySelectedRemotePaths}
+            clipboard={remoteFileClipboardsBySession[clientKey] ?? null}
+            onSelectPaths={selectRemotePaths} onClipboardChange={changeRemoteClipboard}
+            onTransfer={enqueueFileTransfer} onOperation={appendHostOperationLog} onHostKeyRequired={onSftpHostKeyRequired}
+            pausedCount={pausedTransfers.get(clientKey) ?? 0}
+            transferQueue={pane === "传输" && <TransferQueuePane
+              items={fileTransfers.filter(item => item.sessionKey === clientKey)} connected={connected}
+              onPause={pauseFileTransfer} onCancel={cancelFileTransfer} onRetry={retryFileTransfer}
+              onClearFinished={() => clearFinishedFileTransfers(clientKey)} />}
+            forwarding={forwarding} starting={Boolean(startingLocalForwardBySession[clientKey])}
+            forwardError={feedback?.error || listError} forwardMessage={feedback?.message ?? ""}
+            logs={hostOperationLogs[host.id]} />;
+        })}
       {settingsSidebar && <SettingsPanel
         sidebar={settingsSidebar}
         preferences={<WorkspacePreferences
@@ -1838,9 +1597,8 @@ function App() {
         info={<ApplicationInfoCard info={applicationInfo} error={applicationInfoError} />}
         mcp={<McpSettings key={reloadCount} view={mcpView} onView={setMcpView} />}
       />}
-      </section>
-      </div>
-      </div>
+      </Workbench>
+      </WorkspaceLayout>
 
       {mcpApprovalError && mcpApprovalRequests.length === 0 && <div className="mcp-approval-error-banner" role="alert">{t(mcpApprovalError)}</div>}
 

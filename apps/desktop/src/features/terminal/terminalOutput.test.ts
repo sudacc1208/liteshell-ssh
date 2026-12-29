@@ -79,6 +79,25 @@ test("多行一次写入，远端跨行样式保留，重置后恢复日志高�
   }
 });
 
+test("批量日志保留混合换行和分包的中文字符，控制符只影响所在行", (context) => {
+  const terminal = new Terminal({ cols: 40, rows: 8 });
+  const writes: string[] = [];
+  context.mock.method(terminal, "write", (data: Uint8Array) => writes.push(new TextDecoder().decode(data)));
+  const output = new TerminalOutput(terminal, () => "light", () => {});
+  try {
+    const first = encoder.encode("INFO 请求\r\n\t完成\r\n普通行\nWARN 继续");
+    output.push(first.subarray(0, first.length - 1));
+    assert.deepEqual(writes, ["\x1b[36;1mINFO\x1b[0m 请求\r\n\t完成\r\n普通行\n"]);
+    output.push(first.subarray(first.length - 1));
+    output.push(encoder.encode("\r进度\bERROR\nDEBUG 好\n"));
+    assert.equal(writes[1], "\x1b[33;1mWARN\x1b[0m 继续\r进度\bERROR\n\x1b[90mDEBUG\x1b[0m 好\n");
+    assert.equal(writes.length, 2);
+  } finally {
+    output.dispose();
+    terminal.dispose();
+  }
+});
+
 test("正常屏幕识别提示符后恢复隐藏的光标", async () => {
   const terminal = new Terminal({ cols: 40, rows: 8 });
   let prompts = 0;

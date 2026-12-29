@@ -1,7 +1,7 @@
 import { Activity, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Info, Server, Settings2, ShieldCheck } from "lucide-react";
-import { tabActivation } from "../../lib/keyboard";
+import { navigateSettingsList, tabActivation } from "../../lib/keyboard";
 import { useLocaleText } from "../../lib/localization";
 
 const settingsPages = {
@@ -29,11 +29,11 @@ export function SettingsPanel({ sidebar, preferences, servers, info, mcp }: Prop
   return <>
     {createPortal(<nav className="settings-navigation" aria-label={t("设置")}>
       <h2>{t("设置")}</h2>
-      <div className="settings-tabs">
+      <div className="settings-tabs" onKeyDown={navigateSettingsList}>
         {settingsTabs.map(key => {
           const { label, icon: Icon } = settingsPages[key];
           return <button key={key} type="button" data-section={key} aria-pressed={tab === key}
-            aria-controls="settings-panel" {...tabActivation(() => setTab(key))}>
+            aria-controls="settings-panel" aria-label={t(label)} data-tooltip={t(label)} {...tabActivation(() => setTab(key))}>
             <Icon aria-hidden="true" />{t(label)}
           </button>;
         })}

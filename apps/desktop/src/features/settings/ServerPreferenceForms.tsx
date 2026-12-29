@@ -16,17 +16,19 @@ function PreferenceActions({ form, labels }: {
   const t = useLocaleText();
   const retrying = form.status === "retrying";
   return <>
-    {(form.status === "loading" || retrying) && <p className="dialog-note" role="status">{t(labels.loading)}</p>}
     {form.error && <p className="settings-error" role="alert">{t(form.error)}</p>}
-    {form.saved && <p className="settings-saved" role="status">{t(labels.saved)}</p>}
-    {/* 重新读取与提交分开渲染，避免读取完成后同一次点击触发提交 */}
-    {form.status === "failed" || retrying
-      ? <button key="retry" type="button" className="secondary-button" disabled={retrying} onClick={form.retry}>
-          {t(labels.retry)}
-        </button>
-      : <button key="save" type="submit" className="primary-button" disabled={!form.canSave}>
-          {t(form.saving ? "正在保存…" : labels.save)}
-        </button>}
+    <div className="preference-actions">
+      {(form.status === "loading" || retrying) && <p className="dialog-note" role="status">{t(labels.loading)}</p>}
+      {form.saved && <p className="settings-saved" role="status">{t(labels.saved)}</p>}
+      {/* 重新读取与提交分开渲染，避免读取完成后同一次点击触发提交 */}
+      {form.status === "failed" || retrying
+        ? <button key="retry" type="button" className="secondary-button" disabled={retrying} onClick={form.retry}>
+            {t(labels.retry)}
+          </button>
+        : <button key="save" type="submit" className="primary-button" disabled={!form.canSave}>
+            {t(form.saving ? "正在保存…" : labels.save)}
+          </button>}
+    </div>
   </>;
 }
 

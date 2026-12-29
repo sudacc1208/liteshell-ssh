@@ -94,20 +94,33 @@ export class TerminalOutput {
   }
 
   private writeCompleteLines() {
+    const end = Math.max(this.pending.lastIndexOf("\r"), this.pending.lastIndexOf("\n")) + 1;
+    if (!end) return;
+
+    // 无跨包前缀和控制序列时，整批普通日志只做一次高亮替换，半行留给下一包
+    if (!this.linePrefix && !this.ansiStyleMayBeActive) {
+      const lines = this.pending.slice(0, end);
+      if (!hasUnsupportedTerminalControl(lines)) {
+        this.write(colorizeTerminalSeverityKeywords(lines));
+        this.pending = this.pending.slice(end);
+        return;
+      }
+    }
+
     const lineBreak = /\r\n|\r|\n/g;
     let consumed = 0;
     let batch = "";
     let match: RegExpExecArray | null;
     while ((match = lineBreak.exec(this.pending))) {
-      const end = match.index + match[0].length;
-      const text = this.pending.slice(consumed, end);
+      const lineEnd = match.index + match[0].length;
+      const text = this.pending.slice(consumed, lineEnd);
       const canHighlight = !this.linePrefix && !this.ansiStyleMayBeActive
         && !text.includes(terminalEscapeCharacter) && !hasUnsupportedTerminalControl(text);
       // 逐行判断远端样式，整批只编码和提交一次
       batch += canHighlight ? colorizeTerminalSeverityKeywords(text) : text;
       if (!canHighlight) this.trackAnsiStyles(text);
       this.linePrefix = "";
-      consumed = end;
+      consumed = lineEnd;
     }
     if (consumed > 0) {
       this.write(batch);

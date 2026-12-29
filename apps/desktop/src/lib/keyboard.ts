@@ -27,16 +27,35 @@ export function preserveInputFocus(event: Pick<PointerEvent, "isPrimary" | "butt
   }
 }
 
-/** 普通水平页签使用相同的方向键和首尾键，激活操作仍由各自按钮负责 */
-export function navigateTabList(event: ReactKeyboardEvent<HTMLElement>) {
+export function navigationIndex(key: string, index: number, count: number) {
+  if (count < 1 || index < 0 || index >= count) return -1;
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  if (key === "ArrowLeft" || key === "ArrowUp") return (index + count - 1) % count;
+  if (key === "ArrowRight" || key === "ArrowDown") return (index + 1) % count;
+  return -1;
+}
+
+/** 水平标签和设置侧栏共用焦点移动逻辑，按键由所在控件的方向决定 */
+function moveSelection(event: ReactKeyboardEvent<HTMLElement>, vertical: boolean) {
   if (event.altKey || event.ctrlKey || event.metaKey || isCompositionKey(event.nativeEvent)) return;
-  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]:enabled'));
-  const index = tabs.findIndex(tab => tab === event.target);
-  if (index < 0) return;
+  const previousKey = vertical ? "ArrowUp" : "ArrowLeft";
+  const nextKey = vertical ? "ArrowDown" : "ArrowRight";
+  if (!["Home", "End", previousKey, nextKey].includes(event.key)) return;
+  const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>(vertical ? "button[data-section]:enabled" : 'button[role="tab"]:enabled');
+  const index = Array.from(buttons).findIndex(button => button === event.target);
+  const next = navigationIndex(event.key, index, buttons.length);
+  if (next < 0) return;
   event.preventDefault();
-  const step = event.key === "ArrowRight" ? 1 : -1;
-  const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + step + tabs.length) % tabs.length;
-  tabs[next]?.focus();
-  if (next !== index) tabs[next]?.click();
+  if (next === index) return;
+  buttons[next]?.focus();
+  buttons[next]?.click();
+}
+
+export function navigateTabList(event: ReactKeyboardEvent<HTMLElement>) {
+  moveSelection(event, false);
+}
+
+export function navigateSettingsList(event: ReactKeyboardEvent<HTMLElement>) {
+  moveSelection(event, true);
 }

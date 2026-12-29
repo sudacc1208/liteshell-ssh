@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent } from "react";
 import { RemotePathField, RemoteFileFilter } from "./RemoteDirectoryFields";
 import { RemoteSavedPaths } from "./RemoteSavedPaths";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -9,7 +9,8 @@ import { ArrowLeft, ArrowLeftRight, ArrowRight, ChevronUp, ClipboardPaste, Copy,
 import { isCompositionKey } from "../../lib/keyboard";
 import { LocaleContext, useLocaleText } from "../../lib/localization";
 import { useMessageDialogs } from "../../components/messageDialogContext";
-import { RemoteDirectoryRows, type DirectoryRowFocus } from "./RemoteDirectoryRows";
+import type { DirectoryRowFocus } from "./RemoteDirectoryRows";
+import { RemoteDirectoryTable, type RemoteDirectorySortColumn } from "./RemoteDirectoryTable";
 import { findRemoteDirectoryRowButton, remoteDirectoryRowHeight, remotePermissionBits } from "./remoteDirectoryDisplay";
 import { RemoteDirectoryTree } from "./RemoteDirectoryTree";
 import { DirectorySyncDialog } from "./DirectorySyncDialog";
@@ -96,18 +97,6 @@ const remoteDirectoryReadErrors: Record<RemoteDirectoryFailure["status"], string
 const remoteDirectoryScanPageSize = 500;
 const compareFileNames = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
 const remoteDirectoryNavigationKeys = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"];
-const remoteDirectoryColumns = [
-  { key: "name", label: "文件名" },
-  { key: "size", label: "大小", width: 80 },
-  { key: "kind", label: "类型", width: 88 },
-  { key: "permissions", label: "权限", width: 112 },
-  { key: "modifiedAt", label: "修改时间", width: 160 },
-] as const;
-type RemoteDirectorySortColumn = typeof remoteDirectoryColumns[number]["key"];
-const remoteDirectoryFixedColumnWidth = remoteDirectoryColumns.reduce((width, column) => width + ("width" in column ? column.width : 0), 0);
-const remoteDirectoryNameColumnMinWidth = 180;
-const remoteDirectoryNameColumnMaxWidth = 1600;
-
 function readRemoteDirectoryPage(hostId: string, sessionId: string, path: string, offset = 0) {
   return invoke<RemoteDirectoryResult>("list_remote_directory", createRemoteDirectoryPageRequest(hostId, sessionId, path, offset));
 }
@@ -156,8 +145,6 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [sortColumn, setSortColumn] = useState<RemoteDirectorySortColumn>("name");
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
-  const [nameColumnWidth, setNameColumnWidth] = useState<number | null>(null);
-  const [isResizingNameColumn, setIsResizingNameColumn] = useState(false);
   const [savedRemotePathsOpen, setSavedRemotePathsOpen] = useState(false);
   const changeSavedRemotePathsOpen = useCallback((open: boolean) => {
     if (open) setFileContextMenu(null);
@@ -168,8 +155,6 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
   const tableRegionRef = useRef<HTMLDivElement>(null);
   const rowFocusRef = useRef<DirectoryRowFocus>(null);
   const selectionAnchorRef = useRef<string | null>(null);
-  const nameColumnHeaderRef = useRef<HTMLTableCellElement>(null);
-  const nameColumnResizeRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const uploadDroppedFilesRef = useRef<(paths: string[]) => void>(() => {});
   const uploadDropBusyRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -388,48 +373,6 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
       setSortColumn(column);
       setSortDirection("asc");
     }
-  };
-  const sortIndicator = (column: RemoteDirectorySortColumn) => column === sortColumn ? (sortDirection === "asc" ? "↑" : "↓") : "";
-  const setBoundedNameColumnWidth = (width: number) => {
-    setNameColumnWidth(Math.round(Math.min(remoteDirectoryNameColumnMaxWidth, Math.max(remoteDirectoryNameColumnMinWidth, width))));
-  };
-  const startNameColumnResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    const startWidth = nameColumnHeaderRef.current?.getBoundingClientRect().width;
-    if (!startWidth) return;
-    event.preventDefault();
-    event.stopPropagation();
-    nameColumnResizeRef.current = { pointerId: event.pointerId, startX: event.clientX, startWidth };
-    setIsResizingNameColumn(true);
-    event.currentTarget.setPointerCapture(event.pointerId);
-  };
-  const moveNameColumnResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const resize = nameColumnResizeRef.current;
-    if (!resize || resize.pointerId !== event.pointerId) return;
-    event.preventDefault();
-    setBoundedNameColumnWidth(resize.startWidth + event.clientX - resize.startX);
-  };
-  const endNameColumnResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (nameColumnResizeRef.current?.pointerId !== event.pointerId) return;
-    nameColumnResizeRef.current = null;
-    setIsResizingNameColumn(false);
-  };
-  const handleNameColumnResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const currentWidth = nameColumnWidth ?? nameColumnHeaderRef.current?.getBoundingClientRect().width ?? 320;
-    const step = event.shiftKey ? 48 : 16;
-    const nextWidth = event.key === "ArrowLeft"
-      ? currentWidth - step
-      : event.key === "ArrowRight"
-        ? currentWidth + step
-        : event.key === "Home"
-          ? remoteDirectoryNameColumnMinWidth
-          : event.key === "End"
-            ? remoteDirectoryNameColumnMaxWidth
-            : null;
-    if (nextWidth === null) return;
-    event.preventDefault();
-    event.stopPropagation();
-    setBoundedNameColumnWidth(nextWidth);
   };
 
   const showDirectoryListing = useCallback((listing: RemoteDirectoryListing) => {
@@ -1334,39 +1277,10 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
             {entries.length > 0 && visibleEntries.length === 0 && <div className="remote-directory-message remote-filter-empty" role="status">
               {t("已加载项中没有匹配的文件")}
             </div>}
-            {visibleEntries.length > 0 && (
-              <div className="remote-directory-table-layout" style={{ minWidth: remoteDirectoryNameColumnMinWidth + remoteDirectoryFixedColumnWidth }}>
-                <table className={`remote-directory-table${isResizingNameColumn ? " is-resizing-name-column" : ""}`} data-read-only={directory ? undefined : true} style={nameColumnWidth === null ? undefined : { width: nameColumnWidth + remoteDirectoryFixedColumnWidth }}>
-                  <colgroup>
-                    {remoteDirectoryColumns.map((column) => <col key={column.key} style={column.key === "name" ? (nameColumnWidth === null ? undefined : { width: `${nameColumnWidth}px` }) : "width" in column ? { width: `${column.width}px` } : undefined} />)}
-                  </colgroup>
-                  <thead><tr>{remoteDirectoryColumns.map((column) => (
-                    <th key={column.key} ref={column.key === "name" ? nameColumnHeaderRef : undefined} scope="col" aria-sort={sortColumn === column.key ? sortDirection === "asc" ? "ascending" : "descending" : "none"}>
-                      <button type="button" className="remote-sort-header" onClick={() => sortBy(column.key)}>{t(column.label)} {sortIndicator(column.key)}</button>
-                      {column.key === "name" && <div
-                        className="remote-directory-column-resizer"
-                        role="separator"
-                        aria-orientation="vertical"
-                        aria-label={t("调整列宽")}
-                        aria-valuemin={remoteDirectoryNameColumnMinWidth}
-                        aria-valuemax={remoteDirectoryNameColumnMaxWidth}
-                        aria-valuenow={nameColumnWidth ?? undefined}
-                        tabIndex={0}
-                        onPointerDown={startNameColumnResize}
-                        onPointerMove={moveNameColumnResize}
-                        onPointerUp={endNameColumnResize}
-                        onPointerCancel={endNameColumnResize}
-                        onLostPointerCapture={endNameColumnResize}
-                        onKeyDown={handleNameColumnResizeKeyDown}
-                      />}
-                    </th>
-                  ))}</tr></thead>
-                  <RemoteDirectoryRows ref={rowFocusRef} scrollRef={tableScrollRef} entries={visibleEntries}
-                    columnCount={remoteDirectoryColumns.length} selectedPaths={selectedPathSet} disabled={!directory}
-                    onSelect={selectEntry} onOpen={openEntry} onContextMenu={openEntryContextMenu} onFocusList={focusList} />
-                </table>
-              </div>
-            )}
+            <RemoteDirectoryTable ref={rowFocusRef} scrollRef={tableScrollRef} entries={visibleEntries}
+              sortColumn={sortColumn} sortDirection={sortDirection} onSort={sortBy}
+              selectedPaths={selectedPathSet} disabled={!directory}
+              onSelect={selectEntry} onOpen={openEntry} onContextMenu={openEntryContextMenu} onFocusList={focusList} />
             {directory && (nextOffset !== null || visibleEntries.length > 0) && <div className="remote-directory-load-more">
               <div>
                 <span role="status">{matchSummary || `${entries.length} ${t("项已加载")}`}</span>

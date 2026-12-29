@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { ChevronLeft, ChevronRight, Copy, House, Pencil, Settings2, X } from "lucide-react";
-import { isCompositionKey, preserveInputFocus, tabActivation } from "../../lib/keyboard";
+import { isCompositionKey, navigationIndex, preserveInputFocus, tabActivation } from "../../lib/keyboard";
 import { useLocaleText } from "../../lib/localization";
 import { ConnectionState } from "../connections/ConnectionState";
 import type { TerminalSessionEntry } from "./sessionEntry";
@@ -21,14 +21,6 @@ type Props = {
 
 type TabMenu = { key: string; x: number; y: number };
 
-function stepIndex(key: string, index: number, count: number) {
-  if (key === "Home") return 0;
-  if (key === "End") return count - 1;
-  if (key === "ArrowLeft" || key === "ArrowUp") return (index + count - 1) % count;
-  if (key === "ArrowRight" || key === "ArrowDown") return (index + 1) % count;
-  return -1;
-}
-
 export function SessionTabs({
   sessions, activeKey, settingsOpen, labelOf, onHome, onCloseSettings, onSelect, onClose, onDuplicate, onStartRename, onRename,
 }: Props) {
@@ -44,7 +36,7 @@ export function SessionTabs({
     if (isCompositionKey(event.nativeEvent) || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === "ArrowUp" || event.key === "ArrowDown") return;
     const tabs = Array.from(event.currentTarget.closest(".session-tabs")?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? []);
-    const next = tabs[stepIndex(event.key, tabs.indexOf(event.currentTarget), tabs.length)];
+    const next = tabs[navigationIndex(event.key, tabs.indexOf(event.currentTarget), tabs.length)];
     if (!next || next === event.currentTarget) return;
     event.preventDefault();
     next.focus();
@@ -138,7 +130,7 @@ export function SessionTabs({
           return;
         }
         const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
-        const next = buttons[stepIndex(event.key, buttons.findIndex(button => button === event.target), buttons.length)];
+        const next = buttons[navigationIndex(event.key, buttons.findIndex(button => button === event.target), buttons.length)];
         if (next) { event.preventDefault(); next.focus(); }
       }}>
       <button type="button" role="menuitem" onClick={() => { setMenu(null); onDuplicate(target); }}>

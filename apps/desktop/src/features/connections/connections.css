@@ -56,12 +56,10 @@
 .quick-connect-copy strong svg { color: var(--favorite-color); }
 .quick-connect-menu { position: relative; }
 .quick-connect-menu[open] { z-index: 5; }
-.quick-connect-menu-items { position: absolute; z-index: 5; top: calc(100% + 2px); right: 0; display: flex; min-width: 148px; flex-direction: column; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-menu); background: var(--app-surface); box-shadow: var(--app-popover-shadow); animation: popup-enter var(--motion-panel) var(--motion-ease) both; }
+.quick-connect-menu-items { position: absolute; z-index: 5; top: calc(100% + 2px); right: 0; display: flex; min-width: 148px; flex-direction: column; }
 .quick-connect-menu-items.opens-above { top: auto; bottom: calc(100% + 2px); }
-.quick-connect-menu-items button { display: flex; min-height: 34px; align-items: center; gap: 8px; padding: 0 8px; border: 0; border-radius: 3px; background: transparent; color: var(--app-text-primary); font-size: 14px; text-align: left; }
-.quick-connect-menu-items button:hover { background: var(--blue-soft); }
 .quick-connect-menu-items button:last-child { margin-top: 3px; border-top: 1px solid var(--line); color: var(--danger); }
-.quick-connect-menu-items button:last-child:hover { background: var(--app-danger-surface); }
+.quick-connect-menu-items button:last-child:enabled:is(:hover, :focus-visible) { background: var(--app-danger-surface); }
 .quick-connect-menu-items .lucide-star { color: var(--amber); }
 .quick-connect-menu-items .lucide-folder { color: var(--teal); }
 .quick-connect-menu-items .lucide-pencil { color: var(--blue-strong); }
