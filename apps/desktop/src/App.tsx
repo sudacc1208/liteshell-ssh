@@ -1712,7 +1712,7 @@ function App() {
         case "host_key_changed":
           return { ...session, sessionId: "", status: "disconnected", hasRunningTask: false, message: "服务器主机密钥已变更，连接已阻止" };
         case "failed":
-          return { ...session, sessionId: "", status: "disconnected", hasRunningTask: false, message: `SSH 连接失败：${result.message}` };
+          return { ...session, sessionId: "", status: "disconnected", hasRunningTask: false, message: result.message };
       }
     }));
     if (result.status === "host_key_confirmation_required" || result.status === "host_key_changed") {
@@ -2054,7 +2054,6 @@ function App() {
                 if (activeTerminal.status === "disconnected") reconnectTerminal(activeTerminal.clientKey);
               }}
             ><RotateCcw size={15} aria-hidden="true" />{t("重连")}</button>}
-          {!settingsOpen && terminalSessions.length > 0 && !sessionPickerOpen && selectedHost && !selectedHostConnected && <button className="toolbar-button" aria-label={t("连接到所选服务器")} disabled={Boolean(hostKeyPrompt) || terminalSessions.some((session) => session.host.id === selectedHost.id && session.status === "connecting")} onClick={() => openTerminal(selectedHost)}><SquareTerminal size={15} aria-hidden="true" />{t("连接")}</button>}
           {!settingsOpen && !showSessionPicker && <button className="icon-button" aria-label={terminalExpanded ? t("还原终端") : t("展开终端")} data-tooltip={terminalExpanded ? t("还原终端") : t("展开终端")}
             onPointerDown={preserveInputFocus}
             onClick={() => {

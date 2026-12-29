@@ -30,12 +30,7 @@ type TerminalStreamMessage =
 type TerminalTextInsertRequest = { requestId: number; clientKey: string; text: string };
 type TerminalHost = { id: string };
 
-export type TerminalSessionResult =
-  | { status: "connected"; sessionId: string }
-  | { status: "authentication_rejected" }
-  | { status: "host_key_confirmation_required"; algorithm: string; fingerprint: string }
-  | { status: "host_key_changed"; algorithm: string; previousFingerprint: string; fingerprint: string }
-  | { status: "failed"; message: string };
+export type TerminalSessionResult = TerminalStartResult | { status: "failed"; message: string };
 
 export function TerminalSession({
   clientKey,
@@ -561,7 +556,7 @@ export function TerminalSession({
       }).catch((error: unknown) => {
         if (!disposed && !channelClosed) {
           if (isAutomaticAttempt && autoReconnectRef.current) scheduleReconnect();
-          else onStartedRef.current(clientKey, { status: "failed", message: String(error) });
+          else onStartedRef.current(clientKey, { status: "failed", message: `SSH 连接失败：${String(error)}` });
         }
       });
     };
