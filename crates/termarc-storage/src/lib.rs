@@ -1311,7 +1311,8 @@ impl Store {
         id: &str,
         unreadable: &[(String, String)],
     ) -> sqlx::Result<Option<String>> {
-        let mut transaction = self.pool.begin().await?;
+        // 先按 busy_timeout 等待写锁，避免读出凭据后因并发写入而无法升级事务
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let row = sqlx::query("SELECT credential_ref FROM hosts WHERE id = ?")
             .bind(id)
             .fetch_optional(&mut *transaction)
@@ -2043,6 +2044,36 @@ mod tests {
         assert!(first.file_resumes("host-1", None).await?.is_empty());
         first.close().await;
         peer.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn deleting_connection_waits_for_concurrent_workspace_write() -> sqlx::Result<()> {
+        let database = TestDatabase::new();
+        let store = create_current_database(database.path()).await;
+        insert_test_host(&store).await;
+        let peer = Store::open_writable(database.path()).await?;
+        let mut writer = peer.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO app_settings (key, value_json, updated_at) VALUES ('layout-test', '42', datetime('now'))",
+        )
+        .execute(&mut *writer)
+        .await?;
+
+        // 模拟关闭最后一个标签后，布局保存还未提交就删除连接
+        let (deleted, saved) = tokio::join!(store.delete_connection("host-1"), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            writer.commit().await
+        });
+        saved?;
+        assert_eq!(deleted?.as_deref(), Some("credential-ref"));
+        assert!(store.get_connection("host-1").await?.is_none());
+        assert_eq!(
+            store.get_app_setting("layout-test").await?.as_deref(),
+            Some("42")
+        );
+        peer.close().await;
+        store.close().await;
         Ok(())
     }
 
