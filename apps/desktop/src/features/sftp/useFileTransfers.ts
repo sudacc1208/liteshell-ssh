@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { useMessageDialogs } from "../../components/messageDialogContext";
 import type { ServerOperationLogInput, SftpHostKeyEvent } from "./RemoteDirectoryPane";
@@ -435,8 +435,13 @@ export function useFileTransfers({
     dismissFailures(paused.map((item) => item.id));
   }
 
+  // 固定文件面板的入队回调，执行时仍使用最新队列逻辑和操作发起时的会话快照
+  const enqueueRef = useRef(enqueueFileTransfer);
+  useLayoutEffect(() => { enqueueRef.current = enqueueFileTransfer; });
+  const enqueue = useCallback((...args: Parameters<typeof enqueueFileTransfer>) => enqueueRef.current(...args), []);
+
   return {
-    fileTransfers, fileTransfersRef, enqueueFileTransfer, pauseFileTransfer, cancelFileTransfer, retryFileTransfer,
+    fileTransfers, fileTransfersRef, enqueueFileTransfer: enqueue, pauseFileTransfer, cancelFileTransfer, retryFileTransfer,
     clearFinishedFileTransfers, resumeAfterHostKey, loadFileResumes, releaseFileTransfers,
   };
 }

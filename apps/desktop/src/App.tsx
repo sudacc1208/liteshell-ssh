@@ -1,5 +1,5 @@
 import {
-  lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties,
+  lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
 } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -28,7 +28,8 @@ import { WorkspacePreferences } from "./features/settings/WorkspacePreferences";
 import { McpSettings, type McpView } from "./features/settings/McpSettings";
 import { completeTerminalPreferences, defaultTerminalPreferences, terminalFontFamilies, type TerminalPreferences } from "./features/terminal/terminalPreferences";
 import type { OpenSshConfigHost } from "./features/connections/openSshConfig";
-import { RemoteDirectoryPane, type RemoteFileClipboard, type SftpHostKeyEvent } from "./features/sftp/RemoteDirectoryPane";
+import type { RemoteFileClipboard, SftpHostKeyEvent } from "./features/sftp/RemoteDirectoryPane";
+import { SessionFiles } from "./features/sftp/SessionFiles";
 import { sftpSessionKeysForHostKeyConfirmation } from "./features/sftp/sftpHostKeyRefresh";
 import { TransferQueuePane } from "./features/sftp/TransferQueuePane";
 import { dismissTransferFailures, type TransferNotice, type TransferNoticeInput } from "./features/sftp/transferNotices";
@@ -160,7 +161,7 @@ const defaultWorkspaceLayoutPreferences: WorkspaceLayoutPreferences = {
   monitorOpen: true,
   activePane: "files",
 };
-const TerminalSession = lazy(() => import("./features/terminal/TerminalSession").then((module) => ({ default: module.TerminalSession })));
+const TerminalSession = memo(lazy(() => import("./features/terminal/TerminalSession").then((module) => ({ default: module.TerminalSession }))));
 
 function App() {
   const { confirm } = useMessageDialogs();
@@ -347,11 +348,10 @@ function App() {
       const from = pending?.from ?? previousTheme;
       pendingTerminalThemeSyncRef.current = from === theme ? null : { from, to: theme };
     }
-    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     applicationThemeTransitionTimerRef.current = window.setTimeout(() => {
       applicationThemeTransitionTimerRef.current = null;
       setAppThemeTransitioning(false);
-    }, prefersReducedMotion ? 50 : 220);
+    }, 50);
   }, [applicationPreferences.theme, applicationPreferencesLoaded, terminalPreferences.theme, terminalPreferencesLoaded]);
   useEffect(() => () => {
     if (applicationThemeTransitionTimerRef.current !== null) window.clearTimeout(applicationThemeTransitionTimerRef.current);
@@ -396,11 +396,11 @@ function App() {
     ? `minmax(140px, 1fr) 5px minmax(180px, ${fileShare}%)`
     : "minmax(0, 1fr)";
   const commandSnippetsVisible = hasActiveServer && selectedHostConnected && !settingsOpen;
-  const commandHistory = activeTerminal && commandSnippetsVisible ? {
-    commands: terminalCommandHistory[activeTerminal.clientKey] ?? [],
+  const commandHistory = useMemo(() => commandSnippetsVisible ? {
+    commands: terminalCommandHistory[activeTerminalKey] ?? [],
     open: commandHistoryDialogOpen,
     onOpenChange: setCommandHistoryDialogOpen,
-  } : null;
+  } : null, [activeTerminalKey, commandSnippetsVisible, commandHistoryDialogOpen, terminalCommandHistory]);
   const showMonitor = hasActiveServer && !settingsOpen && (compactWorkspace ? compactMonitorOpen : monitorOpen);
   const monitorToggleLabel = t(showMonitor ? "隐藏服务器状态" : "显示服务器状态");
   const setMonitorDetailsOpen = (open: boolean) => {
@@ -470,8 +470,16 @@ function App() {
     hostKeyPromptQueueRef.current = hostKeyPromptQueueRef.current.filter((prompt) => prompt.transferId !== transferId);
   }, [advanceHostKeyPrompt]);
 
+  const selectRemotePaths = useCallback((clientKey: string, paths: string[]) => {
+    setSelectedRemotePathsBySession(current => paths.length
+      ? { ...current, [clientKey]: paths }
+      : removeSessionKey(current, clientKey));
+  }, []);
+  const changeRemoteClipboard = useCallback((clientKey: string, clipboard: RemoteFileClipboard | null) => {
+    setRemoteFileClipboardsBySession(current => ({ ...current, [clientKey]: clipboard }));
+  }, []);
   const onSftpHostKeyRequired = useCallback((sessionClientKey: string, result: SftpHostKeyEvent) => {
-    const host = terminalSessions.find((session) => session.clientKey === sessionClientKey)?.host;
+    const host = terminalSessionsRef.current.find(session => session.clientKey === sessionClientKey)?.host;
     if (!host) return;
     queueHostKeyPrompt({
       hostId: host.id,
@@ -482,7 +490,7 @@ function App() {
       origin: "sftp",
       sessionClientKey,
     });
-  }, [queueHostKeyPrompt, terminalSessions]);
+  }, [queueHostKeyPrompt]);
 
   const onMonitorHostKeyRequired = useCallback((result: SftpHostKeyEvent) => {
     if (!selectedHost) return;
@@ -1361,9 +1369,9 @@ function App() {
     }
   };
 
-  const onTerminalStarted = (clientKey: string, result: TerminalSessionResult) => {
+  const onTerminalStarted = useCallback((clientKey: string, result: TerminalSessionResult) => {
     if (result.status === "connected") {
-      const session = terminalSessions.find((item) => item.clientKey === clientKey);
+      const session = terminalSessionsRef.current.find((item) => item.clientKey === clientKey);
       if (session) appendHostOperationLog(session.host.id, { operation: "建立 SSH 连接", status: "success" });
       setConnectionListRevision((value) => value + 1);
     }
@@ -1383,7 +1391,7 @@ function App() {
       }
     }));
     if (result.status === "host_key_confirmation_required" || result.status === "host_key_changed") {
-      const session = terminalSessions.find((item) => item.clientKey === clientKey);
+      const session = terminalSessionsRef.current.find((item) => item.clientKey === clientKey);
       if (session) queueHostKeyPrompt({
         hostId: session.host.id,
         hostName: session.host.name,
@@ -1394,14 +1402,14 @@ function App() {
         sessionClientKey: clientKey,
       });
     }
-  };
+  }, [appendHostOperationLog, queueHostKeyPrompt, updateTerminalSessions]);
 
-  const onTerminalClosed = (clientKey: string, reason: string | null) => {
+  const onTerminalClosed = useCallback((clientKey: string, reason: string | null) => {
     if (activeTerminalKeyRef.current === clientKey) setCommandHistoryDialogOpen(false);
     updateTerminalSessions((sessions) => sessions.map((session) => session.clientKey === clientKey
       ? { ...session, sessionId: "", status: "disconnected", hasRunningTask: false, directory: null, message: reason ? `SSH 会话已断开：${reason}` : "SSH 会话已断开" }
       : session));
-  };
+  }, [updateTerminalSessions]);
 
   const onTerminalDirectoryChange = useCallback((clientKey: string, sessionId: string, directory: TerminalDirectory | null) => {
     updateTerminalSessions((sessions) => {
@@ -1429,15 +1437,15 @@ function App() {
       ...history,
       [clientKey]: [command, ...(history[clientKey] ?? [])].slice(0, 50),
     }));
-    const session = terminalSessions.find((item) => item.clientKey === clientKey);
+    const session = terminalSessionsRef.current.find((item) => item.clientKey === clientKey);
     if (session) appendHostOperationLog(session.host.id, { operation: "执行终端命令", status: "started" });
-  }, [appendHostOperationLog, terminalSessions]);
+  }, [appendHostOperationLog]);
 
-  const reconnectTerminal = (clientKey: string) => {
+  const reconnectTerminal = useCallback((clientKey: string) => {
     updateTerminalSessions((sessions) => sessions.map((session) => session.clientKey === clientKey
       ? { ...session, attempt: session.attempt + 1, status: "connecting", message: "正在重新连接 SSH 终端…" }
       : session));
-  };
+  }, [updateTerminalSessions]);
 
   const renameTerminal = (clientKey: string, label: string) => {
     updateTerminalSessions(sessions => sessions.map(session => session.clientKey === clientKey
@@ -1657,7 +1665,7 @@ function App() {
           <section id="session-panel" className={`terminal-panel${!activeTerminal && showSessionPicker ? " terminal-panel--dashboard" : ""}`} role={showSessionTabs ? "tabpanel" : "region"} aria-labelledby={showSessionTabs ? showSessionPicker ? "session-picker-tab" : `session-${activeTerminalKey}` : undefined} aria-label={activeTerminal ? undefined : showSessionPicker ? t("选择服务器") : t("终端会话")}>
             {terminalSessions.map((session) => {
               const isVisible = !settingsOpen && !sessionPickerOpen && activeTerminalKey === session.clientKey;
-              return <div key={session.clientKey} className="terminal-session-slot" hidden={!isVisible}>
+              return <div key={session.clientKey} className="terminal-session-slot" inert={!isVisible}>
                 <div className="terminal-session-body">
                   <Suspense fallback={<div className="terminal-loading">{t("正在加载终端…")}</div>}>
                     <TerminalSession
@@ -1739,7 +1747,6 @@ function App() {
             const sessionHost = hosts.find((host) => host.id === session.host.id) ?? session.host;
             const sessionPane = activePaneBySession[session.clientKey] ?? defaultActivePane;
             const sessionIsActive = workspaceToolsVisible && activeTerminalKey === session.clientKey;
-            const sessionConnectionKey = session.status === "connected" ? session.clientKey : null;
             const sessionSshSessionId = session.status === "connected" ? session.sessionId : null;
             const sessionSelectedPaths = selectedRemotePathsBySession[session.clientKey] ?? emptySelectedRemotePaths;
             const sessionClipboard = remoteFileClipboardsBySession[session.clientKey] ?? null;
@@ -1764,29 +1771,27 @@ function App() {
               <div id={`utility-content-${session.clientKey}`} className="utility-content" role="tabpanel"
                 aria-labelledby={utilityTabId(session.clientKey, sessionPane)}>
                 <div className="file-manager-split" hidden={sessionPane !== "文件"}>
-                  {shouldMountFilePane && <RemoteDirectoryPane key={`tab:${session.clientKey}:host:${sessionHost.id}`} host={sessionHost} terminalDirectory={terminalDirectory} sessionClientKey={session.clientKey} appTheme={applicationPreferences.theme} connectionKey={sessionConnectionKey} sessionId={sessionSshSessionId} connectionContextVersion={sftpConnectionContextVersionsByHost[sessionHost.id] ?? 0} reloadKey={sftpReloadCountsBySession[session.clientKey] ?? 0} selectedPaths={sessionSelectedPaths} clipboard={sessionClipboard} onSelectEntries={(entries) => {
-                    const paths = entries.map((entry) => entry.path);
-                    setSelectedRemotePathsBySession((current) => {
-                      if (paths.length > 0) return { ...current, [session.clientKey]: paths };
-                      if (!current[session.clientKey]) return current;
-                      const next = { ...current };
-                      delete next[session.clientKey];
-                      return next;
-                    });
-                  }} onClipboardChange={(clipboard) => setRemoteFileClipboardsBySession((current) => ({ ...current, [session.clientKey]: clipboard }))} onUpload={(request) => enqueueFileTransfer(session, "upload", request)} onDownload={(request) => enqueueFileTransfer(session, "download", request)} onRemoteCopy={(request) => enqueueFileTransfer(session, "remote_copy", request)} onOperation={appendHostOperationLog} onHostKeyRequired={(result) => onSftpHostKeyRequired(session.clientKey, result)} />}
+                  {shouldMountFilePane && <SessionFiles key={sessionHost.id} session={session} host={sessionHost}
+                    terminalDirectory={terminalDirectory} appTheme={applicationPreferences.theme}
+                    connectionContextVersion={sftpConnectionContextVersionsByHost[sessionHost.id] ?? 0}
+                    reloadKey={sftpReloadCountsBySession[session.clientKey] ?? 0}
+                    selectedPaths={sessionSelectedPaths} clipboard={sessionClipboard}
+                    onSelectPaths={selectRemotePaths} onClipboardChange={changeRemoteClipboard}
+                    onTransfer={enqueueFileTransfer} onOperation={appendHostOperationLog}
+                    onHostKeyRequired={onSftpHostKeyRequired} />}
                 </div>
                 <div className="transfer-panel-wrapper" hidden={sessionPane !== "传输"}>
-                  <TransferQueuePane
+                  {sessionPane === "传输" && <TransferQueuePane
                     items={sessionTransfers}
                     connected={Boolean(sessionSshSessionId)}
                     onPause={pauseFileTransfer}
                     onCancel={cancelFileTransfer}
                     onRetry={retryFileTransfer}
                     onClearFinished={() => clearFinishedFileTransfers(session.clientKey)}
-                  />
+                  />}
                 </div>
                 <div hidden={sessionPane !== "转发"}>
-                  <ForwardPane
+                  <ForwardPane visible={sessionPane === "转发"}
                     host={sessionHost}
                     forwards={portForwards.filter((forward) => forward.connectionId === sessionHost.id)}
                     savedRules={savedForwardRules}

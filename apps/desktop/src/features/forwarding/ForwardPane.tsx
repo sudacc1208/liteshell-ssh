@@ -16,6 +16,7 @@ export type PortForwardInfo = {
 };
 
 type ForwardPaneProps = {
+  visible: boolean;
   host: { id: string; name: string } | null;
   forwards: PortForwardInfo[];
   savedRules: SavedPortForwardRule[];
@@ -30,7 +31,7 @@ type ForwardPaneProps = {
 };
 
 export function ForwardPane({
-  host, forwards, savedRules, onSaveRule, onRemoveRule, isTauri, starting, error, message, onStart, onStop,
+  visible, host, forwards, savedRules, onSaveRule, onRemoveRule, isTauri, starting, error, message, onStart, onStop,
 }: ForwardPaneProps) {
   const t = useLocaleText();
   const routeIdPrefix = useId();
@@ -77,6 +78,9 @@ export function ForwardPane({
       focused.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
   }, [hasRunningForwards]);
+
+  // 未打开的转发面板保留表单状态，无需构造列表和控件
+  if (!visible) return null;
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

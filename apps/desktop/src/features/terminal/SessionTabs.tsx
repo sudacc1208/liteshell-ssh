@@ -166,6 +166,16 @@ function RenameInput({ label, onFinish }: { label: string; onFinish: (value: str
 }
 
 
+function revealSelectedTab(view: HTMLDivElement) {
+  const tab = view.querySelector<HTMLElement>(".session-tab-rename-input")?.closest(".session-tab")
+    ?? view.querySelector(".session-tab.active");
+  if (!tab) return;
+  const { left, right } = tab.getBoundingClientRect();
+  const bounds = view.getBoundingClientRect();
+  if (left < bounds.left) view.scrollLeft += left - bounds.left;
+  else if (right > bounds.right) view.scrollLeft += right - bounds.right;
+}
+
 // 分开测量标签的原始总宽与整个可用区，避免显示滚动按钮后反复触发收缩
 function TabScroller({ activeKey, editing, children }: { activeKey: string; editing: string; children: React.ReactNode }) {
   const t = useLocaleText();
@@ -185,23 +195,28 @@ function TabScroller({ activeKey, editing, children }: { activeKey: string; edit
       const right = view.scrollWidth - view.clientWidth - view.scrollLeft > 1;
       setEdges(old => old.left === left && old.right === right ? old : { left, right });
     };
-    const reveal = () => {
-      setOverflow(row.scrollWidth > area.clientWidth + 1);
-      const active = row.querySelector(editing ? ".session-tab-rename-input" : ".session-tab.active");
-      active?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const resize = new ResizeObserver(() => {
+      const overflowing = row.scrollWidth > area.clientWidth + 1;
+      setOverflow(overflowing);
+      if (overflowing) revealSelectedTab(view);
       measureEdges();
-    };
-    const resize = new ResizeObserver(reveal);
+    });
     resize.observe(row);
     resize.observe(area);
     resize.observe(view);
     view.addEventListener("scroll", measureEdges);
-    reveal();
     return () => {
       resize.disconnect();
       view.removeEventListener("scroll", measureEdges);
     };
-  }, [activeKey, editing]);
+  }, []);
+
+  useLayoutEffect(() => {
+    const view = viewport.current;
+    if (!view || !overflow) return;
+    const frame = requestAnimationFrame(() => revealSelectedTab(view));
+    return () => cancelAnimationFrame(frame);
+  }, [activeKey, editing, overflow]);
 
   const scroll = (direction: number) => {
     const view = viewport.current;

@@ -1,6 +1,5 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
-import type { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -14,9 +13,12 @@ import { watchTerminalDirectory, type TerminalDirectory } from "./terminalDirect
 import type { CommandHistory } from "./CommandHistoryDialog";
 import { isRecognizedShellPrompt, refreshTerminalCursor, terminalInputLine, TerminalOutput } from "./terminalOutput";
 import { fitTerminalToPty, matchesTerminalPixelRatio, TerminalResizeQueue } from "./terminalResize";
+import { TerminalRendererPool } from "./terminalRendererPool";
 import { insertTerminalText } from "./terminalTextInsertion";
 import { isCompositionKey } from "../../lib/keyboard";
 import { useLocaleText } from "../../lib/localization";
+
+const webglPool = new TerminalRendererPool<Terminal>(6);
 
 type TerminalStartResult =
   | { status: "connected"; sessionId: string }
@@ -147,7 +149,8 @@ export function TerminalSession({
     const terminal = terminalRef.current;
     const fitAddon = fitAddonRef.current;
     const container = containerRef.current;
-    if (!terminal || !fitAddon || !container?.clientWidth || !container.clientHeight) return;
+    if (!terminal || !fitAddon || !container || container.closest("[inert]")) return;
+    if (!container.clientWidth || !container.clientHeight) return;
     try {
       const size = fitTerminalToPty(terminal, fitAddon.proposeDimensions());
       if (size) resizeQueue.update(size);
@@ -308,21 +311,10 @@ export function TerminalSession({
       return true;
     });
 
-    const resizeObserver = new ResizeObserver(([entry]) => {
-      if (!entry) return;
-      setPixelRatioMatches(matchesTerminalPixelRatio(
-        entry.contentRect, entry.devicePixelContentBoxSize?.[0], window.devicePixelRatio,
-      ));
-      fitAndResize();
-    });
-    resizeObserver.observe(container, {
-      box: "devicePixelContentBoxSize" in ResizeObserverEntry.prototype ? "device-pixel-content-box" : "content-box",
-    });
     const fitFrame = requestAnimationFrame(fitAndResize);
 
     return () => {
       cancelAnimationFrame(fitFrame);
-      resizeObserver.disconnect();
       terminalTextarea?.removeEventListener("blur", invalidateClipboardRead);
       reconnectScheduler.dispose();
       selectionListener.dispose();
@@ -335,42 +327,66 @@ export function TerminalSession({
       searchAddonRef.current?.dispose();
       searchOwnsSelectionRef.current = false;
       searchAddonRef.current = null;
+      webglPool.forget(terminal);
       terminal.dispose();
       terminalRef.current = null;
       fitAddonRef.current = null;
     };
   }, [clientKey, fitAndResize, openSearch, reconnectScheduler, resizeQueue]);
 
+  // 切到主页或隐藏命令栏时不改变后台 PTY，切回后按当前视口重新测量
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!active || !container) return;
+    const resizeObserver = new ResizeObserver(([entry]) => {
+      // 窗口最小化时的零尺寸不代表显示器像素比例发生了变化
+      if (!entry || !entry.contentRect.width || !entry.contentRect.height) return;
+      setPixelRatioMatches(matchesTerminalPixelRatio(
+        entry.contentRect, entry.devicePixelContentBoxSize?.[0], window.devicePixelRatio,
+      ));
+      fitAndResize();
+    });
+    resizeObserver.observe(container, {
+      box: "devicePixelContentBoxSize" in ResizeObserverEntry.prototype ? "device-pixel-content-box" : "content-box",
+    });
+    return () => resizeObserver.disconnect();
+  }, [active, fitAndResize]);
+
   useEffect(() => {
     const terminal = terminalRef.current;
-    if (!active || !terminal || !pixelRatioMatches || webglUnavailableRef.current) return;
+    if (!terminal || webglUnavailableRef.current) return;
+    if (!pixelRatioMatches) {
+      webglPool.release(terminal);
+      return;
+    }
+    if (!active || webglPool.reuse(terminal)) return;
 
-    // 仅可见会话使用 GPU，切换或销毁期间到达的异步加载结果直接丢弃
     let cancelled = false;
-    let renderer: WebglAddon | undefined;
-    const release = () => {
-      if (!renderer) return;
-      renderer.dispose();
-      renderer = undefined;
-      fitAndResize();
-    };
     const fallback = () => {
-      if (cancelled) return;
+      if (terminalRef.current !== terminal) return;
       webglUnavailableRef.current = true;
-      // xterm 卸载插件时恢复 DOM 渲染器，保留原有 PTY、历史和选区
-      release();
-    };
-    void import("@xterm/addon-webgl").then(({ WebglAddon }) => {
-      if (cancelled || terminalRef.current !== terminal) return;
-      renderer = new WebglAddon();
-      renderer.onContextLoss(fallback);
-      terminal.loadAddon(renderer);
+      webglPool.release(terminal);
       fitAndResize();
-    }).catch(fallback);
+    };
+    const attach = async () => {
+      try {
+        const { WebglAddon } = await import("@xterm/addon-webgl");
+        if (cancelled || terminalRef.current !== terminal) return;
+        const renderer = new WebglAddon();
+        renderer.onContextLoss(fallback);
+        webglPool.add(terminal, renderer);
+        terminal.loadAddon(renderer);
+        fitAndResize();
+      } catch {
+        if (!cancelled) fallback();
+      }
+    };
+    // 缓存已满时先用 DOM 显示，快速掠过的标签不反复淘汰和编译着色器
+    const timer = webglPool.full ? window.setTimeout(attach, 300) : undefined;
+    if (timer === undefined) void attach();
     return () => {
       cancelled = true;
-      // 整个会话关闭时终端已统一释放所有插件
-      if (terminalRef.current === terminal) release();
+      window.clearTimeout(timer);
     };
   }, [active, fitAndResize, pixelRatioMatches]);
 
@@ -434,14 +450,11 @@ export function TerminalSession({
     return () => cancelAnimationFrame(fitFrame);
   }, [fitAndResize, fontFamily, fontSize, scrollbackLines]);
 
-  useEffect(() => {
-    if (!active || focusRequest === 0 || lastFocusRequestRef.current === focusRequest) return;
-    const focusFrame = requestAnimationFrame(() => {
-      lastFocusRequestRef.current = focusRequest;
-      if (searchOpen) searchInputRef.current?.focus();
-      else terminalRef.current?.focus();
-    });
-    return () => cancelAnimationFrame(focusFrame);
+  useLayoutEffect(() => {
+    if (!active || !terminalRef.current || focusRequest === 0 || lastFocusRequestRef.current === focusRequest) return;
+    lastFocusRequestRef.current = focusRequest;
+    if (searchOpen) searchInputRef.current?.focus();
+    else terminalRef.current.focus();
   }, [active, focusRequest, searchOpen]);
 
   useEffect(() => {

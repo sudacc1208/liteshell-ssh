@@ -95,7 +95,8 @@ const remoteDirectoryReadErrors: Record<RemoteDirectoryFailure["status"], string
 };
 const remoteDirectoryScanPageSize = 500;
 const remoteDirectoryRowHeight = 32;
-const remoteDirectoryVirtualizationThreshold = 250;
+const remoteDirectoryVirtualizationThreshold = 40;
+const compareFileNames = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
 const remoteDirectoryNavigationKeys = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"];
 const remoteDirectoryColumns = [
   { key: "name", label: "文件名" },
@@ -298,9 +299,12 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
   useEffect(() => {
     const element = tableScrollRef.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => setTableViewportHeight(element.clientHeight));
+    // 隐藏面板的零高度不改变文件视口，切回来时沿用原来的可见区
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry?.contentRect.height) setTableViewportHeight(element.clientHeight);
+    });
     observer.observe(element);
-    setTableViewportHeight(element.clientHeight);
+    if (element.clientHeight) setTableViewportHeight(element.clientHeight);
     return () => {
       observer.disconnect();
       if (tableScrollFrameRef.current) cancelAnimationFrame(tableScrollFrameRef.current);
@@ -322,13 +326,13 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
         if (directoryOrder !== 0) return directoryOrder;
       }
       const comparison = sortColumn === "name"
-        ? left.name.localeCompare(right.name, undefined, { sensitivity: "base" })
+        ? compareFileNames(left.name, right.name)
         : sortColumn === "kind"
           ? left.kind.localeCompare(right.kind)
           : sortColumn === "permissions"
             ? compareOptionalNumber(remotePermissionBits(left.permissions), remotePermissionBits(right.permissions))
             : compareOptionalNumber(left[sortColumn], right[sortColumn]);
-      return comparison * direction || left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
+      return comparison * direction || compareFileNames(left.name, right.name);
     }), [entries, searchQuery, sortColumn, sortDirection]);
   const selectedPathSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
   const selectedEntries = useMemo(() => directory && selectedPathSet.size > 0
@@ -342,7 +346,7 @@ export function RemoteDirectoryPane({ host, terminalDirectory, sessionClientKey,
     : 0;
   const lastVisibleRow = virtualizeRows
     ? Math.min(visibleEntries.length, Math.max(
-      firstVisibleRow + 40,
+      firstVisibleRow + 20,
       Math.ceil((tableScrollTop + tableViewportHeight - remoteDirectoryRowHeight) / remoteDirectoryRowHeight) + 10,
     ))
     : visibleEntries.length;

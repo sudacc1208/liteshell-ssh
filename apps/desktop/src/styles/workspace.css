@@ -58,14 +58,14 @@
 .tab-scroll-step { display: grid; flex: 0 0 26px; place-items: center; color: var(--app-text-secondary); }
 .tab-scroll-step:hover:enabled { background: var(--app-surface-hover); color: var(--blue-strong); }
 .session-tabs-scroll { display: flex; min-width: 0; align-items: stretch; overflow-x: auto; scrollbar-width: none; }
-.session-tab { display: flex; height: 100%; flex-shrink: 0; align-items: center; min-width: 145px; max-width: 244px; border-right: 1px solid var(--line); border-bottom: 2px solid transparent; background: transparent; transition: background-color 180ms var(--motion-ease), border-color 180ms var(--motion-ease); }
+.session-tab { display: flex; height: 100%; flex-shrink: 0; align-items: center; min-width: 145px; max-width: 244px; border-right: 1px solid var(--line); border-bottom: 2px solid transparent; background: transparent; }
 .session-tab.active { border-bottom-color: var(--blue); background: var(--app-surface); }
 .session-tab-home { min-width: 96px; }
 .session-tab-home .session-tab-select { justify-content: center; padding: 0 16px; }
 .session-tab-home.active svg { color: var(--blue-strong); }
 .session-tab-settings { min-width: 128px; }
 .session-tab-settings .session-tab-select > svg { color: var(--violet); }
-.session-tab-select { display: flex; height: 100%; min-width: 0; flex: 1; align-items: center; gap: 8px; overflow: hidden; padding: 0 8px 0 13px; border: 0; background: transparent; color: var(--text-muted); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.session-tab-select { transition: none; display: flex; height: 100%; min-width: 0; flex: 1; align-items: center; gap: 8px; overflow: hidden; padding: 0 8px 0 13px; border: 0; background: transparent; color: var(--text-muted); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
 .session-tab.active .session-tab-select { color: var(--app-text-primary); font-weight: 600; }
 .session-tab-add { display: inline-flex; width: 34px; height: 34px; flex: 0 0 34px; align-items: center; justify-content: center; border-radius: var(--radius-control); border: 0; margin: 0 4px; background: transparent; color: var(--app-text-secondary); }
 .session-tab-add:hover { background: var(--app-surface-hover); }
